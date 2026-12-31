@@ -37,6 +37,9 @@ var (
 
 // ManifestCreateRequest 是清单生成的最小输入；正文和密钥均不接受客户端上传。
 type ManifestCreateRequest struct {
+	// ConfigScope 缺省仅发布基础配置。插件配置必须显式选择。
+	ConfigScope      string `json:"configScope,omitempty"`
+	PluginEntryIDs   []uint `json:"pluginEntryIds,omitempty"`
 	SourceCommit     string `json:"sourceCommit"`
 	Environment      string `json:"environment"`
 	ArtifactLockID   string `json:"artifactLockId"`
@@ -112,6 +115,8 @@ var manifestObjectPattern = regexp.MustCompile(`^[0-9a-f]{40}$`)
 var manifestSecretPattern = regexp.MustCompile(`JM_GITOPS_VALUE_[A-Z0-9_]{1,239}`)
 
 type artifactLockEntry struct {
+	PluginEntryID   uint   `json:"pluginEntryId,omitempty"`
+	PluginBaseline  string `json:"pluginBaseline,omitempty"`
 	TargetID        uint   `json:"targetId"`
 	Kind            string `json:"kind"`
 	Path            string `json:"path"`
@@ -190,8 +195,15 @@ func (s *ManifestService) Create(ctx context.Context, actor uint, in ManifestCre
 	if !src.Enabled || src.Revision != in.ExpectedRevision || strings.ToLower(src.Commit) != strings.ToLower(in.SourceCommit) || !manifestObjectPattern.MatchString(src.Commit) || !manifestObjectPattern.MatchString(src.Tree) {
 		return ManifestCreateResult{}, ErrInputChanged
 	}
+	plugins := in.ConfigScope == "plugins"
+	if in.PluginEntryIDs != nil && (!plugins || len(in.PluginEntryIDs) == 0 || len(in.PluginEntryIDs) > importMaxFiles || in.ArtifactLockID != "") {
+		return ManifestCreateResult{}, ErrInvalidRequest
+	}
+	if in.ConfigScope != "" && !plugins || strings.TrimSpace(in.ArtifactLockID) != "" && strings.HasPrefix(strings.TrimSpace(in.ArtifactLockID), pluginLockPrefix) != plugins {
+		return ManifestCreateResult{}, ErrInvalidRequest
+	}
 	if strings.TrimSpace(in.ArtifactLockID) == "" {
-		lockID, lockErr := s.ensureInstanceConfigLock(ctx, src, in.Environment, in.TargetIDs)
+		lockID, lockErr := s.ensureInstanceConfigLock(ctx, src, in.Environment, in.TargetIDs, plugins, in.PluginEntryIDs)
 		if lockErr != nil {
 			return ManifestCreateResult{}, lockErr
 		}

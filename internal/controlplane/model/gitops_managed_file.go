@@ -5,6 +5,9 @@ import "time"
 // GitOpsManagedFile 记录实例路径与已提交 Git 文件之间的唯一受管关系。
 // 该关系不归创建者所有，取消托管只移除策略和漂移投影，不触碰实例现场。
 type GitOpsManagedFile struct {
+	// 接管时冻结的非敏感规则用于离线漂移采样，发布仍按绑定提交复算。
+	PluginPlan      string    `gorm:"type:longtext" json:"-"`
+	PluginBaseline  string    `gorm:"type:char(64)" json:"-"`
 	ID              uint      `gorm:"primaryKey" json:"id"`
 	InstanceID      uint      `gorm:"not null;uniqueIndex:uniq_gitops_managed_file" json:"instanceId"`
 	Path            string    `gorm:"type:varbinary(1024);not null;uniqueIndex:uniq_gitops_managed_file" json:"path"`

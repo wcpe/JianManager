@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/wcpe/JianManager/internal/platform/pluginconfig"
 	"slices"
 	"strconv"
 	"strings"
@@ -122,7 +123,7 @@ func (p *importPlan) add(name, kind, text string, layer *legacyInput) error {
 	f.texts[kind] = text
 	e, digest := &f.entry, importDigest(text)
 	switch kind {
-	case ImportSourceFlatGit, ImportSourceInstanceGit:
+	case ImportSourceFlatGit, ImportSourceInstanceGit, ImportSourcePluginGit:
 		e.GitHash = digest
 	case ImportSourceLegacy:
 		e.LegacyHash, e.LegacyVersionID, e.ScopeLevel, e.ScopeRefID = digest, layer.id, layer.scope, layer.refID
@@ -141,6 +142,8 @@ func (p *importPlan) add(name, kind, text string, layer *legacyInput) error {
 	switch {
 	case IsTopologyPath(name):
 		e.InstanceID, e.TargetKind, e.RepoPath = 0, BeaconTopologyKind, prefix+name
+	case p.batch.SourceType == ImportSourcePluginGit:
+		e.TargetKind, e.RepoPath = "plugin_config", pluginconfig.RepoPath(name)
 	case p.instance != nil:
 		e.TargetKind, e.RepoPath = "instance_override", p.instance.root(e.Environment)+"files/"+name
 	case e.InstanceID != 0:
@@ -170,7 +173,7 @@ func (p *importPlan) matches(entries []model.GitOpsImportEntry) bool {
 		f := p.files[p.paths[i]].entry
 		if e.TargetPath != f.TargetPath || e.RepoPath != f.RepoPath || e.TargetKind != f.TargetKind || e.Environment != f.Environment ||
 			e.InstanceID != f.InstanceID || e.LegacyVersionID != f.LegacyVersionID || e.ScopeLevel != f.ScopeLevel || e.ScopeRefID != f.ScopeRefID ||
-			e.GitHash != f.GitHash || e.TargetHash != f.TargetHash || e.LegacyHash != f.LegacyHash || e.InstanceHash != f.InstanceHash ||
+			e.GitHash != f.GitHash || e.TargetHash != f.TargetHash || e.LegacyHash != f.LegacyHash || e.InstanceHash != f.InstanceHash || e.PluginReview != f.PluginReview ||
 			(e.ConflictID != 0) != (f.State == ConflictStateOpen) {
 			return false
 		}
@@ -179,7 +182,7 @@ func (p *importPlan) matches(entries []model.GitOpsImportEntry) bool {
 }
 
 func (s *ImportDriftService) readImportSources(ctx context.Context, ownerID uint, in ImportPreviewRequest) (*importPlan, error) {
-	instanceOnly := in.SourceType == ImportSourceInstanceGit
+	instanceOnly := in.SourceType == ImportSourceInstanceGit || in.SourceType == ImportSourcePluginGit
 	if instanceOnly && (in.Environment == "" || in.InstanceID == 0 || in.Type != "" || in.CollectionID != "" || len(in.LegacyVersionIDs) != 0) {
 		return nil, ErrInvalidRequest
 	}
@@ -201,7 +204,7 @@ func (s *ImportDriftService) readImportSources(ctx context.Context, ownerID uint
 	legacyIDs := slices.Clone(in.LegacyVersionIDs)
 	var primary uint
 	switch in.SourceType {
-	case ImportSourceFlatGit, ImportSourceTopologyGit, ImportSourceInstanceGit:
+	case ImportSourceFlatGit, ImportSourceTopologyGit, ImportSourceInstanceGit, ImportSourcePluginGit:
 		if in.SourceID != singletonID || !objectID.MatchString(in.Revision) {
 			return nil, ErrInvalidRequest
 		}
@@ -288,7 +291,11 @@ func (s *ImportDriftService) readImportSources(ctx context.Context, ownerID uint
 	if s.gitReader == nil {
 		return nil, errUnavailable
 	}
-	if instanceOnly {
+	if in.SourceType == ImportSourcePluginGit {
+		if err := s.readPluginGit(ctx, p); err != nil {
+			return nil, err
+		}
+	} else if instanceOnly {
 		if err := s.readInstanceGit(ctx, p); err != nil {
 			return nil, err
 		}
@@ -302,7 +309,7 @@ func (s *ImportDriftService) readImportSources(ctx context.Context, ownerID uint
 			if strings.HasPrefix(name, "environments/") {
 				return strings.HasPrefix(name, prefix) && IsTopologyPath(name)
 			}
-			return checkImportPath(name) == nil
+			return !strings.HasPrefix(name, pluginconfig.Prefix) && checkImportPath(name) == nil
 		})
 		if err != nil {
 			if errors.Is(err, ErrInvalidReference) {
@@ -357,7 +364,7 @@ func (s *ImportDriftService) readImportSources(ctx context.Context, ownerID uint
 	if instanceOnly {
 		// 只读当前绑定提交，同一份 Git 对象既是来源也是工作区基线。
 		for _, name := range p.paths {
-			if err = p.add(name, importSourceTarget, p.files[name].texts[ImportSourceInstanceGit], nil); err != nil {
+			if err = p.add(name, importSourceTarget, p.files[name].texts[in.SourceType], nil); err != nil {
 				return nil, err
 			}
 		}

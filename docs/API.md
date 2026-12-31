@@ -1863,6 +1863,16 @@ Velocity 代理使用 `PUT` 和请求体 `{"versionId":12,"managedVelocity":true
 
 实例目录导入使用 `POST /api/v1/gitops/imports/preview`。请求指定 `sourceType=instance_git`、`sourceId`、当前绑定提交 `revision`、`environment` 和 `instanceId`。JM 根据实例名称定位 `environments/<env>/instances/<name>/instance.yaml`。实例需要匹配的 `environment` 和 `namespace` 标签，代理还要有 `platform:velocity`。角色、目录、端口或允许清单不匹配时拒绝导入。后端仅读取 `files/server.properties` 和 `files/config/` 下的允许文件，代理只读取 `files/velocity.toml`。此来源不与旧配置层、类型或采集批次混用。
 
+#### 插件配置四层继承
+
+插件配置使用同一预览接口，`sourceType=plugin_git`、`sourceId=1`、当前 `revision`、`environment` 和单个 `instanceId`。Git 路径固定在 `plugin-config/<Plugin>/<config>.yml`，目标文件固定映射到实例的 `plugins/<Plugin>/<config>.yml`。声明按全局、环境、`instance.yaml.spec.type` 服型和实例顺序合并，后层只覆盖声明字段，列表整组替换。预览响应只返回字段路径、层来源、差异摘要、显式删除和可创建字段，不返回节点配置正文。
+
+- **查看影响**：`POST /api/v1/gitops/plugins/impact`，需要 `workspace.read` 和目标实例的 `instance.read`。请求为 `{"environment":"dev","revision":"<40位提交>","instanceIds":[1,2]}`，最多 64 台实例。该接口只读，不创建批次、接管关系或交付任务。
+- **确认与接管**：确认预览时仍调用 `POST /api/v1/gitops/imports/:id/confirm`。确认不会写实例。接管多个已确认条目使用 `POST /api/v1/gitops/managed-files/:instanceId/adopt-plugins`，请求为 `{"batchId":1,"entryIds":[3,4],"sourceCommit":"<40位提交>"}`，整批 CAS 失败时不接管任何条目。
+- **插件发布清单**：`POST /api/v1/gitops/manifests` 增加 `configScope:"plugins"` 和可选的 `pluginEntryIds`。服务端只把这些已接管条目放进清单。通过 `POST /api/v1/gitops/manifests/:id/verify` 后，使用现有 `POST /api/v1/gitops/deliveries` 提交审批。插件交付走 Worker 的专用协议，不回退到普通文件写入。
+- **节点边界**：Worker 先做只读字段投影和代次检查，应用时创建本机权限受限备份，原子替换并读回摘要。节点文件发生并发变化、字段类型变化、缺少字段或旧 Worker 不支持协议时整个目标失败。未接管字段、身份、分区、数据库连接、玩家数据、缓存、日志和 JAR 保留在节点。
+- **漂移与回滚**：受管字段使用既有漂移接口，节点私有字段变化不产生插件漂移。回滚要从旧 Git 提交重新预览并生成新的插件清单，不能直接恢复玩家数据或未接管字段。普通配置的清单不包含插件条目，插件清单也不会混入基础配置。
+
 同一来源、实例路径与文件摘要未变时，新提交重新确认并接管会在原记录上推进版本，随后由 Worker 重新采样。只交付实例配置时，创建清单可省略 `artifactLockId`，服务端将绑定提交和已接管的精确文件集合。每个文件都会回读，内容一致时跳过写入。仅落盘时，目标停在 `readback_ok`，激活步骤标记为 `skipped`。
 
 预览和确认沿用实例权限校验。确认会生成工作区文件与漂移期望，接管仍需单独选择。代理文件只按明确路径回读，默认采集范围不变。不同实例的同名文件在发布清单中只关联自己的目标。

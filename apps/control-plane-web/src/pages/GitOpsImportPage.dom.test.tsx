@@ -391,3 +391,87 @@ describe('GitOps 导入与漂移', () => {
     expect(screen.queryByText('一致', { selector: 'span' })).not.toBeInTheDocument()
   })
 })
+
+describe('插件配置继承', () => {
+  beforeEach(async () => {
+    loginMockUser()
+    await flushAuthDynamicImports()
+  })
+  const plugin = { mode: 'fields', serverType: 'arena', origins: { '/ui/slots': 'instance', '/limit': 'environment', '/enabled': 'global' }, changed: ['/limit'], remove: ['/ui/slots'] }
+  const path = 'plugins/Example/config.yml'
+  const row = { ...entry, sourceKind: 'plugin_git', repoPath: 'plugin-config/Example/config.yml', targetPath: path, targetKind: 'plugin_config', plugin }
+  const batch = { ...preview, sourceType: 'plugin_git', instanceId: 7, environment: 'alpha', entries: [row] }
+
+  it('按实例预览插件来源，明确选择后才进入确认', async () => {
+    const writes: unknown[] = []
+    server.use(
+      http.get(API('/instances'), () => HttpResponse.json([{ id: 7, name: 'Lake', tags: ['environment:alpha', 'namespace:alpha'] },
+        { id: 8, name: 'Unbound', tags: ['environment:alpha'] }])),
+      http.post(API('/gitops/plugins/impact'), async ({ request }) => {
+        writes.push(await request.json())
+        return HttpResponse.json({ environment: 'alpha', revision: commit, items: [
+          { instanceId: 7, name: 'Lake', serverType: 'arena', changed: 1, entries: { [path]: plugin } },
+        ] })
+      }),
+      http.post(API('/gitops/imports/preview'), async ({ request }) => {
+        writes.push(await request.json())
+        return HttpResponse.json(batch)
+      }),
+      http.get(API('/gitops/imports/15'), () => HttpResponse.json(batch)),
+    )
+    const user = renderPage()
+    await user.click(await screen.findByRole('tab', { name: '插件配置' }))
+    change('插件配置提交', commit)
+    await user.click(await screen.findByRole('checkbox', { name: /Lake/ }))
+    expect(screen.queryByText('Unbound')).not.toBeInTheDocument()
+    await user.click(button('查看影响'))
+    await user.click(await screen.findByRole('button', { name: /审查导入/ }))
+    expect(await screen.findByText(path)).toBeVisible()
+    await user.click(screen.getByText('字段来源'))
+    expect(await screen.findByText('/ui/slots')).toBeVisible()
+    expect(screen.getByText('显式删除')).toBeVisible()
+    expect(writes).toEqual([{ environment: 'alpha', revision: commit, instanceIds: [7] },
+      { sourceType: 'plugin_git', sourceId: 1, environment: 'alpha', revision: commit, instanceId: 7 }])
+    expect(button('确认插件范围')).toBeDisabled()
+    await user.click(button('选择全部'))
+    expect(button('确认插件范围')).toBeEnabled()
+  })
+
+  it('只能用已确认条目的编号创建插件清单，单独提交审批', async () => {
+    loginMockUserAs(ROLE_PLATFORM_ADMIN)
+    await flushAuthDynamicImports()
+    const writes: unknown[] = []
+    const confirmed = { ...batch, state: 'confirmed', workspaceId: 42, entries: [{ ...row, selected: true, state: 'confirmed' }] }
+    const adopted = { id: 23, path, entryId: row.id, batchId: batch.id, instanceId: 7, expectedHash: hash, sourceCommit: commit }
+    let ready = false
+    server.use(
+      http.get(API('/gitops/imports/15'), () => HttpResponse.json(confirmed)),
+      http.get(API('/gitops/managed-files/7'), () => HttpResponse.json({ items: ready ? [adopted] : [] })),
+      http.post(API('/gitops/managed-files/7/adopt-plugins'), async ({ request }) => {
+        writes.push(await request.json()); ready = true
+        return HttpResponse.json({ items: [adopted] })
+      }),
+      http.post(API('/gitops/manifests'), async ({ request }) => {
+        writes.push(await request.json())
+        return HttpResponse.json({ id: 88, sourceCommit: commit, environment: 'alpha', digest: hash })
+      }),
+      http.post(API('/gitops/manifests/88/verify'), () => HttpResponse.json({ manifestId: 88, state: 'verified', reasons: [] })),
+      http.post(API('/gitops/deliveries'), async ({ request }) => {
+        writes.push(await request.json())
+        return HttpResponse.json({ id: 95, state: 'awaiting_approval' })
+      }),
+    )
+    const user = renderPage(route + '?batchId=15')
+    await user.click(await screen.findByRole('button', { name: '接管所选配置' }))
+    await user.click(await screen.findByRole('button', { name: '确认接管插件配置' }))
+    const verify = await screen.findByRole('button', { name: '生成并验证清单' })
+    await waitFor(() => expect(verify).toBeEnabled())
+    await user.click(verify)
+    const submit = await screen.findByRole('button', { name: '提交发布审批' })
+    expect(writes).toEqual([{ batchId: 15, entryIds: [51], sourceCommit: commit },
+      { configScope: 'plugins', pluginEntryIds: [51], sourceCommit: commit, expectedRevision: 4, environment: 'alpha', targetIds: [7] }])
+    await user.click(submit)
+    expect(await screen.findByRole('link', { name: /查看交付/ })).toHaveAttribute('href', '/gitops/deliveries/95')
+    expect(writes[2]).toEqual(expect.objectContaining({ manifestId: '88', targetIds: [7], mode: 'approval' }))
+  })
+})

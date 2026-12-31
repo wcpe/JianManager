@@ -9,6 +9,7 @@ import { StatusBadge } from '@jianmanager/ui/components/status-badge'
 import { importErrorCode, useConfirmImport, useImportConflicts, useImportPreview, type ImportEntry } from '@/api/gitOpsImport'
 import { ImportAlert, ImportHash, ImportTime } from './ImportDetails'
 import ImportConflictDialog from './ImportConflictDialog'
+import { PluginActions, PluginFields } from './PluginConfigPanel'
 
 /** 只显示来源、修订、作用域和摘要，不请求或持久化上游正文。 */
 function EntrySources({ entry }: { entry: ImportEntry }) {
@@ -68,6 +69,7 @@ export default function ImportReview({ batchId, canWrite }: ImportReviewProps) {
     return e.state !== 'resolved' || row?.state !== 'resolved' || row.id !== e.conflictId
   }).length
   const active = conflicts.data?.items.find(c => c.id === editing && c.state === 'open' && c.batchId === batch.id)
+  const plugins = batch.sourceType === 'plugin_git'
   const workspaceId = batch.workspaceId
   const canConfirm = editable && chosenIds.length > 0 && !busy && !stale && !unresolved && !batch.entries.some(e => e.errorCode)
 
@@ -89,17 +91,22 @@ export default function ImportReview({ batchId, canWrite }: ImportReviewProps) {
       {error && <ImportAlert error={error} />}
       {confirmed && (
         <div role="status" className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-success-weak px-3 py-2 text-sm text-success-ink">
-          {t('gitOpsImport.confirmed', { count: chosenIds.length })}
-          {workspaceId != null && Number.isSafeInteger(workspaceId) && workspaceId > 0 && (
+          {t(plugins ? 'gitOpsImport.plugins.confirmed' : 'gitOpsImport.confirmed', { count: chosenIds.length })}
+          {!plugins && workspaceId != null && Number.isSafeInteger(workspaceId) && workspaceId > 0 && (
             <Button asChild variant="outline" size="sm"><Link to={`/gitops/workspaces?workspaceId=${workspaceId}`}>{t('gitOpsImport.workspace')}<ArrowRight aria-hidden /></Link></Button>
           )}
         </div>
       )}
+      {plugins && confirmed && <PluginActions batch={batch} />}
       <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-3 text-sm">
         <span>{t('gitOpsImport.selection', { selected: chosenIds.length, count: batch.entries.length })}</span>
         {editable && unresolved > 0 && <span className="text-warning-ink">{t('gitOpsImport.unresolved', { count: unresolved })}</span>}
+        {plugins && editable && <Button size="sm" variant="outline" disabled={busy || !!stale}
+          onClick={() => setSelected(chosenIds.length === batch.entries.length ? [] : batch.entries.map(e => e.id))}>
+          {t(chosenIds.length === batch.entries.length ? 'gitOpsImport.plugins.clear' : 'gitOpsImport.plugins.all')}
+        </Button>}
         {editable && <Button size="sm" disabled={!canConfirm} onClick={() => confirm.mutate({ ids: chosenIds, revision: batch.revision })}>
-          {t(confirm.isPending ? 'gitOpsImport.confirming' : 'gitOpsImport.confirm')}
+          {t(confirm.isPending ? 'gitOpsImport.confirming' : plugins ? 'gitOpsImport.plugins.confirm' : 'gitOpsImport.confirm')}
         </Button>}
       </div>
       <ul className="divide-y border-y">
@@ -132,6 +139,7 @@ export default function ImportReview({ batchId, canWrite }: ImportReviewProps) {
                 {conflict?.decision && <p>{t(`gitOpsImport.sourceLabel.${conflict.decision}`)}</p>}
                 {conflict?.resolvedAt && <p className="text-muted-foreground">#{conflict.resolvedBy} · <ImportTime value={conflict.resolvedAt} /></p>}
               </div>
+              {entry.plugin && <div className="min-w-0 sm:col-span-3"><PluginFields review={entry.plugin} /></div>}
             </li>
           )
         })}

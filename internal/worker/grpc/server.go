@@ -72,8 +72,9 @@ type Server struct {
 	// 由 SetInstanceLogSourceOverrides 注入。
 	logSourceOverrides InstanceLogSourceOverrides
 	// root 是本节点数据根，用于把 CP 下发的相对工作目录解析为绝对路径。
-	root           *dataroot.Root
-	managedByJmctl bool
+	root              *dataroot.Root
+	managedByJmctl    bool
+	pluginConfigLocks [32]sync.Mutex
 	// botMgr 管理本节点 Bot（Worker spawn Go mcbot 子进程，经本机 gRPC Unix socket 通信）。
 	// 为 nil 表示本节点未启用 Bot 能力，相关 RPC 返回明确错误。由 SetBotManager 注入。
 	//

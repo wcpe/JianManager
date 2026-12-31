@@ -17,6 +17,8 @@ const (
 	ImportSourceFlatGit = "flat_git"
 	// ImportSourceInstanceGit 仅读取经实例声明核验的单实例文件目录。
 	ImportSourceInstanceGit = "instance_git"
+	// ImportSourcePluginGit 仅读取明确分配给本实例的分层插件配置。
+	ImportSourcePluginGit = "plugin_git"
 	// ImportSourceTopologyGit 仅处理指定环境的拓扑声明，目录中的运维文件不属于该来源。
 	ImportSourceTopologyGit = "topology_git"
 	// ImportSourceLegacy 按旧平台配置文件和层版本读取原文。
@@ -100,6 +102,7 @@ type ImportPreviewResponse struct {
 
 // ImportEntryResponse 区分原始三源摘要和裁决后确实写入的来源。
 type ImportEntryResponse struct {
+	Plugin          *PluginReview          `json:"plugin,omitempty"`
 	ID              uint                   `json:"id"`
 	InstanceID      uint                   `json:"instanceId,omitempty"`
 	RepoPath        string                 `json:"repoPath"`
@@ -272,7 +275,7 @@ func (s *ImportDriftService) GetPreview(ctx context.Context, ownerID, id uint) (
 		InstanceID: b.InstanceID, Environment: b.Environment, Type: b.Type, State: b.State, Revision: b.Revision, WorkspaceID: b.WorkspaceID,
 		ErrorCode: b.ErrorCode, CreatedAt: b.CreatedAt, HashAlgorithm: "sha256", Entries: make([]ImportEntryResponse, 0, len(entries))}
 	for _, e := range entries {
-		out.Entries = append(out.Entries, ImportEntryResponse{ID: e.ID, InstanceID: e.InstanceID, RepoPath: e.RepoPath,
+		out.Entries = append(out.Entries, ImportEntryResponse{Plugin: decodePluginReview(e.PluginReview), ID: e.ID, InstanceID: e.InstanceID, RepoPath: e.RepoPath,
 			TargetPath: e.TargetPath, TargetKind: e.TargetKind, Environment: e.Environment, SourceKind: e.SourceKind, SourceHash: e.SourceHash,
 			GitHash: e.GitHash, TargetHash: e.TargetHash, LegacyHash: e.LegacyHash, LegacyVersionID: e.LegacyVersionID, ScopeLevel: e.ScopeLevel, ScopeRefID: e.ScopeRefID,
 			InstanceHash: e.InstanceHash, SizeBytes: e.SizeBytes, Selected: e.Selected, State: e.State, ConflictID: e.ConflictID, ErrorCode: e.ErrorCode,
