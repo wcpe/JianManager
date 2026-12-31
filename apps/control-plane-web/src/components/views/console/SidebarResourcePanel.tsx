@@ -93,7 +93,7 @@ import { SidebarInstanceStatus } from './SidebarInstanceStatus'
 import { RoleBadge } from '@/components/views/instances/InstanceTableParts'
 import InstanceTagsDialog from '@/components/views/instances/InstanceTagsDialog'
 import DangerConfirm from '@/components/views/common/DangerConfirm'
-import { sidebarInstanceStatus, type StatusFilterKey } from '@/lib/console/sidebar-instance-status'
+import { sidebarInstanceStatus, sidebarLifecycleControls, type StatusFilterKey } from '@/lib/console/sidebar-instance-status'
 import type { TopologyNetwork } from '@/api/topology'
 import { envOf, freeTagsOf, parseTags } from '@/lib/instances/instance-grouping'
 import {
@@ -104,7 +104,6 @@ import {
 import { groupPathOf } from '@/lib/instances/instance-group-path'
 import { groupBranchKey } from '@/lib/instances/instance-group-tree'
 import { copyToClipboard } from '@/lib/shared/clipboard'
-import { instanceLifecycleControls } from '@/lib/instances/instance-lifecycle-status'
 import type { InstanceInfo } from '@/lib/instances/instance-types'
 import type { InstanceMetricSnapshot } from '@/components/views/instances/InstanceRowMetrics'
 import { useInstanceWindowMetrics } from '@/components/views/instances/useInstanceWindowMetrics'
@@ -1999,7 +1998,7 @@ export function SidebarResourcePanel({
           const { id, op } = lifecycleConfirm
           setLifecycleConfirm(null)
           const current = loadedById.get(id)
-          if (!actions.canOperate || !current || !instanceLifecycleControls(current, nodeById.get(current.nodeId)?.status === 0)[op]) {
+          if (!actions.canOperate || !current || !sidebarLifecycleControls(current, nodeById.get(current.nodeId)?.status === 0)[op]) {
             notify('error', t(!actions.canOperate ? 'permissions.operateDenied' : `sidebarResource.${op}Unavailable`))
             return
           }
@@ -2162,7 +2161,7 @@ function InstanceRowMenuItems({
   const { t } = useTranslation()
   const { actions, groupTree } = rowMenu
   const inst = row.kind === 'instance' ? row.inst : undefined
-  const controls = instanceLifecycleControls(inst, !!inst && rowMenu.nodeById.get(inst.nodeId)?.status === 0)
+  const controls = sidebarLifecycleControls(inst, !!inst && rowMenu.nodeById.get(inst.nodeId)?.status === 0)
   const writeDenied = !actions.canWrite ? t('sidebarResource.writeDenied') : undefined
   const notLoadedHint = !inst ? t('sidebarResource.instanceNotLoaded') : undefined
   const operateHint = !actions.canOperate ? t('permissions.operateDenied') : undefined

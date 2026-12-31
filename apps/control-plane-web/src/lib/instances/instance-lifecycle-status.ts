@@ -39,7 +39,7 @@ export function instanceLifecycleControls(instance: LifecycleInstanceLike | unde
   const status = instance?.status
   const lifecycle = instance?.lifecycle
   const pending = Boolean(
-    lifecycle?.pendingReason || lifecycle?.inFlight || lifecycle?.workerOffline || offline
+    lifecycle?.pendingReason || lifecycle?.inFlight || lifecycle?.workerOffline || (lifecycle && offline)
     || (instance && AWAITING_CONFIRMATION_PREFIX.test(instance.statusReason?.trim() ?? '') && !hasObservedTerminalState(instance)),
   )
   const drift = !!instance && hasRuntimeDrift(instance)

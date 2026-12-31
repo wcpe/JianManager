@@ -418,6 +418,19 @@ describe('SidebarResourcePanel 实例右键菜单', () => {
     if (status === 'RUNNING') expect(menu.getByTestId('sidebar-row-menu-stop')).not.toHaveAttribute('data-disabled')
   })
 
+  it.each([
+    ['STOPPED', 'start'],
+    ['RUNNING', 'restart'],
+  ])('旧实例没有生命周期记录时，离线节点仍禁用侧栏 %s 对应的 %s 操作', async (status, action) => {
+    renderPanel({
+      nodes: nodes.map(node => ({ ...node, status: 0 })),
+      instances: [makeInstance(7, 'offline-legacy', { status })],
+    })
+    fireEvent.contextMenu(screen.getByTestId('sidebar-resource-row'))
+    const menu = await waitForMenu()
+    expect(within(menu).getByTestId('sidebar-row-menu-' + action)).toHaveAttribute('data-disabled')
+  })
+
   it('侧栏重启确认期间收到待核对状态，不再发出重启', async () => {
     const user = userEvent.setup()
     const { actions, props } = panelProps()

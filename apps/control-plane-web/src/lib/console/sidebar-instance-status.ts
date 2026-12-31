@@ -1,4 +1,4 @@
-import { instanceLifecyclePresentation, isProvisioningInstance } from '@/lib/instances/instance-lifecycle-status'
+import { instanceLifecycleControls, instanceLifecyclePresentation, isProvisioningInstance, type LifecycleInstanceLike } from '@/lib/instances/instance-lifecycle-status'
 import { hasRuntimeDrift } from '@/lib/runtime-assets/runtime-drift'
 import type { PanelRow } from './sidebar-sections'
 
@@ -71,4 +71,11 @@ export function sidebarInstanceStatus(row: PanelRow) {
       ? 'sidebarResource.states.' + processState(row.inst.status)
       : undefined,
   }
+}
+
+// 节点离线时，侧栏的菜单和确认步骤均不允许启动或重启。
+// 缺少生命周期记录的旧实例仍保留原进程状态，不能仅凭离线就显示操作待确认。
+export function sidebarLifecycleControls(instance: LifecycleInstanceLike | undefined, offline: boolean) {
+  const controls = instanceLifecycleControls(instance, offline)
+  return offline ? { ...controls, start: false, restart: false } : controls
 }

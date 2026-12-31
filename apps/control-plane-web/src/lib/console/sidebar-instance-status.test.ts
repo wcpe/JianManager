@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { InstanceInfo } from '@/lib/instances/instance-types'
-import { sidebarInstanceStatus } from './sidebar-instance-status'
+import { sidebarInstanceStatus, sidebarLifecycleControls } from './sidebar-instance-status'
 import { comparatorOf, type PanelRow } from './sidebar-sections'
 
 function row(status: string, patch: Partial<InstanceInfo> = {}): PanelRow {
@@ -9,6 +9,11 @@ function row(status: string, patch: Partial<InstanceInfo> = {}): PanelRow {
 }
 
 describe('侧栏状态与排序', () => {
+  it('节点明确离线时，即使没有生命周期记录也不允许启动或重启', () => {
+    expect(sidebarLifecycleControls({ status: 'STOPPED' }, true).start).toBe(false)
+    expect(sidebarLifecycleControls({ status: 'RUNNING' }, true).restart).toBe(false)
+  })
+
   it.each([
     [row('STOPPED', { statusReason: '搭建中' }), 'provisioning', 'transition'],
     [row('DAMAGED', { statusReason: '重建中' }), 'rebuilding', 'transition'],

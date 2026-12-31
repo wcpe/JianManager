@@ -4,9 +4,9 @@ import { canRunBatchAction } from './instance-batch'
 import { instanceLifecycleControls, instanceLifecyclePresentation, isProvisioningInstance } from './instance-lifecycle-status'
 
 describe('instanceLifecyclePresentation', () => {
-  it('节点明确离线时，即使没有生命周期记录也不允许启动或重启', () => {
-    expect(instanceLifecycleControls({ status: 'STOPPED' }, true).start).toBe(false)
-    expect(instanceLifecycleControls({ status: 'RUNNING' }, true).restart).toBe(false)
+  it('没有生命周期记录时，节点离线不等于有待确认的操作', () => {
+    expect(instanceLifecycleControls({ status: 'DAMAGED' }, true).pending).toBe(false)
+    expect(instanceLifecycleControls({ status: 'STOPPED', lifecycle: { inFlight: true } }, true).pending).toBe(true)
   })
 
   it('未识别的进程状态不当作关机', () => {
