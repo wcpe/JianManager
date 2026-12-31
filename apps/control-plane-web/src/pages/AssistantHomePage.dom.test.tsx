@@ -1,5 +1,5 @@
 import { describe, expect, it, beforeEach } from 'vitest'
-import { render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { BrowserRouter } from 'react-router'
 import { http, HttpResponse } from 'msw'
@@ -184,6 +184,44 @@ describe('AI 首页：权限与取数边界', () => {
     expect(screen.getByText('会话 4')).toBeInTheDocument()
     // 第 6 条起不显示（区块内最多 5 条）。
     expect(screen.queryByText('会话 5')).not.toBeInTheDocument()
+  })
+
+  it('建议填入草稿并聚焦输入器，不覆盖已有文字，不自动发送', async () => {
+    setAdmin(true)
+    const requests = trackRequests()
+    renderWithProviders(<HomeInProvider />)
+    const suggestion = await screen.findByRole('button', { name: '哪些实例最近崩溃过？' })
+    const input = screen.getByRole('textbox', { name: '输入消息' })
+    fireEvent.change(input, { target: { value: '请分步解释' } })
+    expect(input).toHaveValue('请分步解释')
+    fireEvent.click(suggestion)
+    fireEvent.click(suggestion)
+    expect(input).toHaveFocus()
+    expect(input).toHaveValue('请分步解释\n哪些实例最近崩溃过？')
+    expect(requests.seen.some(path => path.endsWith('/runs'))).toBe(false)
+  })
+
+  it('添加故障实例只附加实体引用，保留草稿，允许移除', async () => {
+    setAdmin(true)
+    server.use(http.get(API('/instances/search'), () => HttpResponse.json({
+      items: [{ id: 1, name: 'test-instance', status: 'CRASHED' }], total: 1,
+    })))
+    renderWithProviders(<HomeInProvider />)
+    const add = await screen.findByRole('button', { name: '将 test-instance 加入对话' })
+    const input = screen.getByRole('textbox', { name: '输入消息' })
+    fireEvent.change(input, { target: { value: '保留已有内容' } })
+    fireEvent.click(add)
+    expect(input).toHaveValue('保留已有内容')
+    expect(input).toHaveFocus()
+    const remove = await screen.findByRole('button', { name: /移除「实例：test-instance」/ })
+    fireEvent.click(remove)
+    expect(screen.queryByRole('button', { name: /移除「实例：test-instance」/ })).toBeNull()
+    fireEvent.click(add)
+    expect(screen.getByRole('button', { name: /移除「实例：test-instance」/ })).toBeVisible()
+    expect(add).toHaveAttribute('aria-pressed', 'true')
+    fireEvent.click(add)
+    expect(add).toHaveAttribute('aria-pressed', 'false')
+    expect(screen.queryByRole('button', { name: /移除「实例：test-instance」/ })).toBeNull()
   })
 
   it('显示按时段的问候语', async () => {

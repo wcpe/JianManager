@@ -802,6 +802,19 @@ export const handlers = [
     return HttpResponse.json(nodes.list().filter((n) => !isArchived(n)).map(toNodeInfo))
   }),
 
+  // 静态路径必须先于节点 ID。模拟集群已完成注册，没有启动中的 Worker。
+  domainRoute('get', '/nodes/startup-progress', (info) => {
+    const denied = requireAuth(info)
+    if (denied) return denied
+    return HttpResponse.json({ items: [] })
+  }),
+
+  domainRoute('get', '/nodes/enroll-tokens', (info) => {
+    const denied = requireAuth(info)
+    if (denied) return denied
+    return HttpResponse.json(enrollTokens.list())
+  }),
+
   domainRoute('get', '/nodes/:id', (info) => {
     const denied = requireAuth(info)
     if (denied) return denied
@@ -921,12 +934,6 @@ export const handlers = [
       installCommandLinux: `curl -fsSL https://cp.example.com/install-worker.sh | sh -s -- --control-plane cp.example.com:9100 --token ${token}${name ? ` --name ${name}` : ''} --download-url '${workerDownload}'`,
       installCommandWindows: `iex (iwr https://cp.example.com/install-worker.ps1 -UseBasicParsing).Content; Install-JianManagerWorker -ControlPlane cp.example.com:9100 -Token ${token}${name ? ` -Name ${name}` : ''} -DownloadUrl '${workerDownload}'`,
     })
-  }),
-
-  domainRoute('get', '/nodes/enroll-tokens', (info) => {
-    const denied = requireAuth(info)
-    if (denied) return denied
-    return HttpResponse.json(enrollTokens.list())
   }),
 
   domainRoute('delete', '/nodes/enroll-tokens/:id', (info) => {

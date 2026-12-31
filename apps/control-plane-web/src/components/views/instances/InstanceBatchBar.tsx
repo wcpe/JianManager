@@ -2,7 +2,9 @@ import { useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Button } from '@jianmanager/ui/components/button'
 import { Input } from '@jianmanager/ui/components/input'
-import { Layers, Boxes } from 'lucide-react'
+import { Boxes, ChevronDown, Layers, Play, RotateCw, Square, SquareTerminal, OctagonX, X } from 'lucide-react'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@jianmanager/ui/components/dropdown-menu'
+import { useSelectionBar } from '@/lib/hooks/use-selection-bar'
 import {
   Dialog,
   DialogContent,
@@ -89,6 +91,7 @@ export default function InstanceBatchBar({
 }: InstanceBatchBarProps) {
   const { t } = useTranslation()
   const [actionsOpen, setActionsOpen] = useState(false)
+  const [commandOpen, setCommandOpen] = useState(false)
   const [command, setCommand] = useState('')
   const [confirmation, setConfirmation] = useState<BatchConfirmation | null>(null)
   const pending = confirmation?.action ?? null
@@ -100,6 +103,7 @@ export default function InstanceBatchBar({
   // 业务批量命令（JBIS）入口。
   const [businessBatchOpen, setBusinessBatchOpen] = useState(false)
 
+  const { ref, useDialog } = useSelectionBar(compact, onClear, running)
   const count = selected.length
   const confirmKeyword = t('instanceBatch.confirmKeyword')
 
@@ -145,6 +149,7 @@ export default function InstanceBatchBar({
     const targets = selected.filter(inst => canRunBatchAction(inst, action))
     if (!targets.length || running) return
     setActionsOpen(false)
+    setCommandOpen(false)
     setKeyword('')
     setConfirmation({ action, targets, skipped: count - targets.length })
   }
@@ -185,128 +190,99 @@ export default function InstanceBatchBar({
     return t('instanceBatch.noRunning')
   }
 
-  const actions = (
-    <>
-      <div className="col-span-2 flex min-w-0 items-center gap-1.5 md:min-w-56 md:flex-1">
-        <Input
-          value={command}
-          onChange={(e) => setCommand(e.target.value)}
-          placeholder={t('instanceBatch.commandPlaceholder')}
-          aria-label={t('instanceBatch.command')}
-          className="h-9 min-w-0 flex-1 md:h-8"
-        />
-        <Button
-          variant="secondary"
-          size="sm"
-          title={disabledReason('command') ?? undefined}
-          disabled={running || disabledReason('command') !== null}
-          onClick={() => handleAction('command')}
-        >
-          {t('instanceBatch.command')}
-        </Button>
-      </div>
-
+  const primary = (['start', 'restart', 'stop', 'command'] as const).map(action => {
+    const Icon = { start: Play, restart: RotateCw, stop: Square, command: SquareTerminal }[action]
+    const reason = disabledReason(action)
+    return (
       <Button
-        variant="outline"
-        size="sm"
-        title={disabledReason('start') ?? undefined}
-        disabled={running || disabledReason('start') !== null}
-        onClick={() => handleAction('start')}
+        key={action} type="button" size="sm" variant="outline"
+        disabled={running || !!reason} title={reason ?? undefined}
+        onClick={() => {
+          if (action !== 'command') return handleAction(action)
+          setActionsOpen(false)
+          setCommandOpen(true)
+        }}
       >
-        {t('instanceBatch.start')}
+        <Icon className="size-3.5" aria-hidden />{t('instanceBatch.' + action)}
       </Button>
-      <Button
-        variant="outline"
-        size="sm"
-        title={disabledReason('restart') ?? undefined}
-        disabled={running || disabledReason('restart') !== null}
-        onClick={() => handleAction('restart')}
-      >
-        {t('instanceBatch.restart')}
-      </Button>
-      <Button
-        variant="outline"
-        size="sm"
-        title={disabledReason('stop') ?? undefined}
-        disabled={running || disabledReason('stop') !== null}
-        onClick={() => handleAction('stop')}
-      >
-        {t('instanceBatch.stop')}
-      </Button>
-      <Button
-        variant="destructive"
-        size="sm"
-        title={disabledReason('kill') ?? undefined}
-        disabled={running || disabledReason('kill') !== null}
-        onClick={() => handleAction('kill')}
-      >
-        {t('instanceBatch.kill')}
-      </Button>
-
-
-
-      {/* 集群级滚动/分批/灰度编排：打开策略对话框，不再一次性扇出。 */}
-      <Button
-        variant="outline"
-        size="sm"
-        title={count === 0 ? t('instanceBatch.selectFirst') : undefined}
-        disabled={count === 0}
-        onClick={() => { setActionsOpen(false); setRollingOpen(true) }}
-        data-testid="instance-batch-rolling"
-      >
-        <Layers className="mr-1 size-3.5" />
-        {t('rolling.open')}
-      </Button>
-
-      {/*
-        业务批量命令（JBIS）：对选中实例下发同一 domain.action。
-        与上面「启停/命令」的区别：那些是实例的进程控制（instance.life），
-        这个经探针桥把业务动作透传给插件，平台不理解其语义。
-        入口放这里是因为目标选择与上面同源——用户已经选好了实例，不必再选一遍。
-      */}
-      {businessBatchDialog && (
-        <Button
-          variant="outline"
-          size="sm"
-          title={count === 0 ? t('instanceBatch.selectFirst') : undefined}
-          disabled={count === 0}
-          onClick={() => { setActionsOpen(false); setBusinessBatchOpen(true) }}
-          data-testid="instance-batch-business"
-        >
-          <Boxes className="mr-1 size-3.5" />
-          {t('businessBatch.open')}
-        </Button>
-      )}
-    </>
-  )
+    )
+  })
+  const extra = [
+    { id: 'rolling', label: t('rolling.open'), icon: Layers, run: () => setRollingOpen(true) },
+    ...(businessBatchDialog ? [{ id: 'business', label: t('businessBatch.open'), icon: Boxes, run: () => setBusinessBatchOpen(true) }] : []),
+    { id: 'kill', label: t('instanceBatch.kill'), icon: OctagonX, run: () => handleAction('kill') },
+  ]
+  const extraActions = extra.map(({ id, icon: Icon, label, run }) => {
+    const reason = id === 'kill' ? disabledReason('kill') : null
+    const props = {
+      'data-testid': 'instance-batch-' + id,
+      className: id === 'kill' ? 'text-destructive focus:text-destructive' : '',
+      title: reason ?? undefined,
+      disabled: running || !count || !!reason,
+    }
+    const content = <><Icon className="size-4" aria-hidden />{label}</>
+    return useDialog ? (
+      <Button key={id} type="button" variant="outline" {...props} onClick={() => { setActionsOpen(false); run() }}>{content}</Button>
+    ) : (
+      <DropdownMenuItem key={id} {...props} onSelect={run}>{content}</DropdownMenuItem>
+    )
+  })
 
   return (
-    <div className="relative z-20 flex shrink-0 flex-wrap items-center gap-1.5 rounded-lg border border-primary/25 bg-primary/5 px-2 py-1.5">
-      <span className="px-1 text-sm font-semibold tabular-nums text-primary">{t('instanceBatch.selected', { count })}</span>
-      <Button variant="ghost" size="sm" onClick={onClear} disabled={!count || running}>
-        {t('instanceBatch.clear')}
+    <div className="jm-selection" ref={ref} data-testid="instances-batch-bar">
+      <strong role="status" aria-live="polite">{t('instanceBatch.selected', { count })}</strong>
+      {onInvert && <Button variant="ghost" size="sm" onClick={onInvert} disabled={running}>{t('instanceBatch.invert', '反选')}</Button>}
+      <Button variant="ghost" size="sm" onClick={onClear} disabled={!count || running} aria-label={t('instanceBatch.clear')} title={t('instanceBatch.clear')}>
+        <X className="size-4" aria-hidden /><span className="jm-clear-text">{t('instanceBatch.clear')}</span>
       </Button>
-      {onInvert && (
-        <Button variant="ghost" size="sm" onClick={onInvert} disabled={running}>
-          {t('instanceBatch.invert', '反选')}
-        </Button>
-      )}
-      {compact ? (
+      {useDialog ? (
         <Dialog open={actionsOpen} onOpenChange={setActionsOpen}>
           <DialogTrigger asChild>
-            <Button size="sm" className="ml-auto h-9" disabled={!count || running}>{t('instances.batchActions')}</Button>
+            <Button size="sm" className="ml-auto" disabled={!count || running}>{t('instances.batchActions')}<ChevronDown className="size-4" /></Button>
           </DialogTrigger>
-          <DialogContent className={scrollableDialogContentClass} onOpenAutoFocus={event => event.preventDefault()}>
+          <DialogContent className={scrollableDialogContentClass}>
             <DialogHeader>
               <DialogTitle>{t('instances.batchActions')}</DialogTitle>
               <DialogDescription>{t('instanceBatch.selected', { count })}</DialogDescription>
             </DialogHeader>
             <ScrollableDialogBody>
-              <div className="grid grid-cols-2 gap-2 [&_button]:min-h-10">{actions}</div>
+              <div className="jm-selection-grid">{primary}{extraActions}</div>
             </ScrollableDialogBody>
           </DialogContent>
         </Dialog>
-      ) : actions}
+      ) : (
+        <div className="jm-selection-buttons">
+          {primary}
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button variant="ghost" size="sm" disabled={!count || running}>
+                {t('operations.more', '更多批量操作')}<ChevronDown className="size-3.5" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="min-w-44 [&_[role=menuitem]]:min-h-10">
+              {extraActions.slice(0, -1)}
+              <DropdownMenuSeparator />
+              {extraActions.at(-1)}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </div>
+      )}
+
+      <Dialog open={commandOpen} onOpenChange={setCommandOpen}>
+        <DialogContent className={scrollableDialogContentClass}>
+          <DialogHeader>
+            <DialogTitle>{t('instanceBatch.command')}</DialogTitle>
+            <DialogDescription>{t('operations.commandScope', { count: selected.filter(inst => canRunBatchAction(inst, 'command')).length })}</DialogDescription>
+          </DialogHeader>
+          <form className="grid min-w-0 gap-4" onSubmit={e => { e.preventDefault(); handleAction('command') }}>
+            <Input value={command} onChange={e => setCommand(e.target.value)} placeholder={t('instanceBatch.commandPlaceholder')} aria-label={t('instanceBatch.command')} />
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => setCommandOpen(false)}>{t('instanceBatch.cancel')}</Button>
+              <Button type="submit" disabled={running || !!disabledReason('command')}>{t('operations.review', '核对命令')}</Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
 
       {/* 业务批量命令对话框：内容由外壳注入（视图不取数、不发请求）。 */}
       {businessBatchDialog && (
@@ -352,7 +328,7 @@ export default function InstanceBatchBar({
               {t('instanceBatch.cancel')}
             </Button>
             <Button
-              variant="destructive"
+              variant={isDanger || pending === 'stop' ? 'destructive' : 'default'}
               disabled={confirmDisabled}
               onClick={() => {
                 if (!confirmation || confirmDisabled) return

@@ -29,6 +29,44 @@ async function gridTracks(locator: import('@playwright/test').Locator): Promise<
 }
 
 test.describe('AI 助手页响应式布局', () => {
+  for (const viewport of [{ width: 1122, height: 629 }, NARROW]) {
+    test(`${viewport.width}px 长消息只在对话区滚动，输入栏和周围内容保持原位`, async ({ page }) => {
+      await page.setViewportSize(viewport)
+      await login(page)
+      await page.goto('/assistant')
+      const home = page.locator('[data-page="assistant-home"]')
+      const log = home.getByRole('log')
+      const input = home.locator('textarea')
+      const latest = home.getByRole('button', { name: '回到最新消息' })
+      await home.getByRole('button', { name: '新对话' }).click()
+      await expect(log).toContainText('问我任何运维问题')
+      await expect(input).toBeInViewport({ ratio: 0.99 })
+      // 只采集消息流外部的坐标，覆盖整页被带走和相邻区块被撑开两种回归。
+      const positions = () => home.evaluate(el => {
+        const selectors = ['.jm-assistant-header', '.jm-assistant-panel', 'textarea', '.jm-prompts', '.jm-assistant-side']
+        return [el.closest('[data-workspace-scroll]')!.scrollTop, ...selectors.map(selector =>
+          Math.round(el.querySelector(selector)!.getBoundingClientRect().top),
+        )]
+      })
+      const initial = await positions()
+      await input.fill('请逐条检查服务器的状态。\n'.repeat(22))
+      expect(await positions()).toEqual(initial)
+      await home.getByRole('button', { name: '发送', exact: true }).click()
+      await expect(log.locator('[data-speaker="assistant"]')).toContainText('mock 回复')
+      await expect(home.getByRole('button', { name: '发送', exact: true })).toBeVisible()
+      const remaining = () => log.evaluate(el => el.scrollHeight - el.scrollTop - el.clientHeight)
+      await expect.poll(remaining).toBeLessThanOrEqual(1)
+      expect(await positions()).toEqual(initial)
+      await log.evaluate(el => { el.scrollTop = 0 })
+      await expect(latest).toBeVisible()
+      expect(await remaining()).toBeGreaterThan(24)
+      await latest.click()
+      await expect.poll(remaining).toBeLessThanOrEqual(1)
+      await expect(latest).toBeHidden()
+      expect(await positions()).toEqual(initial)
+    })
+  }
+
   test('宽屏两栏、窄屏单栏，且窄屏摘要区不横向滚动', async ({ page }) => {
     await login(page)
     await page.goto('/assistant')

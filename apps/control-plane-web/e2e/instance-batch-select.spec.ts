@@ -64,7 +64,8 @@ test('列表多选 → 批量操作栏 → 批量重启结果反馈 + 强制关�
   // 危险动作：批量强制关服需输入 FORCE 才放行。
   // 该按钮在「所选实例里有可 kill 状态（RUNNING/STARTING/STOPPING）」时才 enabled，
   // 所以先把 enabled 等出来再点，而不是拿一个 disabled 按钮去 click 等到超时。
-  const killBtn = page.getByRole('button', { name: '批量强制关服' })
+  await page.getByRole('button', { name: '更多批量操作' }).click()
+  const killBtn = page.getByRole('menuitem', { name: '批量强制关服' })
   await expect(killBtn).toBeEnabled({ timeout: 15_000 })
   await killBtn.click()
   const killDialog = page.getByRole('dialog', { name: '确认批量强制关服？' })

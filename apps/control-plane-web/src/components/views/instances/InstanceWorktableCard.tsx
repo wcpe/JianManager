@@ -228,7 +228,7 @@ export function InstanceWorktableCard({
       data-testid="instance-worktable-card"
       data-selected={selected ? 'true' : undefined}
       className={cn(
-        '@container relative flex h-full min-h-0 min-w-0 cursor-pointer flex-col gap-0 overflow-hidden rounded-lg px-3 py-2',
+        'jm-server-card @container relative flex min-h-0 min-w-0 flex-1 cursor-pointer flex-col gap-0 rounded-lg px-3 py-2.5',
         selected && 'border-primary bg-primary/5 ring-1 ring-primary/50 ring-inset',
       )}
       onClick={selectionClick}
@@ -237,9 +237,9 @@ export function InstanceWorktableCard({
         onContextMenu(event.clientX, event.clientY)
       } : undefined}
     >
-      <div className="flex h-9 shrink-0 items-center gap-2">
+      <div className="flex h-9 shrink-0 items-center gap-1">
         {onToggleSelect && (
-          <span className="mr-1 flex shrink-0 items-center" onClick={event => event.stopPropagation()}>
+          <span className="-ml-2 flex size-9 shrink-0 items-center justify-center" onClick={event => event.stopPropagation()}>
             <Checkbox
               checked={selected}
               onClick={event => onToggleSelect({ shiftKey: event.shiftKey, ctrlKey: event.ctrlKey, metaKey: event.metaKey })}
@@ -360,10 +360,10 @@ export function InstanceWorktableCard({
         {onOpenTab && (
           <>
             <Button variant="ghost" size="sm" className="h-9 gap-1 px-2" aria-label={t('instances.openConsole')} title={t('instances.openConsole')} onClick={() => onOpenTab('terminal')}>
-              <SquareTerminal className="size-4" /><span className="hidden @[232px]:inline">{t('instances.openConsole')}</span>
+              <SquareTerminal className="size-4" /><span className="jm-shortcut hidden @[232px]:inline">{t('instances.openConsole')}</span>
             </Button>
             <Button variant="ghost" size="sm" className="h-9 gap-1 px-2" aria-label={t('instances.openFiles')} title={t('instances.openFiles')} onClick={() => onOpenTab('resource')}>
-              <FolderOpen className="size-4" /><span className="hidden @[275px]:inline">{t('instances.openFiles')}</span>
+              <FolderOpen className="size-4" /><span className="jm-shortcut hidden @[275px]:inline">{t('instances.openFiles')}</span>
             </Button>
           </>
         )}

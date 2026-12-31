@@ -156,7 +156,7 @@ export function NodeDetailPane({
   )
   const primaryTabs = DETAIL_TABS.slice(0, 3)
   return (
-    <div className="flex h-full min-h-0 min-w-0 flex-col gap-2">
+    <div className="flex min-w-0 flex-col gap-3">
       {compact ? (
         <header className="shrink-0 space-y-1 border-b bg-card px-1 pt-1" data-testid="node-mobile-header">
           <div className="flex min-w-0 items-center gap-1">
@@ -326,16 +326,9 @@ export function NodeDetailPane({
         而且自定义时间窗只挂在概览那套上，反倒让「看历史」的监控页只能选预设。
         现在概览只回答「这台机器是什么、现在怎么样」，时序一律归监控。
       */}
-      {/*
-        【固定壳 + 页签内滚动】所有页签统一成「占满剩余高度 + 自己滚动」：
-        切页签时内容区高度不变，滚动条只出现在内容区内部，不会带着整个页面跳。
-        之前只有概览是 flex-1、其余是内容高度，从概览切到配置时整页高度骤变、滚动位置乱跳。
-
-        `min-h-full` 内层是关键：概览的两栏要「内容短时撑满、内容长时正常溢出」，
-        只写 flex-1 在滚动容器里拿不到确定高度，就撑不满了。
-      */}
-      <div key={tab} className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto">
-        <div className="flex min-h-full flex-col" data-testid="node-detail-tab-body">
+      {/* 详情随分段内容自然增高，切换分段只重建正文。 */}
+      <div key={tab} className="jm-section-in flex min-w-0 flex-col">
+        <div className="flex min-w-0 flex-col" data-testid="node-detail-tab-body">
           {renderTab(tab, node)}
         </div>
       </div>

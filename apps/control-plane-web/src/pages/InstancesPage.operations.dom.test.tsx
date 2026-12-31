@@ -74,6 +74,20 @@ describe('服务器列表的操作范围', () => {
     expect(screen.queryByText(/已选 \d+ 个/)).toBeNull()
   })
 
+  it('选择动作替换结果工具行，退出选择后恢复且不重建卡片', async () => {
+    renderWithProviders(<InstancesPage />, { route: '/instances' })
+    const first = await screen.findByRole('checkbox', { name: '选择 alpha' })
+    const bar = document.querySelector('[data-slot="list-actions"]')
+    expect(bar).toHaveAttribute('data-selected', 'false')
+    fireEvent.click(first)
+    expect(bar).toHaveAttribute('data-selected', 'true')
+    expect(bar).toContainElement(screen.getByRole('button', { name: '更多批量操作' }))
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(bar).toHaveAttribute('data-selected', 'false')
+    expect(first).toBeInTheDocument()
+    expect(first).not.toBeChecked()
+  })
+
   it('更换筛选后不会留下幽灵选择，清空搜索也不复选', async () => {
     renderWithProviders(<InstancesPage />, { route: '/instances' })
     fireEvent.click(await screen.findByRole('checkbox', { name: '选择 birch' }))

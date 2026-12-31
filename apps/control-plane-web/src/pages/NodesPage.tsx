@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router'
 import { usePageContext } from '@/lib/assistant/page-context'
 import { useTranslation } from 'react-i18next'
@@ -8,6 +8,8 @@ import { usePermissionsStore } from '@/stores/permissions'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@jianmanager/ui/components/dialog'
 import { ScrollableDialogBody, scrollableDialogContentClass } from '@jianmanager/ui/components/scrollable-dialog'
 import NodeListToolbar from '@/components/views/nodes/NodeListToolbar'
+import { ListActionBar } from '@/components/views/common/ListActionBar'
+import { Checkbox } from '@jianmanager/ui/components/checkbox'
 import { NodeBatchBar, type NodeBatchAction } from '@/components/views/nodes/NodeBatchBar'
 import { useNodes, useSetNodeMaintenance, useDrainNode, useDeleteNode, useArchivedNodes, usePurgeArchivedNode, useNodeStartupProgress, type NodeInfo, type ArchivedNode } from '@/api/nodes'
 import type { NodeDeleteBlockedInstance } from '@/api/nodes'
@@ -199,6 +201,13 @@ export default function NodesPage() {
     return Number.isSafeInteger(n) && n > 0 ? n : null
   })()
   const tab = readDetailTab(searchParams)
+  const detailRef = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    if (selectedId === null) return
+    // 从列表底部进入节点时，不能沿用列表滚动位置把详情标题滚出屏幕。
+    const viewport = detailRef.current?.closest<HTMLElement>('[data-workspace-scroll]')
+    if (viewport) viewport.scrollTop = 0
+  }, [selectedId, tab])
   const [query, setQuery] = useState(() => searchParams.get('q') ?? '')
   useEffect(() => {
     let cancelled = false
@@ -328,17 +337,17 @@ export default function NodesPage() {
     setSearchParams(params, { replace: true })
   }
 
-  /** 
-   * 动态分页：页大小 = 表格当前「一屏能放几行」，翻页即换屏。
-   * 固定行数在两种情况下都不对：节点少时容器铺满但只放两行；小屏时一页放不下要滚。
-   */
-  const [tableContainer, setTableContainer] = useState<HTMLDivElement | null>(null)
+  // 自动条数取工作区视口，而非会随行数增大的表格。两种视图保持同一个选择范围。
+  const [viewport, setViewport] = useState<HTMLElement | null>(null)
+  const connectList = useCallback((el: HTMLDivElement | null) => {
+    setViewport(el?.closest<HTMLElement>('[data-workspace-scroll]') ?? null)
+  }, [])
   const dynamicPageSize = useDynamicPageSize({
-    container: tableContainer,
-    // 行高与节点表的实际样式一致，避免自动分页按 33px 估算而出现滚动或空白。
+    container: viewport,
     rowHeight: compact ? 60 : NODE_TABLE_ROW_HEIGHT,
     headerHeight: 36,
     footerHeight: 0,
+    min: 12,
   })
   const rawSize = Number(searchParams.get('size'))
   const sizeParam = Number.isSafeInteger(rawSize) && rawSize > 0 && rawSize <= 100 ? rawSize : 0
@@ -346,7 +355,7 @@ export default function NodesPage() {
     每页条数：URL 的 `size` 优先，缺省走「按可视行数自动」。
     手动选大小后写进 URL（可分享），选回「自动」即清掉参数——两条路径共用同一份派生逻辑。
   */
-  const pageSize = sizeParam || (layout === 'list' ? dynamicPageSize : 12)
+  const pageSize = sizeParam || dynamicPageSize
   const changePageSize = (size: number | null) => {
     const params = latestSearch()
     if (size === null) params.delete('size')
@@ -483,6 +492,9 @@ export default function NodesPage() {
   }
   const [batchRunning, setBatchRunning] = useState(false)
   const busy = batchRunning || drain.isPending || del.isPending || purge.isPending || setMaintenance.isPending
+  const allOnPage = pagedNodes.length > 0 && selectedNodes.length === pagedNodes.length
+  const clearSelection = () => setSelection({ scope, ids: new Set() })
+  const invertSelection = () => setSelection({ scope, ids: new Set(pagedNodes.filter(node => !selectedNodeIds.has(node.id)).map(node => node.id)) })
   const toggleRowSelect = (id: number) => {
     if (busy) return
     const ids = new Set(selectedNodeIds)
@@ -773,7 +785,7 @@ export default function NodesPage() {
 
   if (selectedId === null) {
     return (
-      <PageShell variant="fixed" data-page="nodes" className="flex min-h-0 flex-col gap-2 overflow-y-auto">
+      <PageShell ref={connectList} data-page="nodes" className="jm-flow-page">
         <NodeListToolbar
           nodes={nodes ?? []} summary={summary} archive={isArchive} layout={layout} status={statusFilter}
           query={query} attention={sortKey === 'attention'} fetching={isArchive ? fetchingArchive : fetchingNodes}
@@ -788,16 +800,6 @@ export default function NodesPage() {
             setSearchParams(params, { replace: true })
           }}
         />
-        {selectedNodes.length > 0 && (
-          <NodeBatchBar
-            selected={selectedNodes}
-            busy={busy}
-            compact={compact}
-            onRun={runBatch}
-            selectPage={() => setSelection({ scope, ids: new Set(pagedNodes.map(node => node.id)) })}
-            clear={() => setSelection({ scope, ids: new Set() })}
-          />
-        )}
         {!isArchive && (
           <NodeStartupProgressPanel items={startupProgress ?? []} loading={startupLoading} />
         )}
@@ -807,103 +809,131 @@ export default function NodesPage() {
           <NodeListErrorState onRetry={retryList} />
         ) : isArchive ? (
           /* 归档视图：只用归档列表（归档节点没有实时水位，卡片视图对它没有意义）。 */
-          <div className="min-h-36 flex-1 overflow-auto">
-          <ArchivedNodeList
-            nodes={filteredArchived}
-            onOpen={(id) => setSelectedId(id)}
-            onPurge={(n) => setPurgeTarget(n)}
-            purging={purge.isPending}
-            canManage={canManage}
-          />
+          <div className="min-w-0 overflow-x-auto">
+            <ArchivedNodeList
+              nodes={filteredArchived}
+              onOpen={(id) => setSelectedId(id)}
+              onPurge={(n) => setPurgeTarget(n)}
+              purging={purge.isPending}
+              canManage={canManage}
+            />
           </div>
         ) : (
-          layout === 'card' ? (
-            <div className="flex min-h-44 flex-1 flex-col gap-2">
-            <div className="min-h-0 flex-1 overflow-auto">
-            {!pagedNodes.length && <p role="status" className="py-10 text-center text-sm text-muted-foreground">
-              {t(query.trim() || statusFilter !== 'all' ? 'nodes.searchEmpty' : 'nodes.noNodes')}
-            </p>}
-            <CardsGrid
-              className="min-h-0 flex-none items-start content-start overflow-visible"
-              style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 360px), 1fr))' }}
-              data-testid="nodes-cards-grid"
-            >
-
-              {pagedNodes.map((node) => (
-                <NodeCard
-                  key={node.id}
-                  node={node}
-                  instanceCount={instanceCountByNode.get(node.id) ?? 0}
-                  onOpen={() => setSelectedId(node.id)}
-                  selectable={canManage}
-                  onInstances={() => navigate('/instances?nodeId=' + node.id)}
-                  onCreate={canCreate ? () => navigate('/instances/new?node=' + node.id) : undefined}
-                  menu={<NodeActionsMenu
-                    node={node}
-                    canManage={canManage}
-                    busy={busy}
-                    onToggleMaintenance={() => toggleMaintenance(node)}
-                    onDrain={() => setPending({ kind: 'drain', node })}
-                    onDelete={() => setPending({ kind: 'delete', node })}
-                    onShowDiagnostics={() => setDiagnosticsNode(node)}
-                  />}
-                  selected={selectedNodeIds.has(node.id)}
-                  onToggleSelect={toggleRowSelect}
-                />
-              ))}
-            </CardsGrid>
-            </div>
-            {/* 卡片视图同样分页：此前直接 map 全量，超过一页的节点被静默隐藏。 */}
-            <NodePaginationBar
+          <div className="jm-result-body">
+            <ListActionBar
               page={effectivePage}
               pageSize={pageSize}
               total={sortedNodes.length}
-              loaded={pagedNodes.length}
-              onPageChange={setPage}
-              onPageSizeChange={changePageSize}
-              autoSize={!sizeParam}
-              pageOutOfRange={pageOutOfRange}
-            />
-            </div>
-          ) : (
-            <NodeTable
-              nodes={pagedNodes}
-              instanceCountByNode={instanceCountByNode}
-              sortKey={sortKey}
-              sortOrder={sortOrder}
-              onSort={setSort}
-              onOpen={(id) => setSelectedId(id)}
-              columnOrder={columnOrder}
-              columnWidths={columnWidths}
-              onReorderColumn={compact ? undefined : reorderColumn}
-              onColumnResize={compact ? undefined : resizeColumn}
-              onColumnResizeEnd={commitColumnWidths}
-              onResetColumnWidth={resetColumnWidth}
-              containerRef={setTableContainer}
-              selectedIds={selectedNodeIds}
-              onToggleRow={canManage ? toggleRowSelect : undefined}
-              compact={compact}
-              emptyKind={filtered.length === 0 && (query.trim() !== '' || statusFilter !== 'all') ? 'noMatch' : 'noNodes'}
-              pagination={{
-                page: effectivePage,
-                pageSize,
-                total: sortedNodes.length,
-                onPageChange: setPage,
-                onPageSizeChange: changePageSize,
-                autoSize: !sizeParam,
-                pageOutOfRange,
-              }}
-            />
-          )
+              storageKey={'jm.nodes.scroll:' + searchParams.toString()}
+              onPage={setPage}
+              disabled={busy}
+              selectPage={canManage && (
+                <label className="jm-select-page">
+                  <Checkbox
+                    aria-label={t('nodes.batchSelectPage')}
+                    disabled={busy || !pagedNodes.length}
+                    checked={allOnPage || (selectedNodes.length ? 'indeterminate' : false)}
+                    onCheckedChange={() => allOnPage ? clearSelection() : setSelection({ scope, ids: new Set(pagedNodes.map(node => node.id)) })}
+                  />
+                  {!selectedNodes.length && <span>{t('nodes.batchSelectPage')}</span>}
+                </label>
+              )}
+            >
+              {selectedNodes.length > 0 && (
+                <NodeBatchBar
+                  selected={selectedNodes}
+                  busy={busy}
+                  compact={compact}
+                  onRun={runBatch}
+                  invert={invertSelection}
+                  clear={clearSelection}
+                />
+              )}
+            </ListActionBar>
+            {layout === 'card' ? (
+              <div className="flex min-w-0 flex-col gap-3">
+                {!pagedNodes.length && <p role="status" className="py-10 text-center text-sm text-muted-foreground">
+                  {t(query.trim() || statusFilter !== 'all' ? 'nodes.searchEmpty' : 'nodes.noNodes')}
+                </p>}
+                <CardsGrid
+                  className="jm-node-grid flex-none items-stretch content-start overflow-visible"
+                  style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 360px), 1fr))' }}
+                  data-testid="nodes-cards-grid"
+                >
+                  {pagedNodes.map((node) => (
+                    <NodeCard
+                      key={node.id}
+                      node={node}
+                      instanceCount={instanceCountByNode.get(node.id) ?? 0}
+                      onOpen={() => setSelectedId(node.id)}
+                      selectable={canManage}
+                      onInstances={() => navigate('/instances?nodeId=' + node.id)}
+                      onCreate={canCreate ? () => navigate('/instances/new?node=' + node.id) : undefined}
+                      menu={<NodeActionsMenu
+                        node={node}
+                        canManage={canManage}
+                        busy={busy}
+                        onToggleMaintenance={() => toggleMaintenance(node)}
+                        onDrain={() => setPending({ kind: 'drain', node })}
+                        onDelete={() => setPending({ kind: 'delete', node })}
+                        onShowDiagnostics={() => setDiagnosticsNode(node)}
+                      />}
+                      selected={selectedNodeIds.has(node.id)}
+                      onToggleSelect={toggleRowSelect}
+                    />
+                  ))}
+                </CardsGrid>
+                {/* 卡片视图同样分页：此前直接 map 全量，超过一页的节点被静默隐藏。 */}
+                <NodePaginationBar
+                  page={effectivePage}
+                  pageSize={pageSize}
+                  total={sortedNodes.length}
+                  loaded={pagedNodes.length}
+                  onPageChange={setPage}
+                  onPageSizeChange={changePageSize}
+                  autoSize={!sizeParam}
+                  pageOutOfRange={pageOutOfRange}
+                />
+              </div>
+            ) : (
+              <NodeTable
+                nodes={pagedNodes}
+                instanceCountByNode={instanceCountByNode}
+                sortKey={sortKey}
+                sortOrder={sortOrder}
+                onSort={setSort}
+                onOpen={(id) => setSelectedId(id)}
+                columnOrder={columnOrder}
+                columnWidths={columnWidths}
+                onReorderColumn={compact ? undefined : reorderColumn}
+                onColumnResize={compact ? undefined : resizeColumn}
+                onColumnResizeEnd={commitColumnWidths}
+                onResetColumnWidth={resetColumnWidth}
+                selectedIds={selectedNodeIds}
+                onToggleRow={canManage ? toggleRowSelect : undefined}
+                compact={compact}
+                emptyKind={filtered.length === 0 && (query.trim() !== '' || statusFilter !== 'all') ? 'noMatch' : 'noNodes'}
+                pagination={{
+                  page: effectivePage,
+                  pageSize,
+                  total: sortedNodes.length,
+                  onPageChange: setPage,
+                  onPageSizeChange: changePageSize,
+                  autoSize: !sizeParam,
+                  pageOutOfRange,
+                }}
+              />
+            )}
+          </div>
         )}
-          {dialogs}
+        {dialogs}
       </PageShell>
     )
   }
 
   if (listLoading || listError || !(isArchive ? selectedArchived : selected)) {
     return (
-      <PageShell variant="fixed" data-page="nodes">
+      <PageShell ref={detailRef} data-page="nodes" className="jm-flow-page">
         <Button className="self-start" variant="outline" onClick={returnToList}>{t('nodes.backToList')}</Button>
         {listLoading ? <DataPanelSkeleton /> : listError ? <NodeListErrorState onRetry={retryList} /> : (
           <p role="alert" className="p-8 text-center text-sm text-muted-foreground">{t('nodes.missingTarget')}</p>
@@ -913,121 +943,103 @@ export default function NodesPage() {
   }
 
   return (
-    // 全量对齐：详情态双栏（左栏节点列表 + 右栏详情）改用布局层 PageShell 的 fixed 壳态
-    // ——固定视口、内部区域自行滚动，与列表态共用同一套留白与纵向节奏。
-    // 原为手写骨架：jm-page-stack + h-[calc(100vh-8.25rem)] 硬编码视口高度 + 自定 gap。
-    <PageShell variant="fixed" data-page="nodes" className="gap-3 lg:flex-row">
-      {/*
-        节点列表已从详情态移除（用户决定）：它与列表页功能重叠——
-        列表页有完整的筛选/排序/分页，这里再放一份只有名字+状态点的列表，
-        等于同一批数据展示两遍，还占掉内容区约 288px。
-        切换节点改为顶部下拉选择器（见 NodeDetailPane 的 nodeSelector 插槽），
-        与云控制台「先选目标、再看详情」的动线一致。
-      */}
-
-      {/* 右栏：活跃详情 / 归档只读详情 */}
-      {/* 阶段 6 第二步：详情态改用 PageShell 的 tool 变体。
-          它原是裸 <section>——那时左栏列表与它同处一个 flex-row；两态分离后右栏独占整页，
-          滚动收口到它自身（tool 变体是 gap-0 p-0，不叠加默认留白）。 */}
-      <PageShell variant="tool" className="min-h-0 min-w-0 flex-1 overflow-y-auto">
-        {isArchive ? (
-          selectedArchived ? (
-            <ArchivedNodeDetailPane
-              key={selectedArchived.id}
-              node={selectedArchived}
-              onPurge={() => setPurgeTarget(selectedArchived)}
-              purging={purge.isPending || !canManage}
-              onNavigate={returnToList}
-              /* 归档节点之间也要能直接切换：下拉数据用归档列表，不能用活跃节点。 */
-              nodeSelector={
-                <NodeSelector
-                  nodes={archivedNodes ?? []}
-                  selectedId={selectedArchived.id}
-                  onSelect={(id) => setSelectedId(id)}
-                />
-              }
-            />
-          ) : (
-            <div className="grid h-full place-items-center rounded-lg border border-dashed bg-card/50 shadow-soft">
-              <div className="flex flex-col items-center gap-2 text-center text-muted-foreground">
-                <Server className="size-8 opacity-40" />
-                <p className="text-sm">{t('nodes.archiveSelectHint')}</p>
-              </div>
-            </div>
-          )
-        ) : selected ? (
-          <NodeDetailPane
-            key={selected.id}
-            compact={compact}
-            node={selected}
-            instanceCount={instanceCountByNode.get(selected.id) ?? 0}
-            tab={tab}
-            onTab={setTab}
-            onToggleMaintenance={() => toggleMaintenance(selected)}
-            onDrain={() => setPending({ kind: 'drain', node: selected })}
-            onDelete={() => setPending({ kind: 'delete', node: selected })}
-            onShowDiagnostics={() => setDiagnosticsNode(selected)}
+    <PageShell ref={detailRef} data-page="nodes" className="jm-flow-page">
+      {isArchive ? (
+        selectedArchived ? (
+          <ArchivedNodeDetailPane
+            key={selectedArchived.id}
+            node={selectedArchived}
+            onPurge={() => setPurgeTarget(selectedArchived)}
+            purging={purge.isPending || !canManage}
             onNavigate={returnToList}
-            canManage={canManage}
-            busy={busy}
-            /* 顶部下拉选择器替代原左栏列表：切换节点不必退回列表页。 */
+            /* 归档节点之间也要能直接切换：下拉数据用归档列表，不能用活跃节点。 */
             nodeSelector={
               <NodeSelector
-                nodes={nodes ?? []}
-                selectedId={selected.id}
+                nodes={archivedNodes ?? []}
+                selectedId={selectedArchived.id}
                 onSelect={(id) => setSelectedId(id)}
               />
             }
-            renderTab={(tabKey, paneNode) => (
-              <>
-                {tabKey === 'overview' && <NodeOverviewContainer node={paneNode} />}
-                {/* 配置总览：汇总散落在各分区的可写配置 + 只读项，并给直达入口。 */}
-                {tabKey === 'config' && <NodeConfigContainer node={paneNode} onTab={setTab} />}
-                {/*
-                  每个页签都由外层 Panel 提供标题与边框（ports/proxy/probe 早就这么做了），
-                  否则切页签时有的分区有标题栏、有的像裸内容，用户会丢失「我在哪一区」的锚点。
-                  面板内部不再重复渲染同名标题。
-                */}
-                {/*
-                  运行时页签 = 三块独立面板，而不是「一个 JDK 面板里塞四件事」：
-                  JDK 资产、日志平台与采集规则。
-                  间距统一 space-y-3，与其它页签一致。
-                */}
-                {/* 运行时 = 一个工作台（就绪带 + 二级 sub：资产/日志/采集规则），
-                    不再是三块面板竖排。sub 由 URL `?sub=` 承载，可深链、可分享。 */}
-                {tabKey === 'runtime' && (
-                  <NodeRuntimeWorkspace node={paneNode} sub={runtimeSub} onSub={setRuntimeSub} />
-                )}
-                {tabKey === 'cache' && (
-                  <Panel title={t('artifactCache.title')}>
-                    <NodeArtifactCacheTab nodeId={paneNode.id} />
-                  </Panel>
-                )}
-                {tabKey === 'process' && <NodeProcessTab node={paneNode} />}
-                {tabKey === 'proxy' && (
-                  <Panel title={t('nodeProxy.title')}>
-                    <NodeProxyTab nodeId={paneNode.id} />
-                  </Panel>
-                )}
-                {tabKey === 'probe' && (
-                  <Panel title={t('probe.nodeVersionTitle')}>
-                    <NodeProbeVersionTab nodeId={paneNode.id} />
-                  </Panel>
-                )}
-                {tabKey === 'monitor' && <NodeMonitorChartsContainer node={paneNode} />}
-              </>
-            )}
           />
         ) : (
-          <div className="grid h-full place-items-center rounded-lg border border-dashed bg-card/50 shadow-soft">
+          <div className="grid place-items-center py-12 rounded-lg border border-dashed bg-card/50 shadow-soft">
             <div className="flex flex-col items-center gap-2 text-center text-muted-foreground">
               <Server className="size-8 opacity-40" />
-              <p className="text-sm">{t('nodes.selectHint')}</p>
+              <p className="text-sm">{t('nodes.archiveSelectHint')}</p>
             </div>
           </div>
-        )}
-      </PageShell>
-
+        )
+      ) : selected ? (
+        <NodeDetailPane
+          key={selected.id}
+          compact={compact}
+          node={selected}
+          instanceCount={instanceCountByNode.get(selected.id) ?? 0}
+          tab={tab}
+          onTab={setTab}
+          onToggleMaintenance={() => toggleMaintenance(selected)}
+          onDrain={() => setPending({ kind: 'drain', node: selected })}
+          onDelete={() => setPending({ kind: 'delete', node: selected })}
+          onShowDiagnostics={() => setDiagnosticsNode(selected)}
+          onNavigate={returnToList}
+          canManage={canManage}
+          busy={busy}
+          /* 顶部下拉选择器替代原左栏列表：切换节点不必退回列表页。 */
+          nodeSelector={
+            <NodeSelector
+              nodes={nodes ?? []}
+              selectedId={selected.id}
+              onSelect={(id) => setSelectedId(id)}
+            />
+          }
+          renderTab={(tabKey, paneNode) => (
+            <>
+              {tabKey === 'overview' && <NodeOverviewContainer node={paneNode} />}
+              {/* 配置总览：汇总散落在各分区的可写配置 + 只读项，并给直达入口。 */}
+              {tabKey === 'config' && <NodeConfigContainer node={paneNode} onTab={setTab} />}
+              {/*
+                每个页签都由外层 Panel 提供标题与边框（ports/proxy/probe 早就这么做了），
+                否则切页签时有的分区有标题栏、有的像裸内容，用户会丢失「我在哪一区」的锚点。
+                面板内部不再重复渲染同名标题。
+              */}
+              {/*
+                运行时页签 = 三块独立面板，而不是「一个 JDK 面板里塞四件事」：
+                JDK 资产、日志平台与采集规则。
+                间距统一 space-y-3，与其它页签一致。
+              */}
+              {/* 运行时 = 一个工作台（就绪带 + 二级 sub：资产/日志/采集规则），
+                  不再是三块面板竖排。sub 由 URL `?sub=` 承载，可深链、可分享。 */}
+              {tabKey === 'runtime' && (
+                <NodeRuntimeWorkspace node={paneNode} sub={runtimeSub} onSub={setRuntimeSub} />
+              )}
+              {tabKey === 'cache' && (
+                <Panel title={t('artifactCache.title')}>
+                  <NodeArtifactCacheTab nodeId={paneNode.id} />
+                </Panel>
+              )}
+              {tabKey === 'process' && <NodeProcessTab node={paneNode} />}
+              {tabKey === 'proxy' && (
+                <Panel title={t('nodeProxy.title')}>
+                  <NodeProxyTab nodeId={paneNode.id} />
+                </Panel>
+              )}
+              {tabKey === 'probe' && (
+                <Panel title={t('probe.nodeVersionTitle')}>
+                  <NodeProbeVersionTab nodeId={paneNode.id} />
+                </Panel>
+              )}
+              {tabKey === 'monitor' && <NodeMonitorChartsContainer node={paneNode} />}
+            </>
+          )}
+        />
+      ) : (
+        <div className="grid place-items-center py-12 rounded-lg border border-dashed bg-card/50 shadow-soft">
+          <div className="flex flex-col items-center gap-2 text-center text-muted-foreground">
+            <Server className="size-8 opacity-40" />
+            <p className="text-sm">{t('nodes.selectHint')}</p>
+          </div>
+        </div>
+      )}
       {dialogs}
     </PageShell>
   )

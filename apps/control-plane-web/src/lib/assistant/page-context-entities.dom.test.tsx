@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
-import { renderHook } from '@testing-library/react'
-import { useContextChips } from '@/lib/assistant/page-context'
+import { act, renderHook } from '@testing-library/react'
+import { useContextChips, usePageContextChips } from '@/lib/assistant/page-context'
 
 /** 
  * 芯片 → 实体引用的传递（§5.2 与芯片联动的接缝）。
@@ -12,6 +12,21 @@ import { useContextChips } from '@/lib/assistant/page-context'
  */
 
 describe('useContextChips · 实体引用传递', () => {
+  it('手动附加任务和告警时，发送快照对应已选的资源类型', () => {
+    const { result } = renderHook(() => usePageContextChips())
+    act(() => result.current.addEntity({ type: 'task', id: 23 }))
+    expect(JSON.parse(result.current.buildSnapshot()!)).toEqual({
+      v: 1, pageKey: 'tasks', entities: [{ type: 'task', id: '23' }],
+    })
+    act(() => result.current.chips.find(chip => chip.entity?.id === 23)?.onRemove())
+    expect(result.current.buildSnapshot()).toBeNull()
+    act(() => result.current.addEntity({ type: 'alert', id: 17 }))
+    expect(JSON.parse(result.current.buildSnapshot()!)).toEqual({
+      v: 1, pageKey: 'alerts', entities: [{ type: 'alert', id: '17' }],
+    })
+  })
+
+
   it('实体芯片必须带 entity，否则指标与详情入口会静默消失', () => {
     const onChange = vi.fn()
     const { result } = renderHook(() =>
@@ -57,5 +72,10 @@ describe('useContextChips · 实体引用传递', () => {
     // 重新渲染同一份输入（模拟父层尚未回写）时，被移除项仍应被过滤掉。
     rerender({ entities: [{ type: 'instance' as const, id: 7 }] })
     expect(result.current.find((c) => c.key === 'ent:instance:7')).toBeUndefined()
+
+    // 确认移除后再手动添加，同一实体应重新出现。
+    rerender({ entities: [] })
+    rerender({ entities: [{ type: 'instance' as const, id: 7 }] })
+    expect(result.current.find(c => c.key === 'ent:instance:7')?.entity?.id).toBe(7)
   })
 })

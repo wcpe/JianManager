@@ -145,28 +145,15 @@ export default function Workspace() {
   const isInstanceRoute = /^\/instances\/\d+/.test(location.pathname)
   // 权限配置页：固定视口高度，仅中栏滚动（与实例控制台同款骨架）
   const isPermissionsRoute = location.pathname === '/permissions' || location.pathname.startsWith('/permissions')
-  /** 
-   * 实例**列表页**也走固定视口骨架。
-   *
-   * 列表页的滚动发生在虚拟表内部（表头吸顶 + 容器内滚），整页不该再滚一层。
-   * 列表滚动发生在虚拟表内部，详情中的终端/文件等工作区页签滚动发生在页签内部，
-   * 两类路由都需要外层给出确定高度，避免出现两层滚动或内容把页面撑出视口。
-   */
-  const isInstanceListRoute = /^\/instances\/?$/.test(location.pathname)
-  /* 
-    节点页一并纳入固定视口（用户要求「表格铺满高度、页面禁止滚动」）。
-    此前它走整页滚动：外层 `overflow-auto` + `min-h-full` 不给子级确定高度，
-    表格只能按内容撑高（2 个节点时下方留大片空白，节点多时又要把整页滚起来），
-    而分页后每页行数固定，本来就该「一屏一页、滚动收在表格内」。
-  */
-  const isNodesRoute = /^\/nodes\/?$/.test(location.pathname)
+  // 页面内容自然展开。切换入口时重建滚动容器，同页筛选和切换视图仍保留宿主。
+  const isFlowPage = /^\/(?:instances|nodes|assistant)?\/?$/.test(location.pathname)
   const isLogsRoute = location.pathname === '/logs'
   // 实例详情中的工作区页签（终端、文件配置以及同样采用内部滚动的卡片页）
   // 必须拿到确定的视口高度。普通详情页签继续走自然高度，避免改变既有桌面布局。
   const activeInstanceToolRoute =
     isInstanceRoute && isInstanceToolTab(new URLSearchParams(location.search).get('tab'))
   const isFixedViewportRoute =
-    isInstanceListRoute || activeInstanceToolRoute || isPermissionsRoute || isNodesRoute || isLogsRoute
+    activeInstanceToolRoute || isPermissionsRoute || isLogsRoute
   // 路由过渡容器 key 仅按 pathname——同页仅 query 变化（如发布向导 ?step= 步骤切换、列表筛选、
   // tab 切换）不得 remount 路由子树，否则会清空页内本地状态（如发布向导本地暂存的 drafts）。
   // 页面级切换（pathname 变）仍会换 key 重放进场动画。
@@ -194,9 +181,11 @@ export default function Workspace() {
   }
 
   return (
-    // 列表、工作区页签、权限、节点与日志路由走固定视口骨架；实例详情的普通页签继续自然高度整页滚动。
+    // 只为自带滚动的实例工具页、权限和日志分配剩余高度。
     // 卡片型页签内部自行收口滚动，长横幅不会被视口骨架压缩。两条骨架分支的外边距必须同值。
     <div
+      key={isFlowPage ? routeKey : undefined}
+      data-workspace-scroll={isFlowPage || undefined}
       className={
         isFixedViewportRoute
           ? 'jm-workspace-bg jm-workspace-inset flex h-full w-full flex-col overflow-hidden'
@@ -206,13 +195,13 @@ export default function Workspace() {
       <div
         key={routeKey}
         data-slot="workspace-route-transition"
-        className={isFixedViewportRoute ? 'jm-route-transition flex min-h-0 flex-1 flex-col' : 'jm-route-transition min-h-full'}
+        className={isFixedViewportRoute ? 'jm-route-transition flex min-h-0 flex-1 flex-col' : isFlowPage ? 'jm-route-transition' : 'jm-route-transition min-h-full'}
       >
         {/*阶段 6 补丁：Suspense 边界收进路由子树**内部**。
             此前边界包住整个工作区壳，切页时 fallback 把外壳（背景、内边距、滚动容器、路由进场容器）
             一并替换掉，于是「骨架 → 真实页面」会整页跳动一次；现在外壳常驻，只有路由内容在
             「页面骨架 ↔ 真实页面」之间切换，骨架与页面共用同一套留白与滚动模型。
-            骨架壳态跟随当前路由：列表、工作区页签、权限、节点与日志是固定视口态，其余是整页滚动态。 */}
+            骨架壳态跟随当前路由：工作区页签、权限和日志是固定视口态，其余是整页滚动态。 */}
         <Suspense
           fallback={
             <PageSkeleton

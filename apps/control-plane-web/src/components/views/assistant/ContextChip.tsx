@@ -116,6 +116,7 @@ export function ContextChip({
   return (
     <span
       key={chipKey}
+      data-slot="chat-context"
       className="inline-flex items-center gap-1 rounded-full border border-border/70 bg-muted/50 py-0.5 pl-2 pr-1 text-[11px]"
     >
       <span className="max-w-[12rem] truncate" title={label}>

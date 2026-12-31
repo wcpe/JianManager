@@ -104,17 +104,18 @@ describe('InstanceBatchBar', () => {
     const start = screen.getByRole('button', { name: '批量启动' })
     expect(start).toBeDisabled()
     expect(start).toHaveAttribute('title', '请先选择实例')
-    expect(screen.getByRole('button', { name: '滚动操作' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: '更多批量操作' })).toBeDisabled()
   })
 
-  it('按选中集状态分布做禁用：只有 STOPPED 时不能停/重启/强杀/下发命令', () => {
+  it('按选中集状态分布做禁用：只有 STOPPED 时不能停/重启/强杀/下发命令', async () => {
     renderBar({ selected: [STOPPED] })
 
     expect(screen.getByRole('button', { name: '批量启动' })).toBeEnabled()
     expect(screen.getByRole('button', { name: '批量停止' })).toBeDisabled()
     expect(screen.getByRole('button', { name: '批量重启' })).toBeDisabled()
-    expect(screen.getByRole('button', { name: '批量强制关服' })).toBeDisabled()
     expect(screen.getByRole('button', { name: '下发命令' })).toBeDisabled()
+    await userEvent.click(screen.getByRole('button', { name: '更多批量操作' }))
+    expect(screen.getByRole('menuitem', { name: '批量强制关服' })).toHaveAttribute('aria-disabled', 'true')
   })
 
   it('命令为空时直接提示，不打开确认框', async () => {
@@ -122,6 +123,7 @@ describe('InstanceBatchBar', () => {
     const { notify, onRun } = renderBar()
 
     await user.click(screen.getByRole('button', { name: '下发命令' }))
+    await user.click(screen.getByRole('button', { name: '核对命令' }))
 
     expect(notify).toHaveBeenCalledWith('error', '请输入要下发的命令')
     expect(onRun).not.toHaveBeenCalled()
@@ -132,8 +134,9 @@ describe('InstanceBatchBar', () => {
     const user = userEvent.setup()
     const { onRun } = renderBar()
 
-    await user.type(screen.getByPlaceholderText(/输入要下发到选中运行中实例的命令/), 'say hello')
     await user.click(screen.getByRole('button', { name: '下发命令' }))
+    await user.type(screen.getByPlaceholderText(/输入要下发到选中运行中实例的命令/), 'say hello')
+    await user.click(screen.getByRole('button', { name: '核对命令' }))
 
     expect(screen.getByText('确认批量下发命令？')).toBeInTheDocument()
     expect(screen.getByText('将向选中的 1 个实例下发命令：say hello')).toBeInTheDocument()
@@ -160,7 +163,8 @@ describe('InstanceBatchBar', () => {
     const user = userEvent.setup()
     const { onRun } = renderBar()
 
-    await user.click(screen.getByRole('button', { name: '批量强制关服' }))
+    await user.click(screen.getByRole('button', { name: '更多批量操作' }))
+    await user.click(screen.getByRole('menuitem', { name: '批量强制关服' }))
     expect(screen.getByText('请输入 FORCE 以确认')).toBeInTheDocument()
 
     const exec = screen.getByRole('button', { name: '执行' })
@@ -215,8 +219,11 @@ describe('InstanceBatchBar', () => {
   ] as const)('混选时%s只提交确认框中可执行的对象', async (button, action, id) => {
     const user = userEvent.setup()
     const { onRun } = renderBar({ selected: [RUNNING, STOPPED, { ...STOPPED, id: 3, name: 'moving', importState: 'pending' }] })
-    if (action === 'command') await user.type(screen.getByPlaceholderText(/输入要下发/), 'status')
     await user.click(screen.getByRole('button', { name: button }))
+    if (action === 'command') {
+      await user.type(screen.getByPlaceholderText(/输入要下发/), 'status')
+      await user.click(screen.getByRole('button', { name: '核对命令' }))
+    }
     expect(screen.getByText(id === 1 ? RUNNING.name : STOPPED.name)).toBeInTheDocument()
     expect(screen.queryByText('moving')).not.toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: '执行' }))
@@ -284,7 +291,8 @@ describe('InstanceBatchBar', () => {
     renderBar({ rollingDialog })
 
     expect(rollingDialog).not.toHaveBeenCalled()
-    await user.click(screen.getByRole('button', { name: '滚动操作' }))
+    await user.click(screen.getByRole('button', { name: '更多批量操作' }))
+    await user.click(screen.getByRole('menuitem', { name: '滚动操作' }))
     expect(rollingDialog).toHaveBeenCalledTimes(1)
     expect(screen.getByText('滚动面板')).toBeInTheDocument()
   })

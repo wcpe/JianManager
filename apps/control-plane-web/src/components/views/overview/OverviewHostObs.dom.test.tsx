@@ -1,8 +1,8 @@
 import { describe, it, expect, vi } from 'vitest'
 import { screen } from '@testing-library/react'
 import { renderWithProviders } from '@/test/render'
-import { GaugeAttributionTooltip } from './OverviewPageView'
-import type { OverviewAttributionSnapshot } from './OverviewPageView'
+import { GaugeAttributionTooltip } from './GaugeAttributionTooltip'
+import type { OverviewAttributionSnapshot } from './GaugeAttributionTooltip'
 
 /** 
  *：首页悬浮卡的主机级观测版式。
@@ -38,8 +38,8 @@ function renderTooltip(data: OverviewAttributionSnapshot, gauge: 'cpu' | 'load' 
     <GaugeAttributionTooltip
       gauge={gauge}
       label="CPU"
-      active
-      onToggle={vi.fn()}
+      selection={{ gauge, mode: 'pinned' }}
+      onSelect={vi.fn()}
       data={data}
       isLoading={false}
       isError={false}
@@ -50,6 +50,24 @@ function renderTooltip(data: OverviewAttributionSnapshot, gauge: 'cpu' | 'load' 
 }
 
 describe('GaugeAttributionTooltip（主机级观测）', () => {
+  it('负载用核数归一化倍数，缺测不拿内存代替', () => {
+    renderTooltip(snapshot({
+      nodes: [
+        { nodeId: 1, nodeUuid: 'a', name: 'node-a', status: 'fresh', cpuPct: 20, memoryUsedBytes: 1024, loadPct: 125 },
+        { nodeId: 2, nodeUuid: 'b', name: 'node-b', status: 'offline', cpuPct: null, memoryUsedBytes: 2048, loadPct: null },
+      ],
+    }), 'load')
+    expect(screen.getByRole('link', { name: /node-a/ })).toHaveTextContent('1.25×')
+    expect(screen.getByRole('link', { name: /node-b/ })).toHaveTextContent('--')
+    expect(screen.queryByText('1K')).not.toBeInTheDocument()
+    expect(screen.queryByText('2K')).not.toBeInTheDocument()
+  })
+
+  it('未取得集群读数时不把第一台节点的数值当成集群结论', () => {
+    renderTooltip(snapshot(), 'memory')
+    expect(screen.getByTestId('overview-resource-attribution')).not.toHaveTextContent('正常')
+  })
+
   it('未上报时四处新版式都不渲染（不占位）', () => {
     // 老 Worker 不报新字段。若仍然渲染「负载三档 1m -- 5m -- 15m --」这样的空壳，
     // 悬浮卡会被一堆无意义的 `--` 塞满，比不显示更差。

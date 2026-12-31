@@ -138,6 +138,29 @@ describe('OverviewPage（mock 假后端）', () => {
     expect(screen.queryByTestId('platform-observability-bots')).toBeNull()
   })
 
+  it('手动刷新同步请求待处理事项，不唤起未展开的归因查询', async () => {
+    const user = userEvent.setup()
+    let tasks = 0
+    let readings = 0
+    server.use(
+      http.get(API('/tasks'), () => {
+        tasks++
+        return HttpResponse.json({ items: [], total: 0, limit: 100, offset: 0 })
+      }),
+      http.get(API('/metrics/resource-attribution'), () => {
+        readings++
+        return HttpResponse.json({ nodes: [], topInstances: [], topProcesses: [] })
+      }),
+    )
+    renderWithProviders(<OverviewPage />, { route: '/' })
+    await waitFor(() => expect(tasks).toBe(1))
+    const refresh = screen.getByRole('button', { name: '刷新概览指标' })
+    await user.click(refresh)
+    await waitFor(() => expect(tasks).toBe(2))
+    await waitFor(() => expect(refresh).toBeEnabled())
+    expect(readings).toBe(0)
+  })
+
   it('资源仪表 Tooltip 只在打开后查询受管归因，并可下钻监控页', async () => {
     server.use(
       http.get(API('/metrics/resource-attribution'), () => HttpResponse.json({
@@ -188,8 +211,12 @@ describe('OverviewPage（mock 假后端）', () => {
     const cpu = await screen.findByRole('button', { name: '总 CPU 资源归因' })
     // ① 结论句与环同属一张卡：按 resourceLevel 分档，CPU 12% 落 success → 「正常」。
     //    必须等指标到位再断言：缺数时结论句是「--」（不再用 0% 兜底成「正常」）。
-    const card = cpu.closest('[data-slot="panel"]') as HTMLElement
+    const card = cpu.closest('[data-slot="resource-gauge"]') as HTMLElement
     await waitFor(() => expect(within(card).getByText('正常')).toBeInTheDocument())
+    const load = screen.getByRole('button', { name: '总负载 资源归因' })
+    const loadCard = load.closest('[data-slot="resource-gauge"]') as HTMLElement
+    expect(within(loadCard).getByText('正常')).toBeInTheDocument()
+    expect(within(loadCard).getByText('0.40')).toBeInTheDocument()
 
     /* 
       ② 悬停反馈的形态：不用背景色，改用「环描边加粗」。
@@ -461,14 +488,16 @@ describe('OverviewPage（mock 假后端）', () => {
     此前运行数取 `/metrics/overview` 的 totals，占比条却用 platformOverview 的 health，
     同屏可出现「运行 3、占比 50%、总数 2」。
   */
-  it('运行实例数 / 实例总数 / 占比条同源于平台健康快照，不混用总览 totals', async () => {
+  it.each([
+    { scenario: '旧快照仅有三项计数', totalInstanceCount: undefined, total: 4, ratio: '50%' },
+    { scenario: '总数包含启停中和损毁实例', totalInstanceCount: 8, total: 8, ratio: '25%' },
+  ])('运行实例数 / 实例总数 / 占比条同源于平台健康快照，$scenario', async ({ totalInstanceCount, total, ratio }) => {
     loginPlatformAdmin()
     server.use(
       http.get(API('/observability/overview'), () =>
         HttpResponse.json({
           sampledAt: '2026-07-28T00:00:00Z',
-          // running=2 + crashed=1 + stopped=1 → 总数 4，运行占比 50%
-          health: { nodeCount: 2, onlineNodeCount: 1, staleNodeCount: 1, offlineNodeCount: 0, runningInstanceCount: 2, crashedInstanceCount: 1, stoppedInstanceCount: 1 },
+          health: { nodeCount: 2, onlineNodeCount: 1, staleNodeCount: 1, offlineNodeCount: 0, totalInstanceCount, runningInstanceCount: 2, crashedInstanceCount: 1, stoppedInstanceCount: 1 },
           resources: { cpuPct: 42.5, loadPct: 35, memoryUsedBytes: 1024, memoryTotalBytes: 2048, freshness: 'fresh' },
           bots: { sharedRuntime: true, notice: 'Bot Worker 资源为共享进程观察值。', nodeCount: 1, botWorkerRssBytes: 120, botWorkerCpuPct: 3.5, workerProcessRssBytes: 240, workerProcessCpuPct: 1.5, activeCount: 20, connectingCount: 1, eventLoopP95Ms: 4.2, unavailable: [] },
           alerts: [], tasks: [], exceptions: [],
@@ -488,12 +517,12 @@ describe('OverviewPage（mock 假后端）', () => {
     const runningCard = (await screen.findByText('运行实例')).closest('[data-slot="stat-card"]') as HTMLElement
     await waitFor(() => expect(runningCard.textContent).toContain('2'))
     expect(runningCard.textContent).not.toContain('3')
-    // 占比条与计数同源：2 / 4 = 50%（不是混用 totals 后的 3/4 = 75%）
     const bar = runningCard.querySelector<HTMLElement>('[style*="width"]')
-    expect(bar?.style.width).toBe('50%')
+    expect(bar?.style.width).toBe(ratio)
 
     const totalCard = screen.getByText('实例总数').closest('[data-slot="stat-card"]') as HTMLElement
-    expect(totalCard.textContent).toContain('4')
+    expect(within(totalCard).getByText(String(total))).toBeInTheDocument()
+    expect(within(totalCard).queryByText('其他状态 4') !== null).toBe(total === 8)
   })
 
   it('平台健康快照缺失时运行实例数 / 实例总数显示 --，不拿总览运行数顶替', async () => {

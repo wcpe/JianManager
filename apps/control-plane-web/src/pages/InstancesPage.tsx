@@ -5,7 +5,7 @@ import { useLocation, useNavigate, useSearchParams } from 'react-router'
 import { usePermissionsStore } from '@/stores/permissions'
 import { usePageContext } from '@/lib/assistant/page-context'
 import { useTranslation } from 'react-i18next'
-import { Activity, RefreshCw, Zap, Globe, Plus, FolderTree, HardDriveDownload, Search, SlidersHorizontal, Settings2, Bookmark, Trash2, ServerCog, CircleCheck, CircleSlash, TriangleAlert, ChevronDown } from 'lucide-react'
+import { Activity, RefreshCw, Zap, Globe, Plus, FolderTree, HardDriveDownload, Search, SlidersHorizontal, Settings2, Bookmark, Trash2, ServerCog, X, CircleCheck, CircleSlash, TriangleAlert, ChevronDown } from 'lucide-react'
 import { useSearchInstances, useInstanceAggregate, useInstanceFilterOptions, useStartInstance, useStopInstance, useRestartInstance, useInstanceLifecyclePendingMap, useDeleteInstance, useKillInstance, useAdoptInstanceRuntime, useRebuildInstance, isRebuildingInstance, isProvisioningInstance, type InstanceInfo } from '@/api/instances'
 import type { InstanceListParams, InstanceSearchParams } from '@/api/instances'
 import { useNodes } from '@/api/nodes'
@@ -15,6 +15,7 @@ import { useInstanceGroups } from '@/api/instanceGroups'
 import { useRegistrations } from '@/api/registrations'
 import { useConsoleStore } from '@/stores/console'
 import DangerConfirm from '@/components/views/common/DangerConfirm'
+import { ListActionBar } from '@/components/views/common/ListActionBar'
 import InstanceBatchBar from '@/components/instances/InstanceBatchBar'
 import { useListSearch } from '@/lib/hooks/use-list-search'
 import { useDebounced } from '@/lib/hooks/use-debounced'
@@ -373,10 +374,10 @@ export default function InstancesPage() {
     ),
   )
   const [filtersCollapsed, setFiltersCollapsed] = useState(false)
-  const [mobile, setMobile] = useState(() => window.matchMedia?.('(max-width: 767px)').matches ?? false)
+  const [mobile, setMobile] = useState(() => window.matchMedia?.('(max-width: 959px)').matches ?? false)
   const [filterDialog, setFilterDialog] = useState(false)
   useEffect(() => {
-    const media = window.matchMedia?.('(max-width: 767px)')
+    const media = window.matchMedia?.('(max-width: 959px)')
     if (!media) return
     const change = () => { setMobile(media.matches); setFilterDialog(false) }
     media.addEventListener?.('change', change)
@@ -946,7 +947,7 @@ export default function InstancesPage() {
   )
 
   const filters = (
-    <div id="instances-advanced-filters" className="grid min-w-0 grid-cols-1 gap-2 md:mt-2 md:grid-cols-3 lg:grid-cols-5">
+    <div id="instances-advanced-filters" className="jm-advanced grid min-w-0 grid-cols-1 gap-2 md:mt-2 md:grid-cols-3 lg:grid-cols-5">
       <FilterSelect
         label={t('grouping.filterNetwork')}
         value={networkId}
@@ -981,9 +982,9 @@ export default function InstancesPage() {
   )
 
   return (
-    <PageShell data-page="instances" variant="fixed" className="gap-2 overflow-y-auto pb-2 max-sm:px-2.5">
+    <PageShell data-page="instances" className="jm-flow-page">
       <PageHeader
-        className="max-[374px]:[&>div]:gap-1 max-[374px]:[&_h1]:text-lg"
+        className="jm-list-header max-[374px]:[&>div]:gap-1 max-[374px]:[&_h1]:text-lg"
         title={t('instances.title')}
         help={(
           <PageHelp
@@ -1005,7 +1006,7 @@ export default function InstancesPage() {
                 <PopoverTrigger asChild>
                   <Button variant="outline" aria-label={t('instances.overview.title')} title={t('instances.overview.title')} className="h-9 gap-1.5 px-2.5">
                     <Activity className="size-4" />
-                    <span className="hidden md:inline">{t('instances.runtimeSummary')}</span>
+                    <span className="jm-extra-label hidden md:inline">{t('instances.runtimeSummary')}</span>
                   </Button>
                 </PopoverTrigger>
                 <PopoverContent align="end" className="max-h-[var(--radix-popover-content-available-height)] w-[min(58rem,calc(100vw-1.5rem))] overflow-auto p-0">
@@ -1031,7 +1032,7 @@ export default function InstancesPage() {
                 title={t('instances.createInstance')}
               >
                 <Plus className="size-4" />
-                <span className="max-[374px]:hidden">{t('instances.createInstance')}</span>
+                <span className="jm-create-label max-[374px]:hidden">{t('instances.createInstance')}</span>
               </Button>
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
@@ -1040,7 +1041,7 @@ export default function InstancesPage() {
                     title={t('instances.moreCreateWays')}
                     className="gap-1 rounded-l-none border-l border-primary-foreground/25 px-2.5"
                   >
-                    <span className="hidden md:inline">{t('instances.moreWays')}</span>
+                    <span className="jm-extra-label hidden md:inline">{t('instances.moreWays')}</span>
                     <ChevronDown className="size-4" />
                   </Button>
                 </DropdownMenuTrigger>
@@ -1061,7 +1062,7 @@ export default function InstancesPage() {
         }
       />
 
-      <div role="group" aria-label={t('instances.summaryLabel')} className="grid shrink-0 grid-cols-4 gap-1.5 md:gap-2">
+      <div role="group" aria-label={t('instances.summaryLabel')} className="jm-status-strip grid grid-cols-4 gap-2">
         {summaryStatCards.map(({ key, icon: Icon, active, label, tone, value, onClick }) => (
           <button
             key={key}
@@ -1084,9 +1085,9 @@ export default function InstancesPage() {
         ))}
       </div>
 
-      <div className="shrink-0 py-0.5">
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="relative min-w-0 flex-1 basis-44 md:max-w-sm">
+      <div className="jm-filter-panel" role="search" aria-label={t('operations.instanceSearchTools')}>
+        <div className="jm-filter-row jm-instance-tools flex flex-wrap items-center gap-2">
+          <div className="relative min-w-0 flex-1 basis-40 lg:max-w-sm">
             <Search className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
             <Input
               type="search"
@@ -1094,31 +1095,25 @@ export default function InstancesPage() {
               value={searchQuery}
               onChange={(event) => setSearchQueryFilter(event.target.value)}
               placeholder={t('instances.searchPlaceholder')}
-              className="h-9 pl-8"
+              className="h-10 pl-8 pr-9 md:h-9 [&::-webkit-search-cancel-button]:hidden"
             />
+            {searchQuery && (
+              <Button size="icon" variant="ghost" className="absolute right-0 top-1/2 size-9 -translate-y-1/2" aria-label={t('operations.clearSearch')} onClick={() => setSearchQueryFilter('')}>
+                <X className="size-4" />
+              </Button>
+            )}
           </div>
           <ViewToggle
             value={view}
-            className="md:ml-auto max-md:[&_button]:size-8"
+            className="jm-view-toggle ml-auto max-lg:[&_button]:size-9"
             onChange={setViewParam}
             cardLabel={t('grouping.viewCard')}
             listLabel={t('grouping.viewList')}
           />
           {/* 筛选：面板开合 + 生效条件数徽标——徽标让「我筛过东西」无需展开即可见。 */}
-          <div className="ml-auto flex min-w-0 items-center justify-end gap-2 max-[374px]:gap-1 max-md:w-full">
-            {view === 'card' && (
-              <label className="flex h-9 cursor-pointer items-center gap-2 px-1.5 text-xs text-muted-foreground max-md:mr-auto">
-                <Checkbox
-                  checked={allSelected || (selectedIds.length > 0 ? 'indeterminate' : false)}
-                  onCheckedChange={toggleAll}
-                  disabled={!selectionOrderIds.length || changingResults}
-                  aria-label={selectAllLabel}
-                />
-                <span className={cn(hasActiveFilter && 'max-[374px]:hidden')}>{t('instances.selectPage')}</span>
-              </label>
-            )}
+          <div className="jm-filter-actions flex min-w-0 items-center gap-2">
             {hasActiveFilter && (
-              <Button variant="ghost" size="sm" aria-label={t('grouping.clearFilters')} onClick={resetFilters} className="h-9 px-2 text-xs text-muted-foreground">
+              <Button variant="ghost" size="sm" aria-label={t('grouping.clearFilters')} onClick={resetFilters} className={cn('h-9 px-2 text-xs text-muted-foreground', !activeFilterCount && 'jm-clear-only-search')}>
                 {t('instances.reset')}
               </Button>
             )}
@@ -1126,15 +1121,16 @@ export default function InstancesPage() {
               variant="outline"
               size="sm"
               aria-label={t('grouping.filter')}
+              title={t('grouping.filter')}
               className={cn('h-9 gap-1 px-2.5', (activeFilterCount > 0 || filtersOpen) && 'border-primary/50 text-primary')}
               onClick={() => mobile ? setFilterDialog(true) : setFiltersCollapsed((v) => !v)}
               aria-expanded={filtersOpen}
               aria-controls={filtersOpen ? 'instances-advanced-filters' : undefined}
             >
               <SlidersHorizontal className="size-4" />
-              {t('grouping.filter')}
+              <span>{t('grouping.filter')}</span>
               {activeFilterCount > 0 && (
-                <span className="rounded-full bg-primary/10 px-1.5 text-[11px] tabular-nums">
+                <span className="jm-filter-badge rounded-full bg-primary/10 px-1.5 text-[11px] tabular-nums">
                   {activeFilterCount}
                 </span>
               )}
@@ -1143,7 +1139,7 @@ export default function InstancesPage() {
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <Button variant="outline" size="sm" aria-label={t('grouping.display')} title={t('grouping.display')} className="h-9 gap-1 px-2.5">
-                  <Settings2 className="size-4" /> <span className="max-[440px]:hidden">{t('grouping.display')}</span>
+                  <Settings2 className="size-4" /> <span className="max-[350px]:hidden">{t('grouping.display')}</span>
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="w-56">
@@ -1239,7 +1235,7 @@ export default function InstancesPage() {
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <Button variant="outline" size="sm" aria-label={t('instances.viewsLabel')} title={t('instances.viewsLabel')} className="h-9 gap-1 px-2.5">
-                  <Bookmark className="size-4" /> <span className="max-[440px]:hidden">{t('instances.viewsLabel')}</span>
+                  <Bookmark className="size-4" /> <span className="max-[350px]:hidden">{t('instances.viewsLabel')}</span>
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="w-56">
@@ -1359,35 +1355,42 @@ export default function InstancesPage() {
           <DataPanelSkeleton rows={12} />
         </div>
       ) : (
-        /* 
-          数据区用 flex 列：让内部的虚拟表靠 `flex-1` 吃掉剩余高度（表格容器已改成 flex-1）。
-          此前这里是 `div.space-y-3`——纯块级、不分配高度，表格只能用
-          `max-h-[calc(100vh-20rem)]` 猜一个定值，页面一变高就算错、把列表顶出视口。
-          `min-h-0` 是 flex 列里子项可收缩的前提，缺了它表格仍会被内容撑高、溢出照旧。
-        */
         <div
           aria-busy={changingResults || isFetching}
           inert={changingResults}
-          className="flex min-h-44 flex-1 flex-col gap-2 inert:opacity-60"
+          className="jm-result-body inert:opacity-60"
         >
-          {/* 卡片、列表共用同一份当前页选择，页面筛选范围变化时自动清空。 */}
-          {selectedInstances.length > 0 && (
-            <InstanceBatchBar
-              compact={mobile}
-              selected={selectedInstances}
-              onClear={clearSelection}
-              onRetainFailed={setSelectedIds}
-              onInvert={invertAll}
-            />
-          )}
+          <ListActionBar
+            storageKey={scrollStorageKey}
+            page={page}
+            pageSize={pageSize}
+            total={totalCount}
+            disabled={isFetching}
+            onPage={next => updateUrl({ page: String(next) })}
+            selectPage={view === 'card' && (
+              <label className="jm-select-page">
+                <Checkbox
+                  checked={allSelected || (selectedIds.length > 0 ? 'indeterminate' : false)}
+                  onCheckedChange={toggleAll}
+                  disabled={!selectionOrderIds.length || changingResults}
+                  aria-label={selectAllLabel}
+                />
+                {!selectedIds.length && <span>{t('instances.selectPage')}</span>}
+              </label>
+            )}
+          >
+            {selectedInstances.length > 0 && (
+              <InstanceBatchBar
+                compact={mobile}
+                selected={selectedInstances}
+                onClear={clearSelection}
+                onRetainFailed={setSelectedIds}
+                onInvert={invertAll}
+              />
+            )}
+          </ListActionBar>
           {view === 'card' ? (
-            /* 
-              卡片视图同样需要分页条：数据是服务端分页（每页 50 条），而卡视图走的是
-              虚拟分组渲染路径，此前既没有分页条、onNeedMore 也是空实现——
-              第 2 页及之后的实例在卡片视图里完全够不着（实测 1200+ 实例只看到 28 张）。
-              这里用 flex 列把分页条固定在底部，卡区吃掉剩余高度。
-            */
-            <div className="flex min-h-0 flex-1 flex-col gap-2">
+            <div className="min-w-0">
               <VirtualizedGroupedCardView
                 // 卡片视图与表格视图共用同一行模型（buildInstanceTreeRows）：折叠、大区/小区两级、
                 // 多级分组树的展开/收起行为由构造一致，不再各写一套分段逻辑。
@@ -1398,7 +1401,6 @@ export default function InstancesPage() {
                 loadedCount={instances.length}
                 onNeedMore={() => {}}
                 onToggleCollapse={toggleGroupCollapsed}
-                scrollStorageKey={scrollStorageKey}
                 nodeName={nodeName}
                 buildMenu={buildMenu}
                 onOpenInstance={openInstance}
@@ -1452,7 +1454,6 @@ export default function InstancesPage() {
               columnOrder={columnOrder}
               columnWidths={columnWidths}
               treeRows={groupBy === 'none' ? undefined : treeRows}
-              scrollStorageKey={scrollStorageKey}
               renderGroupRow={(row) => (
                 <TableRow
                   key={row.key}
@@ -1498,7 +1499,7 @@ export default function InstancesPage() {
           {/* 组织分组管理：收敛到 groupTree 维度下的可选面板，保留建组/移入能力。 */}
           {groupBy === 'groupTree' && groupManagerOpen && (
             <Dialog open onOpenChange={setGroupManagerOpen}>
-              <DialogContent className="flex h-[90dvh] max-h-[90dvh] min-w-0 flex-col gap-2 overflow-y-auto p-3 sm:max-w-6xl" onOpenAutoFocus={event => event.preventDefault()}>
+              <DialogContent className="flex max-h-[90dvh] min-w-0 flex-col gap-2 overflow-y-auto p-3 sm:max-w-6xl" onOpenAutoFocus={event => event.preventDefault()}>
                 <DialogHeader className="shrink-0 px-1 py-1">
                   <DialogTitle>{t('instanceGroups.manage')}</DialogTitle>
                 </DialogHeader>

@@ -2,8 +2,8 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { useState } from 'react'
 import { screen, fireEvent, act } from '@testing-library/react'
 import { renderWithProviders } from '@/test/render'
-import { GaugeAttributionTooltip } from './OverviewPageView'
-import type { OverviewAttributionSnapshot } from './OverviewPageView'
+import { GaugeAttributionTooltip } from './GaugeAttributionTooltip'
+import type { OverviewAttributionSnapshot, GaugeSelection } from './GaugeAttributionTooltip'
 
 /**
  * 仪表球归因浮层的**触发方式**回归。
@@ -36,13 +36,13 @@ function snapshot(): OverviewAttributionSnapshot {
 
 /** 受控包装：active 由真 state 驱动，onToggle 真的会翻转它（与生产一致）。 */
 function Controlled() {
-  const [active, setActive] = useState(false)
+  const [selection, setSelection] = useState<GaugeSelection>(null)
   return (
     <GaugeAttributionTooltip
       gauge="cpu"
       label="CPU"
-      active={active}
-      onToggle={() => setActive((v) => !v)}
+      selection={selection}
+      onSelect={setSelection}
       data={snapshot()}
       isLoading={false}
       isError={false}

@@ -301,6 +301,7 @@ export interface PlatformObservabilityOverviewResponse {
     onlineNodeCount: number
     staleNodeCount: number
     offlineNodeCount: number
+    totalInstanceCount?: number
     runningInstanceCount: number
     crashedInstanceCount: number
     stoppedInstanceCount: number

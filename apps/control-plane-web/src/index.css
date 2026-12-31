@@ -3,6 +3,8 @@
    packages/ui/src/styles/，此处一次引入即得完整设计底座——组件库自此自包含，
    不再要求消费方自备 token（此前 packages/ui/styles.css 与本地定义已发生漂移）。 */
 @import "@jianmanager/ui/styles/index.css";
+@import "./styles/operations.css";
+@import "./styles/home-readings.css";
 /*@jianmanager/ui 经 workspace symlink 解析后，Tailwind v4 自动内容检测
    不扫 node_modules——显式声明 ui 包源码为扫描源，否则 ui 独有的 utility class
   （如 Sheet 的滑入 transform 组合）不会生成。 */
@@ -457,6 +459,32 @@ body {
 @media (min-width: 1280px) {
   .jm-console-header [data-slot='console-header-badges'] {
     display: flex;
+  }
+}
+
+/* 较长的英文分类名允许占用两行，不能把搜索入口和账户按钮推到视口外。 */
+@media (min-width: 1024px) and (max-width: 1400px) {
+  .jm-console-header:lang(en) [data-slot='top-nav-workspaces'] {
+    gap: 0.5rem;
+    min-width: 0;
+  }
+  .jm-console-header:lang(en) [data-slot='top-nav-workspace'] {
+    white-space: normal;
+    line-height: 1.25;
+  }
+  .jm-console-header:lang(en) [data-slot='top-nav-actions'] {
+    flex-shrink: 0;
+  }
+  .jm-console-header:lang(en) [data-slot='console-header-search'] {
+    width: 2rem;
+    flex: none;
+  }
+  .jm-console-header:lang(en) [data-slot='console-header-search'] button {
+    padding-inline: 0;
+    justify-content: center;
+  }
+  .jm-console-header:lang(en) [data-slot='console-header-search'] :is(span, kbd) {
+    display: none;
   }
 }
 

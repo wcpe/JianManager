@@ -1,11 +1,12 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { type Ref, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import ReactMarkdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import { AlertCircle, ArrowUp, Square, Sparkles } from 'lucide-react'
+import { AlertCircle, ArrowDown, ArrowUp, Square, Sparkles } from 'lucide-react'
 import {
   Alert,
   AlertDescription,
+  Badge,
   Button,
   Panel,
   Table,
@@ -130,7 +131,7 @@ const createChatMarkdownComponents = (onExternalLink: (href: string) => void): C
     const isUser = message.role === 'user'
     const markdownComponents = useMemo(() => createChatMarkdownComponents(onExternalLink), [onExternalLink])
   return (
-    <div className={isUser ? 'flex justify-end' : 'flex justify-start'}>
+    <div data-speaker={message.role} className={isUser ? 'flex justify-end' : 'flex justify-start'}>
       <div
         className={
           isUser
@@ -170,6 +171,10 @@ const createChatMarkdownComponents = (onExternalLink: (href: string) => void): C
 }
 
 export interface AssistantChatPanelProps {
+  /** 独立助手页和浮窗均在消息区内滚动。独立页还显示回到最新消息的操作。 */
+  pageMode?: boolean
+  conversationId?: number | null
+  inputRef?: Ref<HTMLTextAreaElement>
   messages: ChatMessage[]
   /** run 进行中：禁用发送、显示停止。 */
   running: boolean
@@ -243,12 +248,15 @@ export interface AssistantChatPanelProps {
    * 隐藏的聊天框会持续每枚芯片发一次指标请求。
    */
   chipMetricsEnabled?: boolean
-  /** 内容变化时把滚动位置固定到底部（只在用户本来就在底部时才自动跟随）。 */
+  /** 聊天面板外层的布局样式。 */
   className?: string
 }
 
 /** 聊天面板：消息流 + 输入器。 */
 export function AssistantChatPanel({
+  pageMode = false,
+  conversationId,
+  inputRef,
   messages,
   running,
   providerName,
@@ -316,6 +324,7 @@ export function AssistantChatPanel({
     [onAddContextEntity],
   )
 
+  const [readingConversation, setReadingConversation] = useState<number | null>(null)
   const canSend = useMemo(() => draft.trim() !== '' && !running, [draft, running])
   // 外链待确认地址：模型输出不可信，点击不得直接开新标签（spec §7 末条）。
   const [externalHref, setExternalHref] = useState<string | null>(null)
@@ -329,6 +338,7 @@ export function AssistantChatPanel({
     const text = draft.trim()
     if (text === '' || running) return
     stickToBottom.current = true
+    setReadingConversation(null)
     // 草稿清空交给容器：它要同时清掉 sessionStorage 里的副本，
     // 否则刷新后又把刚发出去的内容填回输入框。
     await onSend(text)
@@ -369,7 +379,6 @@ export function AssistantChatPanel({
        `react-hooks` 的 "calling setState synchronously within an effect" 规则，
        也确实会多阻塞一帧绘制。用 rAF 把回填挪到绘制之后。
   */
-  const messagesKey = useMemo(() => messages.map((m) => m.key).join('\u0000'), [messages])
   useLayoutEffect(() => {
     const raf = requestAnimationFrame(() => {
       let changed = false
@@ -384,14 +393,25 @@ export function AssistantChatPanel({
       if (changed) setMeasuredHeights(next)
     })
     return () => cancelAnimationFrame(raf)
-  }, [messagesKey, measuredHeights])
-  // 只在「贴着底部」时跟随，避免用户向上翻阅时被拉回。
-  // 工具状态列表也在滚动区内，故一并作为触发源：新出现的工具行同样该被带进视野。
+  }, [messages, measuredHeights, virtual.range.start, virtual.range.end, virtual.crossSize])
+
+  // 会话切换、首次加载和发送时跟随末条。翻阅历史时保持阅读位置。
+  useLayoutEffect(() => {
+    stickToBottom.current = true
+  }, [conversationId])
+
+  const followLatest = useCallback(() => {
+    const el = scrollRef.current
+    if (el && stickToBottom.current) el.scrollTop = el.scrollHeight
+  }, [])
+  useLayoutEffect(followLatest, [followLatest, conversationId, messages, toolCalls, measuredHeights, virtual.range.end, running])
   useEffect(() => {
     const el = scrollRef.current
-    if (!el || !stickToBottom.current) return
-    el.scrollTop = el.scrollHeight
-  }, [messages, toolCalls])
+    if (!el || typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(followLatest)
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [followLatest])
 
   const onScroll = () => {
     const el = scrollRef.current
@@ -400,10 +420,10 @@ export function AssistantChatPanel({
     if (!el) return
     // 留 24px 容差：亚像素与圆角会让 scrollHeight 差一点点。
     stickToBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24
+    if (pageMode) setReadingConversation(stickToBottom.current ? null : conversationId ?? null)
   }
 
-  return (
-    <>
+  const chat = (
     <div
       className={
         // 拖拽中给出明确可见反馈：用户从侧边栏拖过来时，没有高亮就不知道「能不能放这儿」。
@@ -428,16 +448,23 @@ export function AssistantChatPanel({
           播报粒度交给浏览器按「内容稳定」自行决定即可。 */}
       <div
         ref={scrollRef}
+        onWheel={event => {
+          // wheel 早于 scroll，立即让出滚动位置，避免同时到达的流式片段抢先贴底。
+          if (!event.ctrlKey && event.deltaY < 0 && event.currentTarget.scrollTop > 0) {
+            stickToBottom.current = false
+          }
+        }}
         onScroll={onScroll}
         role="log"
         aria-live="polite"
         aria-label={t('assistant.chatLog', '对话消息')}
         // 不再用 `space-y-3` 做行距：它不计入行高，虚拟化按行盒定位时会把间距漏算，
         // 行数一多就累积成可见漂移（项目护栏明确要求把间距折进行盒）。
-        className="min-h-0 flex-1 overflow-y-auto px-1 py-2"
-        >
+        tabIndex={pageMode ? 0 : undefined}
+        className={pageMode ? 'jm-chat-messages' : 'min-h-0 flex-1 overflow-y-auto px-1 py-2'}
+      >
         {messages.length === 0 ? (
-          <div className="flex h-full flex-col items-center justify-center gap-2 px-4 text-center">
+          <div className={'flex flex-col items-center justify-center gap-2 px-4 text-center ' + (pageMode ? 'jm-chat-empty min-h-full py-2' : 'h-full')}>
             <Sparkles className="size-6 text-muted-foreground" />
             <p className="text-sm font-medium">{t('assistant.chatEmptyTitle', '问我任何运维问题')}</p>
             <p className="max-w-sm text-xs text-muted-foreground">
@@ -477,101 +504,140 @@ export function AssistantChatPanel({
         <ToolStatusList items={toolCalls} />
       </div>
 
-      {confirmationRunId ? (
-        <ConfirmationCards runId={confirmationRunId} onDecided={onConfirmationDecided} />
-      ) : null}
-      {runError ? (
-        <Alert variant="destructive" className="mb-2">
-          <AlertCircle className="size-4" />
-          <AlertDescription className="text-xs">{runError}</AlertDescription>
-        </Alert>
-      ) : null}
-      {hint ? (
-        <Alert variant="warning" className="mx-1 my-2">
-          <AlertDescription>{hint}</AlertDescription>
-        </Alert>
-      ) : null}
+      <div className={pageMode ? 'jm-chat-notices' : 'contents'}>
+        {confirmationRunId ? (
+          <ConfirmationCards runId={confirmationRunId} onDecided={onConfirmationDecided} />
+        ) : null}
+        {runError ? (
+          <Alert variant="destructive" className="mb-2">
+            <AlertCircle className="size-4" />
+            <AlertDescription className="text-xs">{runError}</AlertDescription>
+          </Alert>
+        ) : null}
+        {hint ? (
+          <Alert variant="warning" className="mx-1 my-2">
+            <AlertDescription>{hint}</AlertDescription>
+          </Alert>
+        ) : null}
+      </div>
 
-      {/* 上下文芯片（§5.2）：放在输入框上方一行；每项可单独移除。
-          「添加实体」也在这条带子里——它属于同一件事（本轮要带什么上下文）。 */}
-      {onAddContextEntity ? (
-        <div className="flex flex-wrap items-center gap-1.5 px-1 pb-1">
-          <AddEntityButton entities={contextEntities ?? []} onAdd={onAddContextEntity} />
+      <div className={pageMode ? 'jm-compose' : 'contents'}>
+        <div className={pageMode ? 'jm-compose-context' : 'contents'}>
+          {/* 上下文芯片（§5.2）：放在输入框上方一行；每项可单独移除。
+              「添加实体」也在这条带子里——它属于同一件事（本轮要带什么上下文）。 */}
+          {onAddContextEntity ? (
+            <div className="flex flex-wrap items-center gap-1.5 px-1 pb-1">
+              <AddEntityButton entities={contextEntities ?? []} onAdd={onAddContextEntity} />
+            </div>
+          ) : null}
+          {contextChips && contextChips.length > 0 ? (
+            <div className="flex flex-wrap items-center gap-1.5 px-1 pb-1">
+              {contextChips.map((chip) => (
+                <ContextChip
+                  key={chip.key}
+                  chipKey={chip.key}
+                  label={chip.label}
+                  onRemove={chip.onRemove}
+                  entity={chip.entity}
+                  // 容器可传 false 暂停取数（如浮窗收起但未卸载时）。
+                  // 缺省视为可见——面板自己不知道浮窗状态，不臆造。
+                  metricsEnabled={chipMetricsEnabled}
+                />
+              ))}
+            </div>
+          ) : null}
         </div>
-      ) : null}
-      {contextChips && contextChips.length > 0 ? (
-        <div className="flex flex-wrap items-center gap-1.5 px-1 pb-1">
-          {contextChips.map((chip) => (
-            <ContextChip
-              key={chip.key}
-              chipKey={chip.key}
-              label={chip.label}
-              onRemove={chip.onRemove}
-              entity={chip.entity}
-              // 容器可传 false 暂停取数（如浮窗收起但未卸载时）。
-              // 缺省视为可见——面板自己不知道浮窗状态，不臆造。
-              metricsEnabled={chipMetricsEnabled}
-            />
-          ))}
-        </div>
-      ) : null}
 
-      {/* 输入器（spec §5.1）：Enter 发送 / Shift+Enter 换行。 */}
-      <div className="border-t border-border/60 px-1 pt-2">
-        <div className="flex items-end gap-2">
-          <Textarea
-            value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-                e.preventDefault()
-                void send()
+        {/* 输入器（spec §5.1）：Enter 发送 / Shift+Enter 换行。 */}
+        <div className="border-t border-border/60 px-1 pt-2">
+          <div className="flex items-end gap-2">
+            <Textarea
+              ref={inputRef}
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                  e.preventDefault()
+                  void send()
+                }
+              }}
+              rows={1}
+              aria-label={t('assistant.chatInput', '输入消息')}
+              placeholder={
+                running
+                  ? t('assistant.chatGenerating', '生成中…可点停止')
+                  : pageMode ? t('operations.compose') : t('assistant.chatPlaceholder', '输入问题，Enter 发送，Shift+Enter 换行')
               }
-            }}
-            rows={1}
-            aria-label={t('assistant.chatInput', '输入消息')}
-            placeholder={
-              running
-                ? t('assistant.chatGenerating', '生成中…可点停止')
-                : t('assistant.chatPlaceholder', '输入问题，Enter 发送，Shift+Enter 换行')
-            }
-            className="max-h-40 min-h-9 flex-1 resize-none"
-          />
-          {running ? (
-            <Button
-              type="button"
-              variant="outline"
-              size="icon"
-              aria-label={t('assistant.chatStop', '停止生成')}
-              title={t('assistant.chatStop', '停止生成')}
-              onClick={onStop}
-            >
-              <Square className="size-4" />
-            </Button>
-          ) : (
-            <Button
-              type="button"
-              size="icon"
-              aria-label={t('assistant.chatSend', '发送')}
-              title={t('assistant.chatSend', '发送')}
-              disabled={!canSend}
-              onClick={() => void send()}
-            >
-              <ArrowUp className="size-4" />
-            </Button>
-          )}
+              className="max-h-40 min-h-9 flex-1 resize-none"
+            />
+            {running ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="icon"
+                aria-label={t('assistant.chatStop', '停止生成')}
+                title={t('assistant.chatStop', '停止生成')}
+                onClick={onStop}
+              >
+                <Square className="size-4" />
+              </Button>
+            ) : (
+              <Button
+                type="button"
+                size="icon"
+                aria-label={t('assistant.chatSend', '发送')}
+                title={t('assistant.chatSend', '发送')}
+                disabled={!canSend}
+                onClick={() => void send()}
+              >
+                <ArrowUp className="size-4" />
+              </Button>
+            )}
+          </div>
+          {/* 「数据发给谁」的告知（spec §5.1）：这是用户知情权，不是可选的装饰。 */}
+          <p className="mt-1.5 text-[11px] text-muted-foreground">
+            {pageMode && <span className="jm-compose-hint">{t('operations.sendHint')}</span>}
+            {providerName
+              ? t('assistant.chatDisclosure', '相关数据将发送给 {{provider}}{{model}}', {
+                  provider: providerName,
+                  model: modelName ? `（${modelName}）` : '',
+                })
+              : t('assistant.chatNoModel', '尚未配置可用模型，无法对话。')}
+          </p>
         </div>
-        {/* 「数据发给谁」的告知（spec §5.1）：这是用户知情权，不是可选的装饰。 */}
-        <p className="mt-1.5 text-[11px] text-muted-foreground">
-          {providerName
-            ? t('assistant.chatDisclosure', '相关数据将发送给 {{provider}}{{model}}', {
-                provider: providerName,
-                model: modelName ? `（${modelName}）` : '',
-              })
-            : t('assistant.chatNoModel', '尚未配置可用模型，无法对话。')}
-        </p>
       </div>
     </div>
+  )
+
+  return (
+    <>
+      {pageMode ? (
+        <Panel
+          className="jm-assistant-panel"
+          title={t('assistant.homeChatTitle', '对话')}
+          actions={
+            <>
+              {running && <Badge variant="secondary">{t('assistant.dockRunning', '生成中')}</Badge>}
+              {readingConversation !== null && readingConversation === conversationId && messages.length > 0 && (
+                <Button
+                  type="button" className="jm-chat-latest h-7 text-primary" variant="ghost" size="sm"
+                  aria-label={t('operations.latestMessage')} title={t('operations.latestMessage')}
+                  onClick={() => {
+                    stickToBottom.current = true
+                    followLatest()
+                    setReadingConversation(null)
+                    scrollRef.current?.focus({ preventScroll: true })
+                  }}
+                >
+                  <ArrowDown aria-hidden /><span>{t('operations.latestMessage')}</span>
+                </Button>
+              )}
+            </>
+          }
+        >
+          {chat}
+        </Panel>
+      ) : chat}
 
       {/* 外链确认（spec §7 末条）：弹出前不发生 navigate，关闭即纯取消；
           目标 URL 完整展示，便于用户核对再决定是否离开宿主。 */}

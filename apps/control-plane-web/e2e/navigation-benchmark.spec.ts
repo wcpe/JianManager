@@ -532,11 +532,13 @@ test.describe('页面切换 benchmark（mock 模式）', () => {
     const instancePaths = await collectInstancePaths()
     expect(instancePaths.filter((path) => path === '/api/v1/instances'), '首屏不请求裸实例全集').toHaveLength(0)
 
-    await surface.evaluate((el) => {
+    const scroller = page.locator('[data-workspace-scroll]')
+    await expect.poll(() => surface.evaluate(el => el.scrollHeight - el.clientHeight)).toBeLessThanOrEqual(1)
+    await scroller.evaluate((el) => {
       el.scrollTop = 352
       el.dispatchEvent(new Event('scroll', { bubbles: true }))
     })
-    await expect.poll(async () => surface.evaluate((el) => Math.round(el.scrollTop)), { message: '滚动位置写入前置条件' }).toBe(352)
+    await expect.poll(async () => scroller.evaluate((el) => Math.round(el.scrollTop)), { message: '滚动位置写入前置条件' }).toBe(352)
     await test.info().attach('instances-table-before-detail', {
       body: await page.screenshot(),
       contentType: 'image/png',
@@ -546,7 +548,8 @@ test.describe('页面切换 benchmark（mock 模式）', () => {
     await expect(page.locator('[data-page="instance-console"]'), '实例详情深链就绪').toBeVisible({ timeout: ROUTE_READY_TIMEOUT_MS })
     await page.goBack()
     await expect(page.locator('[data-page="instances"]'), '返回全部服务器页就绪').toBeVisible({ timeout: ROUTE_READY_TIMEOUT_MS })
-    const restored = page.locator('[data-testid="instances-table-virtual"]')
+    await expect(page.getByTestId('instances-table-virtual')).toBeVisible()
+    const restored = page.locator('[data-workspace-scroll]')
     await expect.poll(async () => restored.evaluate((el) => Math.round(el.scrollTop)), { message: '返回后恢复列表滚动位置' }).toBeGreaterThanOrEqual(300)
     await test.info().attach('instances-table-after-back', {
       body: await page.screenshot(),

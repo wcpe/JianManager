@@ -1,5 +1,5 @@
 import { useTranslation } from 'react-i18next'
-import { Box, ArrowUpDown, Network } from 'lucide-react'
+import { Box, ArrowUpDown, ChevronLeft, ChevronRight, Network } from 'lucide-react'
 import { cloneElement, Fragment, useEffect, useRef, useState, type ReactElement, type ReactNode } from 'react'
 
 import { cn } from '@jianmanager/ui'
@@ -248,7 +248,6 @@ export function NodeTable({
   selectedIds,
   onToggleRow,
   pagination,
-  containerRef,
   emptyKind = 'noNodes',
 }: {
   compact?: boolean
@@ -271,11 +270,6 @@ export function NodeTable({
   /** 勾选/取消一行。 */
   onToggleRow?: (id: number) => void
   /**
-   * 表格滚动容器的 ref 回传（动态分页用）。
-   * 页面据此测量「一屏能放几行」，再把页大小喂回来——测量与切片在同一处，不会打架。
-   */
-  containerRef?: React.Ref<HTMLDivElement>
-  /**
    * 空态原因：`noMatch` 表示有筛选/搜索条件但没匹配，`noNodes` 表示确实一台都没有。
    * 两者混用会让「搜错字」看起来像「集群里没有节点」。
    */
@@ -286,13 +280,7 @@ export function NodeTable({
     pageSize: number
     total: number
     onPageChange: (page: number) => void
-    /**
-     * 动态分页：容器测得的「一屏能放几行」。
-     * 传了它就用它当页大小（覆盖外部 pageSize 的渲染切片由页面负责），
-     * 并把它回报给页面，让页面的切片与这里算的一致。
-     */
-    onDynamicPageSizeChange?: (size: number) => void
-    /** 手动选择每页条数；null = 回到自动（按一屏行数）。 */
+    /** 手动选择每页条数；null = 回到自动（按工作区可视高度）。 */
     onPageSizeChange?: (size: number | null) => void
     /** 当前是否处于自动模式（决定选择器显示「自动」还是具体条数）。 */
     autoSize?: boolean
@@ -364,10 +352,9 @@ export function NodeTable({
   }
 
   return (
-    <div className="flex min-h-44 flex-1 flex-col gap-2">
+    <div className="flex min-w-0 flex-col gap-3">
       <div
-        ref={containerRef}
-        className="min-h-0 flex-1 overflow-auto rounded-md border"
+        className="jm-result-table min-w-0 overflow-x-auto rounded-lg border"
         data-testid="nodes-table"
     >
       <Table stickyHeader containerClassName="overflow-visible" className="w-full min-w-0 max-w-none table-fixed" style={{ minWidth: compact ? undefined : tableMinWidth }}>
@@ -579,6 +566,7 @@ export function NodeTable({
                   key={node.id}
                   data-testid="nodes-table-row"
                   data-node-id={node.id}
+                  data-selected={selectedIds?.has(node.id) || undefined}
                   onClick={() => onOpen(node.id)}
                   style={{ height: NODE_TABLE_ROW_HEIGHT }}
                   className={cn('cursor-pointer border-b border-border/60', !online && 'opacity-70')}
@@ -643,7 +631,7 @@ export function NodePaginationBar({
   onPageChange: (page: number) => void
   /** 选择每页条数；传 null 表示回到「按可视行数自动」。省略则不显示选择器。 */
   onPageSizeChange?: (size: number | null) => void
-  /** 当前是否处于「自动（按一屏行数）」模式。 */
+  /** 当前是否处于「自动（按工作区可视高度）」模式。 */
   autoSize?: boolean
   /**
    * URL 里的页码超出实际页数（已渲染为最后一页）。
@@ -661,7 +649,7 @@ export function NodePaginationBar({
   const pageNumbers = Array.from({ length: Math.min(5, totalPages) }, (_, i) => windowStart + i)
 
   return (
-    <div className="flex shrink-0 flex-wrap items-center justify-between gap-1 text-xs text-muted-foreground">
+    <div data-slot="list-pagination" className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
       <span className="hidden tabular-nums lg:inline" data-testid="nodes-loaded-count">
         {t('nodes.paginationSummary', {
           loaded,
@@ -678,7 +666,7 @@ export function NodePaginationBar({
       </span>
       <div className="flex items-center gap-1 max-lg:w-full max-lg:justify-between max-lg:[&_button]:min-h-9">
         {/*
-          每页条数：默认「自动」= 按当前可视行数分页（节点页原设计）。
+          每页条数：默认「自动」= 按工作区可视高度分页。
           手动选择后写入 URL，页大小可分享；选回「自动」即清掉该参数。
         */}
         {onPageSizeChange && (
@@ -703,8 +691,9 @@ export function NodePaginationBar({
             </NativeSelect>
           </label>
         )}
-        <Button type="button" variant="outline" size="sm" disabled={page <= 1} onClick={() => onPageChange(page - 1)}>
-          {t('common.prevPage', { defaultValue: '上一页' })}
+        <Button type="button" variant="outline" size="sm" disabled={page <= 1} aria-label={t('common.prevPage', '上一页')} onClick={() => onPageChange(page - 1)}>
+          <ChevronLeft aria-hidden className="jm-pager-icon size-4" />
+          <span>{t('common.prevPage', { defaultValue: '上一页' })}</span>
         </Button>
         <span className="tabular-nums lg:hidden" aria-current="page">{page} / {totalPages}</span>
         {pageNumbers.map((p) => (
@@ -725,9 +714,10 @@ export function NodePaginationBar({
           variant="outline"
           size="sm"
           disabled={page >= totalPages}
-          onClick={() => onPageChange(page + 1)}
+          aria-label={t('common.nextPage', '下一页')} onClick={() => onPageChange(page + 1)}
         >
-          {t('common.nextPage', { defaultValue: '下一页' })}
+          <ChevronRight aria-hidden className="jm-pager-icon size-4" />
+          <span>{t('common.nextPage', { defaultValue: '下一页' })}</span>
         </Button>
       </div>
     </div>

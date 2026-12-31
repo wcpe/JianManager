@@ -18,6 +18,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Area, AreaChart, Tooltip, XAxis, YAxis } from 'recharts'
+import { chartTapOptions } from '@jianmanager/ui/lib/chart-drilldown'
 import type { SeriesPoint } from '@/lib/metrics/metric-series'
 
 /**
@@ -88,6 +89,7 @@ export function PlayerTrendChart({ points, onClickTs, ariaLabel }: PlayerTrendCh
           margin={{ top: 4, right: 2, bottom: 0, left: 2 }}
           {...(onClickTs
             ? {
+                ...chartTapOptions(),
                 // 与 TimeSeriesChart 同一契约：activeLabel 即被点中的 x 时刻（ISO 字符串），
                 // 空白处（无激活类目）给 null。
                 onClick: (state: { activeLabel?: string | number }) => {
@@ -107,30 +109,21 @@ export function PlayerTrendChart({ points, onClickTs, ariaLabel }: PlayerTrendCh
               const value = payload[0]?.value
               const num = typeof value === 'number' ? value : Number(value)
               return (
-                <div
-                  style={{
-                    background: 'var(--popover)',
-                    border: '1px solid var(--border)',
-                    borderRadius: 8,
-                    fontSize: 12,
-                    color: 'var(--popover-foreground)',
-                    padding: '6px 8px',
-                  }}
-                >
-                  <div style={{ marginBottom: 2, opacity: 0.75 }}>
+                <div className="jm-player-hint" data-testid="overview-player-tooltip">
+                  <div className="text-xs text-muted-foreground">
                     {new Date(String(label)).toLocaleString()}
                   </div>
-                  <div style={{ display: 'flex', gap: 8, justifyContent: 'space-between' }}>
+                  <div className="flex items-center justify-between gap-3">
                     <span>{t('dashboard.playersNow', '当前在线')}</span>
-                    <span style={{ fontVariantNumeric: 'tabular-nums' }}>
+                    <span className="text-sm font-semibold tabular-nums text-primary">
                       {Number.isFinite(num)
                         ? t('dashboard.playersOnlineCount', '{{count}} 人', { count: Math.round(num) })
                         : '—'}
                     </span>
                   </div>
-                  <div style={{ marginTop: 4, opacity: 0.6, fontSize: 11 }}>
-                    {t('dashboard.playerTrendClickHint', '点击查看该时段拆解（取桶内最后样本）')}
-                  </div>
+                  {onClickTs && (
+                    <div className="border-t pt-1 text-xs text-muted-foreground">{t('dashboard.playerTrendClickHint')}</div>
+                  )}
                 </div>
               )
             }}

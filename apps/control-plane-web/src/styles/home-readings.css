@@ -1,0 +1,186 @@
+/* 首页资源明细经 Portal 定位。标题、分区入口和监控链接始终可见。 */
+.jm-reading-popover {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  width: min(25rem, calc(100vw - 1.5rem));
+  max-height: min(30rem, var(--radix-popover-content-available-height));
+  border-radius: 0.875rem;
+  overflow: hidden;
+  font-size: 0.8125rem;
+  line-height: 1.45;
+  box-shadow: var(--shadow-lg);
+}
+.jm-reading-header, :is(.jm-reading-popover, .jm-reading-sheet) footer, .jm-reading-host,
+.jm-reading-body h4, .jm-reading-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+}
+.jm-reading-header {
+  flex: none;
+  padding: 0.625rem 0.625rem 0.5rem 0.875rem;
+}
+.jm-reading-header > b { font-size: 1rem; }
+.jm-reading-header > span { font-size: 0.75rem; }
+.jm-reading-header button { width: 2rem; height: 2rem; }
+.jm-reading-nav {
+  flex: none;
+  display: flex;
+  margin-inline: 0.75rem;
+  padding: 0.1875rem;
+  gap: 0.1875rem;
+  border-radius: 0.5rem;
+  background: var(--muted);
+}
+.jm-reading-nav button {
+  min-width: 0;
+  flex: 1;
+  color: var(--muted-foreground);
+  padding: 0.375rem 0;
+  font-size: 0.75rem;
+  font-weight: 500;
+  border-radius: 0.375rem;
+  transition: background-color var(--motion-duration-fast), color var(--motion-duration-fast);
+}
+.jm-reading-nav button:hover { color: var(--foreground); }
+.jm-reading-nav button[aria-pressed="true"], .jm-reading-header button[aria-pressed="true"] {
+  color: var(--primary);
+  background: var(--card);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.07);
+}
+.jm-reading-body {
+  position: relative;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+.jm-reading-body section { min-height: 100%; padding: 0.625rem 0.75rem 0.5rem; }
+.jm-reading-body section + section { border-top: 1px solid var(--border); }
+.jm-reading-body h4 {
+  margin: 0 0 0.25rem;
+  padding: 0 0.375rem;
+  justify-content: space-between;
+  color: var(--muted-foreground);
+  font-size: 0.75rem;
+  font-weight: 500;
+}
+.jm-reading-body h4:not(:first-child) { margin-top: 0.625rem; }
+.jm-reading-row {
+  padding: 0.3125rem 0.375rem;
+  min-height: 1.875rem;
+  border-radius: 0.375rem;
+  font-variant-numeric: tabular-nums;
+}
+.jm-reading-row > span:first-child { flex: 1; }
+.jm-reading-row > small { font-size: 0.6875rem; color: var(--muted-foreground); }
+.jm-reading-row > b { min-width: 3.6rem; text-align: end; font-weight: 600; }
+.jm-reading-row svg { width: 0.875rem; height: 0.875rem; color: var(--muted-foreground); }
+.jm-reading-row .jm-reading-meter { width: 38%; }
+:is(.jm-reading-popover, .jm-reading-sheet) a:is(:hover,:focus-visible) { color: var(--primary); }
+.jm-reading-body a:is(:hover,:focus-visible) { background: color-mix(in srgb, var(--primary) 7%, transparent); }
+.jm-reading-body a:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
+.jm-reading-host {
+  justify-content: space-between;
+  font-weight: 600;
+  padding-inline-start: 0.375rem;
+}
+.jm-reading-host button { color: var(--primary); }
+.jm-reading-body p,:is(.jm-reading-popover, .jm-reading-sheet) > p {
+  color: var(--muted-foreground);
+  font-size: 0.75rem;
+  padding: 0.5rem 0.375rem;
+}
+:is(.jm-reading-popover, .jm-reading-sheet) > p { padding: 1rem; }
+.jm-load-tiers {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.375rem;
+}
+.jm-load-tiers span {
+  background: var(--muted);
+  padding: 0.375rem;
+  border-radius: 0.375rem;
+  font-size: 0.75rem;
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+}
+.jm-load-tiers b { color: var(--foreground); font-weight: 600; }
+:is(.jm-reading-popover, .jm-reading-sheet) footer {
+  flex: none;
+  justify-content: space-between;
+  padding: 0.625rem 0.875rem;
+  border-top: 1px solid var(--border);
+  color: var(--muted-foreground);
+  font-size: 0.75rem;
+}
+:is(.jm-reading-popover, .jm-reading-sheet) footer a { flex: none; }
+.jm-home-hint { display: grid; gap: 0.125rem; }
+.jm-home-hint span + span { opacity: 0.85; }
+@media (max-width: 640px), (pointer: coarse) {
+  .jm-reading-popover { max-height: min(65dvh, var(--radix-popover-content-available-height)); }
+  .jm-reading-row, .jm-reading-nav button { min-height: 2.5rem; }
+  :is(.jm-reading-popover, .jm-reading-sheet) footer { min-height: 2.75rem; }
+  .jm-reading-header button { width: 2.5rem; height: 2.5rem; }
+  .jm-reading-header { gap: 0.375rem; padding: 0.3125rem 0.375rem 0.3125rem 0.75rem; }
+  .jm-load-tiers span { display: grid; gap: 0.125rem; }
+}
+@media (max-width: 365px) {
+  .jm-reading-header > span { display: none; }
+}
+
+.jm-reading-sheet {
+  height: min(78dvh, 37rem);
+  border-radius: 1rem 1rem 0 0;
+  padding: 0 0 env(safe-area-inset-bottom);
+  gap: 0;
+  font-size: 0.875rem;
+}
+.jm-reading-sheet .jm-reading-body { flex: 1; }
+.jm-reading-sheet .jm-reading-header { padding: 0.625rem 0.75rem 0.5rem 1rem; }
+.jm-reading-sheet .jm-reading-header button { width: 2.75rem; height: 2.75rem; }
+.jm-reading-sheet .jm-reading-row, .jm-reading-sheet .jm-reading-nav button { min-height: 2.75rem; }
+.jm-reading-sheet footer { padding-block: 0.5rem; }
+.jm-reading-sheet footer a { min-height: 2.5rem; }
+
+.jm-health-values {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0,1fr));
+  gap: 0.25rem;
+  margin-block: 0.1875rem;
+}
+.jm-health-values > span {
+  display: grid;
+  gap: 0.125rem;
+  color: var(--muted-foreground);
+  font-size: 0.6875rem;
+}
+.jm-health-values b {
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--foreground);
+  font-variant-numeric: tabular-nums;
+}
+.jm-health-preview {
+  width: min(17rem, calc(100vw - 1.5rem));
+  font-size: 0.8125rem;
+  border-radius: 0.75rem;
+}
+.jm-health-preview .jm-reading-row { padding-inline: 0; }
+.jm-health-preview p { margin-block: 0.25rem; font-size: 0.75rem; }
+.jm-health-preview .jm-reading-row .jm-reading-meter { width: 45%; }
+.jm-player-hint {
+  max-width: min(15rem, calc(100vw - 3rem));
+  display: grid;
+  gap: 0.375rem;
+  background: var(--popover);
+  color: var(--popover-foreground);
+  font-size: 0.8125rem;
+  border: 1px solid var(--border);
+  border-radius: 0.75rem;
+  box-shadow: var(--shadow-md);
+  padding: 0.625rem 0.75rem;
+  white-space: normal;
+}

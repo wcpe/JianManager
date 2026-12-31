@@ -159,7 +159,8 @@ export function NodeCard({
   return (
     <Card
       data-testid={`node-card-${node.id}`}
-      className={cn('flex min-w-0 flex-col gap-2 rounded-lg px-3 py-2', selected && 'border-primary bg-primary/5 ring-1 ring-primary/50 ring-inset')}
+      data-selected={selected || undefined}
+      className={cn('jm-node-card flex min-w-0 flex-col gap-2 rounded-lg px-4 py-3', selected && 'border-primary bg-primary/5 ring-1 ring-primary/50 ring-inset')}
     >
       <div className="flex min-w-0 items-center gap-2">
         {selectable && (
@@ -183,23 +184,25 @@ export function NodeCard({
         <StatusBadge level={node.maintenance ? 'warning' : level} label={statusLabel} />
         {menu}
       </div>
-      <div className="flex min-w-0 items-center justify-between gap-2 text-xs text-muted-foreground">
-        <span className="truncate font-mono" title={node.host}>{node.host || '--'}</span>
-        <span className="shrink-0">{node.os || '--'} / {node.arch || '--'}</span>
+      <div className="jm-node-facts flex min-w-0 flex-col gap-2">
+        <div className="flex min-w-0 items-center justify-between gap-2 text-xs text-muted-foreground">
+          <span className="truncate font-mono" title={node.host}>{node.host || '--'}</span>
+          <span className="shrink-0">{node.os || '--'} / {node.arch || '--'}</span>
+        </div>
+        <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+          <span title={t('nodes.grpcPort')}>{node.grpcPort > 0 ? node.grpcPort : '--'} / {node.wsPort || '--'}</span>
+          <span className={online && !node.tunnelConnected ? 'text-status-warning' : ''}>
+            {node.tunnelConnected ? t('nodes.tunnelConnected') : t('nodes.tunnelDirect')}
+          </span>
+          <span className="ml-auto" title={node.lastHeartbeat ?? undefined}>{t('nodes.heartbeat')} {relativeAge(node.lastHeartbeat)}</span>
+        </div>
+        <div className="flex flex-wrap items-center justify-between gap-x-2 text-[11px] tabular-nums text-muted-foreground">
+          <span>{t('nodes.cpuCores')} {node.cpuCores > 0 ? `${node.cpuCores} ${t('nodes.coreUnit')}` : '--'}</span>
+          <span>{t('nodes.memoryTotal')} {node.memoryMb > 0 ? formatFileSize(node.memoryMb * 1024 * 1024) : '--'}</span>
+          <span>{t('nodes.load')} {online && Number.isFinite(node.loadAvg1) ? node.loadAvg1.toFixed(2) : '--'}</span>
+        </div>
       </div>
-      <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-        <span title={t('nodes.grpcPort')}>{node.grpcPort > 0 ? node.grpcPort : '--'} / {node.wsPort || '--'}</span>
-        <span className={online && !node.tunnelConnected ? 'text-status-warning' : ''}>
-          {node.tunnelConnected ? t('nodes.tunnelConnected') : t('nodes.tunnelDirect')}
-        </span>
-        <span className="ml-auto" title={node.lastHeartbeat ?? undefined}>{t('nodes.heartbeat')} {relativeAge(node.lastHeartbeat)}</span>
-      </div>
-      <div className="flex flex-wrap items-center justify-between gap-x-2 text-[11px] tabular-nums text-muted-foreground">
-        <span>{t('nodes.cpuCores')} {node.cpuCores > 0 ? `${node.cpuCores} ${t('nodes.coreUnit')}` : '--'}</span>
-        <span>{t('nodes.memoryTotal')} {node.memoryMb > 0 ? formatFileSize(node.memoryMb * 1024 * 1024) : '--'}</span>
-        <span>{t('nodes.load')} {online && Number.isFinite(node.loadAvg1) ? node.loadAvg1.toFixed(2) : '--'}</span>
-      </div>
-      <div className="grid min-w-0 gap-2 text-xs tabular-nums">
+      <div className="jm-node-resources grid min-w-0 gap-2 text-xs tabular-nums">
         {resources.map(({ key, value, text }) => (
           <div key={key} className="space-y-1">
             <div className="flex flex-wrap justify-between gap-x-1">

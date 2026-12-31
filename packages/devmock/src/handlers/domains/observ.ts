@@ -1329,6 +1329,7 @@ export const handlers = [
         onlineNodeCount: online,
         staleNodeCount: 0,
         offlineNodeCount: nodes.length - online,
+        totalInstanceCount: insts.length,
         runningInstanceCount: insts.filter((i) => i.status === 'RUNNING').length,
         crashedInstanceCount: insts.filter((i) => i.status === 'CRASHED').length,
         stoppedInstanceCount: insts.filter((i) => i.status === 'STOPPED').length,
@@ -1377,9 +1378,9 @@ export const handlers = [
         nodeUuid: n.uuid,
         name: n.name,
         freshness: online ? 'fresh' : 'offline',
-        cpuPct: Math.round((n.cpuUsage ?? 0) * 100),
-        memPct: Math.round((n.memoryUsage ?? 0) * 100),
-        diskPct: Math.round((n.diskUsage ?? 0) * 100),
+        cpuPct: online && n.cpuUsage != null ? Math.round(n.cpuUsage * 100) : null,
+        memPct: online && n.memoryUsage != null ? Math.round(n.memoryUsage * 100) : null,
+        diskPct: online && n.diskUsage != null ? Math.round(n.diskUsage * 100) : null,
         running: mine.filter((i) => i.status === 'RUNNING').length,
         crashed,
         stopped: mine.filter((i) => i.status === 'STOPPED').length,
@@ -1781,12 +1782,20 @@ export const handlers = [
     if (denied) return denied
     const url = new URL(info.request.url)
     const sort = url.searchParams.get('sort') === 'memory' ? 'memory' : 'cpu'
-    const limit = Math.min(20, Math.max(1, Number(url.searchParams.get('limit') ?? 5) || 5))
+    const limit = Math.min(10, Math.max(1, Number(url.searchParams.get('limit') ?? 5) || 5))
     const now = new Date().toISOString()
 
-    const nodeRows = db<{ id: number; uuid: string; name: string; status: number; cpuUsage: number; memoryUsage: number; memoryMb: number }>('nodes').list()
+    const nodeRows = db<ObsNode & { memoryMb?: number }>('nodes').list(node => !node.deletedAt)
 
-    const nodes = nodeRows.map((n, idx) => {
+    const nodes = nodeRows.slice(0, limit).map((n, idx) => {
+      if (n.status !== 1) {
+        return {
+          nodeId: n.id, nodeUuid: n.uuid, name: n.name, status: 'offline', observedAt: null,
+          cpuPct: null, loadPct: null, memoryUsedBytes: null, memoryTotalBytes: null,
+          workerProcessRssBytes: null, workerProcessCpuPct: null,
+          botWorker: { available: false, rssBytes: null, cpuPct: null, activeCount: null, connectingCount: null, eventLoopP95Ms: null },
+        }
+      }
       const cpuPct = Math.round((n.cpuUsage ?? 0.3) * 1000) / 10
       const memTotal = (n.memoryMb ?? 32768) * 1024 * 1024
       // 让每台节点的形态不同：idx 偶数演示典型 IO 瓶颈，奇数偏 CPU 密集。
@@ -1837,28 +1846,31 @@ export const handlers = [
     })
 
     // 受管实例 TOP（与 /metrics/processes/top 同口径：按 sort 排序后截断）。
-    const instances = db<{ id: number; uuid: string; name: string }>('instances').list().slice(0, limit)
+    const online = new Set(nodeRows.filter(n => n.status === 1).map(n => n.id))
+    const instances = db<ObsInstance & { uuid: string; name: string }>('instances')
+      .list(inst => online.has(inst.nodeId) && inst.status === 'RUNNING')
+      .slice(0, limit)
     const topInstances = instances.map((inst, i) => ({
       instanceId: inst.id,
       instanceUuid: inst.uuid,
       instanceName: inst.name,
-      nodeId: 1,
-      cpuPct: Number((28 - i * 4.5).toFixed(1)),
-      rssBytes: (1.4 - i * 0.15) * 1024 * 1024 * 1024,
+      nodeId: inst.nodeId,
+      cpuPct: Number((28 / (1 + i * 0.2)).toFixed(1)),
+      rssBytes: Math.round((1.4 - (i * 3 % 10) * 0.1) * GIB),
       sampledAt: now,
-    }))
+    })).sort((a, b) => sort === 'memory' ? b.rssBytes - a.rssBytes : b.cpuPct - a.cpuPct)
 
     const topProcesses = instances.map((inst, i) => ({
       instanceId: inst.id,
       instanceUuid: inst.uuid,
       instanceName: inst.name,
-      nodeId: 1,
+      nodeId: inst.nodeId,
       pid: 24012 + i * 100,
       name: 'java',
-      cpuPercent: Number((22.4 - i * 3.2).toFixed(1)),
-      rssBytes: 1.2 * 1024 * 1024 * 1024,
+      cpuPercent: Number((22.4 / (1 + i * 0.2)).toFixed(1)),
+      rssBytes: Math.round((1.2 - (i * 3 % 10) * 0.1) * GIB),
       sampledAt: now,
-    }))
+    })).sort((a, b) => sort === 'memory' ? b.rssBytes - a.rssBytes : b.cpuPercent - a.cpuPercent)
 
     /* 
       整机 Top 进程（与受管 Top 是两个口径）：这里故意包含系统进程与「别人的进程」，
@@ -1873,16 +1885,16 @@ export const handlers = [
       { nodeId: 1, nodeName: nodeRows[0]?.name ?? 'alpha', pid: 381184, comm: 'mysqld', cpuPct: 18.7, rssBytes: 1.8 * 1024 * 1024 * 1024 },
       { nodeId: 1, nodeName: nodeRows[0]?.name ?? 'alpha', pid: 224522, comm: 'node', cpuPct: 12.3, rssBytes: 320 * 1024 * 1024 },
     ]
-      .sort((a, b) => (sort === 'memory' ? b.rssBytes - a.rssBytes : b.cpuPct - a.cpuPct))
+      .sort((a, b) => b.cpuPct - a.cpuPct)
       .slice(0, limit)
 
     return HttpResponse.json({
       sampledAt: now,
-      freshness: 'fresh',
+      freshness: nodeRows.some(n => n.status === 1) ? 'fresh' : nodeRows.length ? 'offline' : 'unavailable',
       nodes,
       topInstances,
       topProcesses,
-      hostTopProcesses,
+      hostTopProcesses: online.has(1) ? hostTopProcesses : [],
     })
   }),
 

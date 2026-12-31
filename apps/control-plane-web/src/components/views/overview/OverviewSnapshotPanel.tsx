@@ -25,7 +25,7 @@ import { Skeleton } from '@jianmanager/ui/components/skeleton'
 import { useClusterSnapshot, type ClusterSnapshot, type ClusterSnapshotNode } from '@/api/metrics'
 import { fmtBytes } from '@/lib/metrics/metrics-format'
 import { trendBucketBounds } from '@/lib/metrics/trend-bucket'
-import { OverviewLink, type OverviewLinkArgs } from '@/components/views/overview/OverviewPageView'
+import { OverviewLink, type OverviewLinkArgs } from './OverviewLink'
 
 /** 分辨率档位 → 桶名称的 i18n 键与兜底文案。 */
 const BUCKET_LABEL: Record<string, { key: string; fallback: string }> = {

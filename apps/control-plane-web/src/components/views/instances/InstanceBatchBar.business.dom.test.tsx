@@ -47,7 +47,8 @@ function Wrapper({ children }: { children: ReactNode }) {
 describe('InstanceBatchBar（业务批量命令入口）', () => {
   const selected = [{ id: 1, name: 's1', status: 'RUNNING' }]
 
-  it('未注入插槽时不渲染业务批量入口', () => {
+  it('未注入插槽时不渲染业务批量入口', async () => {
+    const user = userEvent.setup()
     render(
       <InstanceBatchBar
         selected={selected}
@@ -58,6 +59,8 @@ describe('InstanceBatchBar（业务批量命令入口）', () => {
       />,
       { wrapper: Wrapper },
     )
+    await user.click(screen.getByRole('button', { name: '更多批量操作' }))
+    expect(screen.getByRole('menuitem', { name: '滚动编排' })).toBeVisible()
     expect(screen.queryByTestId('instance-batch-business')).toBeNull()
   })
 
@@ -75,7 +78,8 @@ describe('InstanceBatchBar（业务批量命令入口）', () => {
       { wrapper: Wrapper },
     )
 
-    await user.click(screen.getByTestId('instance-batch-business'))
+    await user.click(screen.getByRole('button', { name: '更多批量操作' }))
+    await user.click(screen.getByRole('menuitem', { name: '业务批量命令' }))
 
     expect(await screen.findByText('批量命令面板占位')).toBeInTheDocument()
   })
@@ -92,6 +96,7 @@ describe('InstanceBatchBar（业务批量命令入口）', () => {
       />,
       { wrapper: Wrapper },
     )
-    expect(screen.getByTestId('instance-batch-business')).toBeDisabled()
+    expect(screen.getByRole('button', { name: '更多批量操作' })).toBeDisabled()
+    expect(screen.queryByTestId('instance-batch-business')).toBeNull()
   })
 })

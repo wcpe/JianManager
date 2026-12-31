@@ -115,7 +115,11 @@ export function useAssistantChat(enabled: boolean) {
 
   /** 改草稿：写入共享 store（同标签页内所有视图立即同步，并落 sessionStorage）。 */
   const setDraft = useCallback(
-    (text: string) => setDraftShared(effectiveConversationId, text),
+    (text: string) => {
+      // 历史会话请求尚未返回时，输入已经属于新会话，不能被迟到的默认选择覆盖。
+      if (effectiveConversationId === null && text) setPickedNew(true)
+      setDraftShared(effectiveConversationId, text)
+    },
     [effectiveConversationId],
   )
 

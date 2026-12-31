@@ -1,7 +1,9 @@
 import { useMemo, useState, type CSSProperties, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Button } from '@jianmanager/ui/components/button'
+import { MiniBar } from '@jianmanager/ui/components/mini-bar'
 import { Panel } from '@jianmanager/ui/components/panel'
+import { HoverCard, HoverCardContent, HoverCardTrigger } from '@jianmanager/ui/components/hover-card'
 import { cn } from '@jianmanager/ui'
 import { NativeSelect } from '@jianmanager/ui/components/native-select'
 import { HEALTH_WALL_SORTS, formatPct, healthLevelTone, summarizeHealthWall } from '@/lib/metrics/health-wall'
@@ -32,24 +34,9 @@ const CELL_BAR: Record<HealthLevel, string> = {
   healthy: 'var(--status-success)',
 }
 
-/** 单节点 tooltip：展开明细。 */
-function cellTitle(node: HealthWallNode, t: (key: string, fallback: string) => string): string {
-  const levelText = t(`healthWall.level.${node.level}`, node.level)
-  const lines = [
-    `${node.name}（${levelText}）`,
-    `${t('healthWall.cell.freshness', '鲜度')}：${node.freshness}`,
-    `CPU ${formatPct(node.cpuPct)} · ${t('healthWall.sortMem', '内存')} ${formatPct(node.memPct)} · ${t('healthWall.sortDisk', '磁盘')} ${formatPct(node.diskPct)}`,
-    `${t('healthWall.cell.running', '运行')} ${node.running} · ${t('healthWall.cell.crashed', '崩溃')} ${node.crashed} · ${t('healthWall.cell.stopped', '停止')} ${node.stopped}`,
-    `${t('healthWall.cell.activeAlerts', '活跃告警')} ${node.activeAlerts}`,
-  ]
-  if (node.zone) lines.splice(1, 0, `${t('healthWall.cell.zone', '分组')}：${node.zone}`)
-  return lines.join('\n')
-}
-
 /** 单元格链接渲染插槽（应用侧注入 react-router Link；缺省渲染原生 `<a>`）。 */
 export interface HealthWallCellLinkArgs {
   href: string
-  title: string
   ariaLabel: string
   className: string
   style?: CSSProperties
@@ -84,6 +71,11 @@ function HealthCell({
     borderBottom: stale ? '1px dashed var(--border)' : '1px solid transparent',
   }
   const levelText = t(`healthWall.level.${node.level}`, node.level)
+  const readings = [
+    ['CPU', node.cpuPct],
+    [t('healthWall.sortMem'), node.memPct],
+    [t('healthWall.sortDisk'), node.diskPct],
+  ] as const
 
   const children = (
     <>
@@ -96,10 +88,13 @@ function HealthCell({
           {levelText}
         </span>
       </span>
-      {/* 行 2：CPU 大读数（标注单位——此前裸的「98%」看不出是什么指标）。 */}
-      <span className="flex items-baseline gap-1 font-mono">
-        <span className="text-sm font-semibold tabular-nums text-foreground">{formatPct(node.cpuPct)}</span>
-        <span className="text-[10px] text-muted-foreground">CPU</span>
+      <span className="jm-health-values">
+        {readings.map(([label, value]) => (
+          <span key={label}>
+            <span>{label}</span>
+            <b>{formatPct(value)}</b>
+          </span>
+        ))}
       </span>
       {/* 窄卡片按组换行，避免英文标签与数字分离或跨入邻卡。 */}
       <span className="flex flex-wrap items-center gap-1.5 text-[10px] whitespace-nowrap text-muted-foreground">
@@ -116,30 +111,39 @@ function HealthCell({
     </>
   )
 
-  if (renderLink) {
-    return renderLink({
-      href: node.href,
-      title: cellTitle(node, t),
-      ariaLabel: `${node.name} ${levelText}`,
-      className,
-      style,
-      level: node.level,
-      children,
-    })
-  }
+  const ariaLabel = node.name + ' ' + levelText
+  const cell = renderLink
+    ? renderLink({ href: node.href, ariaLabel, className, style, level: node.level, children })
+    : (
+      <a href={node.href} aria-label={ariaLabel} data-testid="health-wall-cell" data-level={node.level} className={className} style={style}>
+        {children}
+      </a>
+    )
 
   return (
-    <a
-      href={node.href}
-      title={cellTitle(node, t)}
-      aria-label={`${node.name} ${levelText}`}
-      data-testid="health-wall-cell"
-      data-level={node.level}
-      className={className}
-      style={style}
-    >
-      {children}
-    </a>
+    <HoverCard openDelay={240} closeDelay={100}>
+      <HoverCardTrigger asChild>{cell}</HoverCardTrigger>
+      <HoverCardContent align="center" side="top" collisionPadding={12} data-testid="health-wall-preview" className="jm-health-preview">
+        <div className="flex items-center justify-between gap-2">
+          <strong className="truncate">{node.name}</strong>
+          <span className={cn('rounded px-1.5 py-0.5', toneChipClass(healthLevelTone(node.level)))}>{levelText}</span>
+        </div>
+        <p className="truncate text-muted-foreground">
+          {node.zone && node.zone + ' · '}{t('healthWall.cell.freshness')} · {t('dashboard.freshness.' + node.freshness)}
+        </p>
+        {readings.map(([name, value]) => (
+          <div key={name} className="jm-reading-row">
+            <span>{name}</span>
+            {value != null && <MiniBar value={value} className="jm-reading-meter" />}
+            <b>{formatPct(value)}</b>
+          </div>
+        ))}
+        <div className="mt-1 flex justify-between gap-2 border-t pt-2">
+          <span>{t('healthWall.cell.activeAlerts')} {node.activeAlerts}</span>
+          <span className="text-primary">{t('dashboard.reading.detail')} →</span>
+        </div>
+      </HoverCardContent>
+    </HoverCard>
   )
 }
 
@@ -169,8 +173,13 @@ function HealthLegend({
   return (
     <div
       data-testid="health-wall-legend"
-      className="mt-3 flex flex-wrap items-center gap-1.5 border-t pt-3 text-xs text-muted-foreground"
+      className="mb-3 flex flex-wrap items-center gap-1.5 border-b pb-3 text-xs text-muted-foreground"
     >
+      <button type="button" data-testid="health-wall-filter-all" aria-pressed={!filter}
+        onClick={() => onFilterChange(null)}
+        className="min-h-8 rounded-md px-2 py-1 hover:bg-accent/60 aria-pressed:bg-accent aria-pressed:font-medium aria-pressed:text-foreground max-sm:min-h-10">
+        {t('dashboard.all')} {nodes.length}
+      </button>
       {entries.map(({ level, count }) => {
         const active = filter === level
         return (
@@ -183,7 +192,7 @@ function HealthLegend({
             /* 计数为 0 的级仍可点击（过滤出空墙本身就是有效信息），但视觉上弱化。 */
             onClick={() => onFilterChange(active ? null : level)}
             className={cn(
-              'inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 transition-colors',
+              'inline-flex min-h-8 items-center gap-1.5 rounded-md px-2 py-1 transition-colors max-sm:min-h-10',
               active ? 'bg-accent font-medium text-foreground' : 'hover:bg-accent/60',
               count === 0 && !active && 'opacity-60',
             )}
@@ -258,9 +267,10 @@ export function HealthWall({
   } else {
     body = (
       <>
+        <HealthLegend nodes={nodes} filter={filter} onFilterChange={setFilter} />
         <div
           data-testid="health-wall-grid"
-          className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-6 xl:grid-cols-8"
+          className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,9.5rem),1fr))] gap-2"
         >
           {shown.map((node) => (
             <HealthCell key={node.nodeId} node={node} renderLink={renderLink} />
@@ -291,7 +301,6 @@ export function HealthWall({
             {t('healthWall.truncated', { count: nodes.length })}
           </p>
         )}
-        <HealthLegend nodes={nodes} filter={filter} onFilterChange={setFilter} />
       </>
     )
   }

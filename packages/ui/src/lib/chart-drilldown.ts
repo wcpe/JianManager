@@ -41,3 +41,13 @@ export function nextPinnedTs(current: string | null, clickedTs: string): string 
   if (current === clickedTs) return null
   return clickedTs
 }
+
+// 触屏首次点击先触发模拟 mousemove，Recharts 在下一帧才解析出采样点。
+// 将点击回调也放到这一帧，避免读取空标签或上次触摸的时间。
+const touchChartEvents = ['mousemove', 'touchmove', 'pointermove', 'scroll', 'wheel', 'click'] as const
+
+export function chartTapOptions() {
+  return typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0
+    ? { throttledEvents: touchChartEvents }
+    : {}
+}

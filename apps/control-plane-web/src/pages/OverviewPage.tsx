@@ -3,6 +3,8 @@
 // 与页眉消息中心共享 `buildAttentionEntries` 组装逻辑与同键查询缓存（TanStack Query 按查询键去重，不产生双份请求）。
 import { useDeferredValue, useState } from 'react'
 import { Link, useNavigate } from 'react-router'
+import { useQueryClient } from '@tanstack/react-query'
+import { toast } from 'sonner'
 import { useNodes } from '@/api/nodes'
 import { useMetricOverview, usePlatformObservabilityOverview, useResourceAttribution, usePlayerTrend, useSLO } from '@/api/metrics'
 import { useSearchInstances } from '@/api/instances'
@@ -16,14 +18,14 @@ import { STAT_POPOVER_MAX_ROWS } from '@/components/views/console/ClusterBadges'
 import { useTranslation } from 'react-i18next'
 import type { MetricRange } from '@jianmanager/ui'
 import { OverviewPageView } from '@/components/views/overview/OverviewPageView'
-import type { AttributionGauge } from '@/components/views/overview/OverviewPageView'
+import type { GaugeSelection } from '@/components/views/overview/GaugeAttributionTooltip'
 
 /** 
  * 概览页容器：六个查询、平台观测区权限判定、两处受控状态与三处接线都在这里决定，
  * 仪表盘、三张聚合卡、三张平台卡、趋势图与密集实例表交共享视图。
  *
  * 受控状态归属：`range` 与 `activeGauge` 归容器——前者是全部指标查询的查询键，后者既决定
- * 是否发起归因请求（`enabled`）又决定该请求的排序口径（`activeGauge === 'memory' ? 'memory' : 'cpu'`），
+ * 是否发起归因请求（`enabled`）又决定该请求的排序口径（`activeGauge?.gauge === 'memory' ? 'memory' : 'cpu'`），
  * 两者都属取数口径；实例表的虚拟窗口、Tooltip 的键盘交互则是纯 UI 状态，留包内视图。
  * 保留同路径默认导出，路由表（`ROUTE_CHUNKS['/']`）与既有用例无需改动。
  */
@@ -31,12 +33,14 @@ export default function OverviewPage() {
   const [range, setRange] = useState<MetricRange>('24h')
   const navigate = useNavigate()
   // 已展开的归因 Tooltip；null=全部收起（此时归因查询不发起）。
-  const [activeGauge, setActiveGauge] = useState<AttributionGauge | null>(null)
+  const [activeGauge, setActiveGauge] = useState<GaugeSelection>(null)
   const isPlatformAdmin = useAuthStore((state) => state.role === 10)
   // 平台观测区与权限树对齐（node.read / monitor.read 或超管）
   const hasPerm = usePermissionsStore((s) => s.hasPerm)
   const canSeePlatformObs = isPlatformAdmin || hasPerm('monitor.read') || hasPerm('node.read')
-  const { data: nodes } = useNodes()
+  const client = useQueryClient()
+  const [refreshing, setRefreshing] = useState(false)
+  const { data: nodes, refetch: refetchNodes } = useNodes()
   /** 
    * 实例数据分两路取，各自只拿需要的量：
    *
@@ -62,7 +66,7 @@ export default function OverviewPage() {
   //
   // 降级留在容器（而非视图内再降级一次）：轮询来自这里，旧值/新值的分发点也就该在这里。
   const deferredOverview = useDeferredValue(overview)
-  const attribution = useResourceAttribution(activeGauge !== null, activeGauge === 'memory' ? 'memory' : 'cpu')
+  const attribution = useResourceAttribution(activeGauge !== null, activeGauge?.gauge === 'memory' ? 'memory' : 'cpu')
   const platformObservability = usePlatformObservabilityOverview(canSeePlatformObs)
   /* 
     【首页补两个区块】
@@ -93,16 +97,16 @@ export default function OverviewPage() {
     - 告警：唯一净增查询 `useAlertEvents({resolved:false, pageSize: 8})`——它比页眉惯用的
       「feed 过滤法」更全（不受 feed 8 条窗口限制、带 instanceName/targetId，能直达实例详情）。
   */
-  const { data: crashedPage, isLoading: crashedLoading, isError: crashedError } = useSearchInstances({ status: 'CRASHED', pageSize: STAT_POPOVER_MAX_ROWS })
-  const { data: taskPage, isLoading: tasksLoading, isError: tasksError } = useTasks()
-  const { data: alertPage, isLoading: alertsLoading, isError: alertsError } = useAlertEvents({ resolved: false, pageSize: STAT_POPOVER_MAX_ROWS })
+  const { data: crashedPage, isLoading: crashedLoading, isError: crashedError, refetch: refetchCrashed } = useSearchInstances({ status: 'CRASHED', pageSize: STAT_POPOVER_MAX_ROWS })
+  const { data: taskPage, isLoading: tasksLoading, isError: tasksError, refetch: refetchTasks } = useTasks()
+  const { data: alertPage, isLoading: alertsLoading, isError: alertsError, refetch: refetchAlerts } = useAlertEvents({ resolved: false, pageSize: STAT_POPOVER_MAX_ROWS })
   /*
     【崩溃时刻匹配的专项查询】展示窗口（上方 8 条混合事件）几乎永远装不下某个崩溃实例
     对应的 instance_crash 事件——它们散布在完整事件流里。若只用展示窗口做匹配，「持续 X」
     在生产上恒不显示。故额外发一条 triggerType 过滤的专项查询：崩溃告警与崩溃实例一一对应，
     200 条足以覆盖；代价是每次首页加载多一个轻量查询，换来「持续 X」真的工作。
   */
-  const { data: crashEventPage } = useAlertEvents({ resolved: false, triggerType: 'instance_crash', pageSize: 200 })
+  const { data: crashEventPage, refetch: refetchEvents } = useAlertEvents({ resolved: false, triggerType: 'instance_crash', pageSize: 200 })
   const { t } = useTranslation()
 
   const crashedItems = crashedPage?.items ?? []
@@ -128,6 +132,31 @@ export default function OverviewPage() {
   if (alertsError) attentionFailedSources.push('alert')
   const attentionError = attentionFailedSources.length === 3
 
+  // 只刷新当前首页使用的查询，不唤起隐藏或无权限的区块。
+  async function refreshDashboard() {
+    if (refreshing) return
+    setRefreshing(true)
+    try {
+      const reads: Promise<{ isError: boolean }>[] = [
+        refetchOverview(), refetchNodes(), refetchCrashed(), refetchTasks(), refetchAlerts(),
+        refetchEvents(), playerTrend.refetch(), slo.refetch(),
+      ]
+      if (canSeePlatformObs) reads.push(platformObservability.refetch())
+      if (activeGauge) reads.push(attribution.refetch())
+      const results = await Promise.allSettled([
+        ...reads,
+        ...(canSeePlatformObs ? [client.refetchQueries({ queryKey: ['healthWall'], type: 'active' }, { throwOnError: true })] : []),
+      ])
+      if (results.some(r => r.status === 'rejected' || r.value?.isError)) {
+        toast.warning(t('dashboard.reading.partial'))
+      } else {
+        toast.success(t('dashboard.reading.refreshed'))
+      }
+    } finally {
+      setRefreshing(false)
+    }
+  }
+
   return (
     <OverviewPageView
       range={range}
@@ -135,7 +164,9 @@ export default function OverviewPage() {
       overview={deferredOverview}
       overviewLoading={overviewLoading}
       overviewError={overviewError}
-      onRetryOverview={() => void refetchOverview()}
+      refreshing={refreshing}
+      onRetryOverview={() => void refreshDashboard()}
+      onRetryAttribution={() => void attribution.refetch()}
       nodeTotal={nodes?.length}
       activeGauge={activeGauge}
       onActiveGaugeChange={setActiveGauge}

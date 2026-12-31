@@ -40,6 +40,7 @@ type PlatformObservabilityHealth struct {
 	OnlineNodeCount      int `json:"onlineNodeCount"`
 	StaleNodeCount       int `json:"staleNodeCount"`
 	OfflineNodeCount     int `json:"offlineNodeCount"`
+	TotalInstanceCount   int `json:"totalInstanceCount"`
 	RunningInstanceCount int `json:"runningInstanceCount"`
 	CrashedInstanceCount int `json:"crashedInstanceCount"`
 	StoppedInstanceCount int `json:"stoppedInstanceCount"`
@@ -110,6 +111,7 @@ func (s *PlatformObservabilityService) OverviewAt(now time.Time) (PlatformObserv
 	if err != nil {
 		return PlatformObservabilityOverview{}, err
 	}
+	result.Health.TotalInstanceCount = instanceHealth.total
 	result.Health.RunningInstanceCount = instanceHealth.running
 	result.Health.CrashedInstanceCount = instanceHealth.crashed
 	result.Health.StoppedInstanceCount = instanceHealth.stopped
@@ -212,7 +214,7 @@ func completeBotRuntimeSnapshot(node model.Node) bool {
 		node.BotConnectingCount != nil && node.BotEventLoopP95MS != nil
 }
 
-type platformInstanceHealth struct{ running, crashed, stopped int }
+type platformInstanceHealth struct{ total, running, crashed, stopped int }
 
 func (s *PlatformObservabilityService) instanceHealth() (platformInstanceHealth, error) {
 	type row struct {
@@ -225,6 +227,8 @@ func (s *PlatformObservabilityService) instanceHealth() (platformInstanceHealth,
 	}
 	result := platformInstanceHealth{}
 	for _, row := range rows {
+		// 总数包含启动中、停止中和损毁实例，与分项使用同一次分组查询。
+		result.total += row.Count
 		switch row.Status {
 		case model.InstanceStatusRunning:
 			result.running = row.Count
