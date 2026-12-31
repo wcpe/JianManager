@@ -2120,7 +2120,7 @@ Velocity 代理使用 `PUT` 和请求体 `{"versionId":12,"managedVelocity":true
 - **错误**: 400 `INVALID_REQUEST`（instanceId 缺失/非法）| 403 `FORBIDDEN`（缺 `bot:read`）| 404 `NOT_FOUND`（实例不存在或无权）| 500 `INTERNAL_ERROR`
 
 ### GET /api/v1/bots
-- **运行态** 手动 Bot 仍期望运行、原为在线或连接中，但成功获取的 Worker 清单没有对应进程时，返回断开状态和 `RUNTIME_MISSING`。查询失败不清空原记录。重新连接成功后清除该原因，压测或编队管理的 Bot 沿用各自的状态机。
+- **运行态** 手动 Bot 仍期望运行、原为在线或连接中，但成功获取的 Worker 清单没有对应进程时，返回断开状态和 `RUNTIME_MISSING`。目标实例已删除且没有独立执行节点时，列表、详情和节点重连对账通过创建时记录的 Worker 核对运行名单。此回退仅用于查询，不能据此下发操作。查询失败不清空原记录。重新连接成功后清除该原因，压测或编队管理的 Bot 沿用各自的状态机。
 - **描述**: Bot 列表，分页 + 多维筛选（替换原扁平数组返回，FR-038）
 - **关联 FR**: FR-009, FR-038
 - **权限**: `bot:read`（资源级按可访问实例隔离）

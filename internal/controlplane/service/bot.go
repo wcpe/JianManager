@@ -281,31 +281,17 @@ func (s *BotService) delegateCreateBot(bot *model.Bot, behaviorConfig json.RawMe
 	return nil
 }
 
-// refreshStatus 为旧 V1 Bot 从所属 Worker 懒拉取状态；Fleet Bot 只允许协调器更新账本。
+// refreshStatus 只对已知缺失的目标使用记录的 Worker，查询异常时保留上次状态。
 func (s *BotService) refreshStatus(bot *model.Bot) {
 	if bot.LoadBatchID != nil {
 		return
 	}
-	client, _, _, err := s.getWorkerClient(bot)
-	if err != nil {
+	if _, _, err := s.resolver.Resolve(bot); err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	resp, err := client.Worker.ListBots(ctx, &workerpb.ListBotsRequest{})
-	if err != nil {
-		return
+	if uuid := observationNodeUUID(bot); uuid != "" {
+		_ = s.refreshWorkerBots(context.Background(), uuid, []*model.Bot{bot})
 	}
-	if resp == nil {
-		return
-	}
-	for _, bi := range resp.Bots {
-		if bi.GetBotUuid() == bot.UUID {
-			s.applyBotObservation(bot, bi.GetStatus(), true)
-			return
-		}
-	}
-	s.applyBotObservation(bot, "", false)
 }
 
 // applyBotObservation 只消费成功取得的 Worker 名单。手动 Bot 在 Worker 重启后可能

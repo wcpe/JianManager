@@ -1593,6 +1593,9 @@ func runControlPlane(ctx context.Context, shutdown context.CancelFunc) error {
 		if err := recoverConnectedBotFleetSubscriptions(ctx, botLoadSvcs.execution, pool, nodeUUID); err != nil {
 			slog.Warn("恢复 Worker 的 Bot Fleet 订阅失败", "nodeUUID", nodeUUID, "error", err)
 		}
+		if err := botSvc.ReconcileOrphanedBots(ctx, nodeUUID); err != nil {
+			slog.Warn("核对目标实例已删除的手动 Bot 失败", "nodeUUID", nodeUUID, "error", err)
+		}
 	}
 	// 注册可能早于隧道就绪。此时若重推仍在进行，新隧道会登记一次补推，
 	// 既不漏掉重连，也不会重复建立只应在首次连接时启动的订阅。

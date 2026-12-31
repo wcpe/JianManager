@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
@@ -241,4 +242,22 @@ func TestBuildRowIncludesTailerRecordRange(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(encoded), &fields))
 	require.Equal(t, "128", fields["record_start"])
 	require.Equal(t, "258", fields["record_end"])
+}
+
+func TestEventTimeShanghaiGameLogs(t *testing.T) {
+	loc, err := time.LoadLocation("Asia/Shanghai")
+	require.NoError(t, err)
+	synctest.Test(t, func(t *testing.T) {
+		// 固定在上海时间 1 月 1 日 08:00，验证本地凌晨的日志属于 UTC 上一天。
+		sink := NewSink(nil, SourceResolverFunc(func(string) (string, string) { return "inst:1/file", "stdout" }), loc)
+		for _, tc := range []struct{ path, line string }{
+			{"latest.log", "[01:02:03] [Server thread/INFO]: backend"},
+			{"latest.log", "[01:02:03 INFO]: proxy"},
+			{"proxy.log.0", "01:02:03 [INFO] proxy"},
+		} {
+			line := tailer.Line{Path: tc.path, Content: []byte(tc.line)}
+			got := sink.eventTime(line, "inst:1/file")
+			require.Equal(t, "1999-12-31T17:02:03Z", got, tc.line)
+		}
+	})
 }
