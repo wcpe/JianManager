@@ -15,6 +15,7 @@ export function ProxyRowConfiguration({ inst, metrics }: RowConfigurationProps) 
   const missing = metrics?.cpuPct == null || metrics.memUsedBytes == null
   const { data, isError } = useInstanceMetrics(inst.id, visible && missing)
   const current = !isError && visible ? data : undefined
+  // Worker 未读到进程内存时实时接口也会返回 0。批量时序有独立缺测标记，保留其中的零值。
   const mb = current?.memoryMb
   return (
     <div ref={observe}>
@@ -22,7 +23,7 @@ export function ProxyRowConfiguration({ inst, metrics }: RowConfigurationProps) 
         inst={inst}
         metrics={{
           cpuPct: metrics?.cpuPct ?? readInstanceCpu(current) ?? null,
-          memUsedBytes: metrics?.memUsedBytes ?? (mb != null && Number.isFinite(mb) && mb >= 0 ? mb * 1024 * 1024 : null),
+          memUsedBytes: metrics?.memUsedBytes ?? (mb != null && Number.isFinite(mb) && mb > 0 ? mb * 1024 * 1024 : null),
         }}
       />
     </div>

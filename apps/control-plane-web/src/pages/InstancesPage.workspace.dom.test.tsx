@@ -47,7 +47,10 @@ beforeEach(() => {
 })
 
 describe('实例工作区', () => {
-  it('列表只给缺少时序读数的在服代理补取实时运行配置', async () => {
+  it.each([
+    { memoryMb: 384, expected: '384M' },
+    { memoryMb: 0, expected: '—' },
+  ])('列表只补取在服代理的实时读数，内存 $memoryMb MB 显示为 $expected', async ({ memoryMb, expected }) => {
     const requests: string[] = []
     const items = [
       { ...instances[0], role: 'proxy', status: 'RUNNING', pid: 3123456 },
@@ -59,14 +62,15 @@ describe('实例工作区', () => {
       http.post(API('/metrics/series/batch'), () => HttpResponse.json({ series: {}, skipped: [] })),
       http.get(API('/instances/:id/metrics'), ({ params }) => {
         requests.push(String(params.id))
-        return HttpResponse.json({ cpuAvailable: true, cpuPercent: 0.4, memoryMb: 384 })
+        return HttpResponse.json({ cpuAvailable: true, cpuPercent: 0, memoryMb })
       }),
     )
     renderWithProviders(<InstancesPage />, { route: '/instances?view=list' })
     const row = (await screen.findByRole('checkbox', { name: 'east' })).closest('tr')!
     const config = within(row).getByTestId('instance-row-runtime')
-    await waitFor(() => expect(config).toHaveTextContent('内存 384M'))
-    expect(config).toHaveTextContent('CPU 0.4%')
+    // 等实时请求完成后再核对内存，避免误把加载中的占位符当成缺测结果。
+    await waitFor(() => expect(config).toHaveTextContent('CPU 0%'))
+    expect(config).toHaveTextContent('内存 ' + expected)
     expect(config).toHaveTextContent('PID 3123456')
     expect(requests).toEqual(['1'])
   })
