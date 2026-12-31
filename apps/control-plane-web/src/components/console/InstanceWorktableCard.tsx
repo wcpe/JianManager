@@ -1,10 +1,11 @@
+import type { InstanceActionAccess } from '@/lib/instances/instance-action-access'
 import type { ReactNode } from 'react'
 import { useNavigate } from 'react-router'
 import { isProvisioningInstance, useInstanceLifecyclePending, type InstanceInfo } from '@/api/instances'
 import { runtimeDriftOf } from '@/lib/runtime-assets/runtime-drift'
 import { envOf, freeTagsOf, regionOf, zoneOf } from '@/lib/instances/instance-grouping'
 import { useInstanceMetrics } from '@/api/metrics'
-import { resolveCapabilities } from '@/lib/instances/capabilities'
+import { hasCapability, resolveCapabilities } from '@/lib/instances/capabilities'
 import { InstanceWorktableCard as InstanceWorktableCardView } from '@/components/views/instances/InstanceWorktableCard'
 
 /** 
@@ -33,6 +34,8 @@ export function InstanceWorktableCard({
   showTags,
   selected,
   selecting,
+  draggable,
+  access,
   onToggleSelect,
 }: {
   inst: InstanceInfo
@@ -68,6 +71,8 @@ export function InstanceWorktableCard({
   /** 是否被批量选中（卡片视图补齐多选）。 */
   selected?: boolean
   selecting?: boolean
+  draggable?: boolean
+  access: InstanceActionAccess
   /** 勾选/点选（修饰键语义由页面统一实现）。 */
   onToggleSelect?: (modifiers: { shiftKey: boolean; ctrlKey: boolean; metaKey: boolean }) => void
 }) {
@@ -81,7 +86,8 @@ export function InstanceWorktableCard({
   // 仅运行态拉实时指标；停机/过渡态不轮询（省请求，避免离线 422）。
   const { data: metrics } = useInstanceMetrics(inst.id, running)
   // 代理图标由画像 `bcTopology` 能力判定，取代写死的 `inst.role === 'proxy'`。
-  const isProxy = resolveCapabilities(inst).capabilities.includes('bcTopology')
+  const profile = resolveCapabilities(inst)
+  const isProxy = hasCapability(profile, 'bcTopology')
 
   return (
     <InstanceWorktableCardView
@@ -95,9 +101,9 @@ export function InstanceWorktableCard({
       nodeName={nodeName}
       nodeHost={nodeHost}
       isProxy={isProxy}
-      onManageProxy={onManageProxy}
-      onRebuild={onRebuild}
-      onAdoptRuntime={onAdoptRuntime}
+      onManageProxy={access.proxy && !inst.importState ? onManageProxy : undefined}
+      onRebuild={access.rebuild ? onRebuild : undefined}
+      onAdoptRuntime={access.operate ? onAdoptRuntime : undefined}
       provisioning={provisioning}
       drift={runtimeDriftOf(inst) ?? undefined}
       metrics={metrics}
@@ -108,7 +114,10 @@ export function InstanceWorktableCard({
       menu={menu}
       onOpen={openConsole}
       selecting={selecting}
-      onOpenTab={tab => navigate(`/instances/${inst.id}?tab=${tab}`)}
+      draggable={draggable}
+      canOperate={access.operate}
+      onTerminal={!inst.importState && access.terminal && hasCapability(profile, 'terminal') ? () => navigate('/instances/' + inst.id + '?tab=terminal') : undefined}
+      onFiles={!inst.importState && access.files && hasCapability(profile, 'files') ? () => navigate('/instances/' + inst.id + '?tab=resource') : undefined}
       onStart={onStart ?? (() => {})}
       onStop={onStop ?? (() => {})}
       onRestart={onRestart ?? (() => {})}

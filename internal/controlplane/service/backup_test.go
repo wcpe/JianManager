@@ -425,3 +425,42 @@ func TestBackup_RestoreAndCreateAreMutuallyExclusive(t *testing.T) {
 	require.True(t, ok)
 	release()
 }
+
+func TestBackup_PendingCanOnlyBeDeletedAfterCreateReleases(t *testing.T) {
+	db := newBackupTestDB(t)
+	svc := NewBackupService(db, nil)
+	release, ok := svc.beginBackup(1)
+	require.True(t, ok)
+	b := &model.Backup{InstanceID: 1, Name: "queued", Status: model.BackupStatusPending}
+	require.NoError(t, db.Create(b).Error)
+	require.ErrorIs(t, svc.Delete(b.ID), ErrBackupInFlight)
+	release()
+	// 没有对应任务的历史待处理记录仍能清理。
+	require.NoError(t, svc.Delete(b.ID))
+}
+
+func TestBackup_TaskRegistrationFailureReleasesOperation(t *testing.T) {
+	for _, action := range []string{"create", "restore"} {
+		t.Run(action, func(t *testing.T) {
+			// 本测试库没有 tasks 表，模拟登记失败，后台函数不会获得执行机会。
+			db := newBackupTestDB(t)
+			svc := NewBackupService(db, cpgrpc.NewClientPool())
+			svc.SetTaskService(NewTaskService(db))
+			inst := &model.Instance{NodeID: 1, Name: "backup", Status: model.InstanceStatusStopped, StartCommand: "noop"}
+			require.NoError(t, db.Create(inst).Error)
+			if action == "create" {
+				_, err := svc.Create(inst.ID, "queued")
+				require.ErrorContains(t, err, "登记")
+				var b model.Backup
+				require.NoError(t, db.First(&b).Error)
+				require.Equal(t, model.BackupStatusFailed, b.Status)
+			} else {
+				b := makeBackup(t, db, inst.ID, model.BackupModeFull, nil, nil)
+				require.ErrorContains(t, svc.Restore(b.ID), "登记")
+			}
+			release, ok := svc.beginBackup(inst.ID)
+			require.True(t, ok, "失败后必须能重试")
+			release()
+		})
+	}
+}

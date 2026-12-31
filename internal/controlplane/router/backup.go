@@ -78,6 +78,10 @@ func (h *BackupHandler) Create(c *gin.Context) {
 		StorageID:   req.StorageID,
 	})
 	if err != nil {
+		if errors.Is(err, service.ErrBackupInFlight) {
+			c.JSON(http.StatusConflict, gin.H{"error": "OPERATION_IN_FLIGHT", "message": err.Error()})
+			return
+		}
 		// 增量缺少基准是可预期的业务错误，回 422 便于前端提示先做全量。
 		if errors.Is(err, service.ErrNoFullBaseForIncremental) {
 			c.JSON(http.StatusUnprocessableEntity, gin.H{"error": "BUSINESS_ERROR", "message": err.Error()})

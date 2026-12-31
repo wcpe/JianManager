@@ -19,7 +19,7 @@ import {
 import DangerConfirm from '@/components/views/common/DangerConfirm'
 import { ConfigSwitch } from '@/components/views/instances/ConfigSwitch'
 import { describeCron } from '@/lib/shared/cron'
-import { BACKUP_COMPLETED, BACKUP_MODE_INCREMENTAL, backupStatusKey, backupStatusLevel, countDependents, formatSizeMb, isIncrementalChild } from '@/lib/backups/backup'
+import { BACKUP_COMPLETED, BACKUP_MODE_INCREMENTAL, backupStatusKey, backupStatusLevel, countDependents, formatSizeMb, isActiveStatus, isIncrementalChild } from '@/lib/backups/backup'
 import type { BackupInfo } from '@/lib/backups/backup'
 import type { ScheduleInfo } from '@/lib/schedules/schedule'
 
@@ -98,9 +98,9 @@ export interface InstanceBackupSegmentProps {
 
 export default function InstanceBackupSegment(props: InstanceBackupSegmentProps) {
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-2 xl:flex-row">
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-2 xl:flex-row">
       {/* 左栏 62%：备份记录横向要 7 列、纵向要行数，是本页的主列表。 */}
-      <div className="flex flex-none flex-col gap-2 xl:min-h-0 xl:flex-[1.6]">
+      <div className="@container/records flex min-w-0 flex-none flex-col gap-2 xl:min-h-0 xl:flex-[1.6]">
         <BackupsPanel {...props} />
         {props.worldBackupLink && (
           <div className="rounded-lg border border-border/70 bg-card p-2 shadow-xs [&>a]:w-full sm:[&>a]:w-auto">
@@ -111,7 +111,7 @@ export default function InstanceBackupSegment(props: InstanceBackupSegmentProps)
 
       {/* 右栏 38%：定时任务。xl 以下退成整页纵向堆叠，权重只在 xl 生效——
           窄屏若仍按权重分高度，两栏会互相挤压，页面该滚的时候滚不动。 */}
-      <div className="flex flex-none flex-col gap-2 xl:min-h-0 xl:flex-1">
+      <div className="@container/records flex min-w-0 flex-none flex-col gap-2 xl:min-h-0 xl:flex-1">
         <SchedulesPanel {...props} />
       </div>
     </div>
@@ -196,11 +196,11 @@ function SchedulesPanel({
       ) : schedulesLoading ? (
         <RowsSkeleton />
       ) : list.length === 0 ? (
-        <EmptyState icon={<CalendarClock />} title={t('schedules.empty')} />
+        <EmptyState className="gap-1 py-5 [&_svg]:size-6" icon={<CalendarClock />} title={t('schedules.empty')} />
       ) : (
         <div className="overflow-x-auto">
-          <Table className="min-w-[720px]">
-            <TableHeader>
+          <Table className="block w-full @3xl/records:table">
+            <TableHeader className="hidden @3xl/records:table-header-group">
               <TableRow>
                 <TableHead>{t('schedules.name')}</TableHead>
                 <TableHead>{t('schedules.cron')}</TableHead>
@@ -210,10 +210,11 @@ function SchedulesPanel({
                 <TableHead className="text-right">{t('common.actions')}</TableHead>
               </TableRow>
             </TableHeader>
-            <TableBody>
+            <TableBody className="block @3xl/records:table-row-group">
               {list.map((s) => (
-                <TableRow key={s.id}>
-                  <TableCell className="font-medium">{s.name}</TableCell>
+                <TableRow key={s.id}
+                  className="grid grid-cols-2 items-center gap-x-2 gap-y-1.5 border-b p-3 @3xl/records:table-row @max-3xl/records:[&_td]:min-w-0 @max-3xl/records:[&_td]:border-0 @max-3xl/records:[&_td]:p-0 @max-3xl/records:[&_td]:text-xs @max-3xl/records:[&_td]:whitespace-normal @max-3xl/records:[&_button]:min-h-9">
+                  <TableCell className="col-span-2 font-medium [overflow-wrap:anywhere]">{s.name}</TableCell>
                   <TableCell className="font-mono text-xs">
                     <div>{s.cronExpr}</div>
                     <div className="font-sans text-muted-foreground">{cronReadable(s.cronExpr)}</div>
@@ -391,16 +392,16 @@ function BackupsPanel({
       title={t('backups.title')}
       actions={createActions}
     >
-      <div className="grid shrink-0 grid-cols-2 gap-2 border-b px-3 py-2 sm:grid-cols-4" aria-label={t('backups.summary', '备份概览')}>
+      <div className="grid shrink-0 grid-cols-4 gap-1 border-b px-2 py-2" aria-label={t('backups.summary', '备份概览')}>
         {[
           [t('backups.summaryCount', '备份份数'), String(list.length)],
           [t('backups.summaryTotalSize', '占用空间'), formatSizeMb(list.reduce((sum, b) => sum + (Number.isFinite(b.fileSizeMb) ? b.fileSizeMb : 0), 0))],
           [t('backups.summaryCompleted', '已完成'), String(list.filter((b) => b.status === BACKUP_COMPLETED).length)],
           [t('backups.summaryIncremental', '增量备份'), String(list.filter((b) => b.mode === BACKUP_MODE_INCREMENTAL).length)],
         ].map(([label, value]) => (
-          <div key={label} className="rounded-lg bg-muted/40 px-2.5 py-1.5">
+          <div key={label} className="rounded bg-muted/40 px-1.5 py-1.5">
             <div className="text-[10px] text-muted-foreground">{label}</div>
-            <strong className="text-sm leading-tight">{value}</strong>
+            <strong className="block truncate text-xs leading-tight tabular-nums sm:text-sm" title={value}>{value}</strong>
           </div>
         ))}
       </div>
@@ -426,11 +427,11 @@ function BackupsPanel({
           <RowsSkeleton />
         </div>
       ) : list.length === 0 ? (
-        <EmptyState icon={<Archive />} title={t('backups.empty')} />
+        <EmptyState className="gap-1 py-5 [&_svg]:size-6" icon={<Archive />} title={t('backups.empty')} />
       ) : (
         <div className="min-h-0 overflow-auto">
-          <Table className="min-w-[760px]">
-            <TableHeader>
+          <Table className="block w-full @3xl/records:table">
+            <TableHeader className="hidden @3xl/records:table-header-group">
               <TableRow>
                 <TableHead>{t('backups.name')}</TableHead>
                 <TableHead>{t('backups.mode')}</TableHead>
@@ -441,10 +442,11 @@ function BackupsPanel({
                 <TableHead className="text-right">{t('common.actions')}</TableHead>
               </TableRow>
             </TableHeader>
-            <TableBody>
+            <TableBody className="block @3xl/records:table-row-group">
               {list.map((b) => (
-                <TableRow key={b.id}>
-                  <TableCell className="font-medium">{b.name}</TableCell>
+                <TableRow key={b.id}
+                  className="grid grid-cols-2 items-center gap-x-2 gap-y-1.5 border-b p-3 @3xl/records:table-row @max-3xl/records:[&_td]:min-w-0 @max-3xl/records:[&_td]:border-0 @max-3xl/records:[&_td]:p-0 @max-3xl/records:[&_td]:text-xs @max-3xl/records:[&_td]:whitespace-normal @max-3xl/records:[&_button]:min-h-9">
+                  <TableCell className="col-span-2 font-medium [overflow-wrap:anywhere]">{b.name}</TableCell>
                   <TableCell>
                     <div className="flex flex-col gap-1">
                       {modeBadge(b)}
@@ -456,11 +458,11 @@ function BackupsPanel({
                     </div>
                   </TableCell>
                   <TableCell>{formatSizeMb(b.fileSizeMb)}</TableCell>
-                  <TableCell>{storageName(b.storageId)}</TableCell>
+                  <TableCell className="[overflow-wrap:anywhere]">{storageName(b.storageId)}</TableCell>
                   <TableCell>{statusBadge(b)}</TableCell>
-                  <TableCell className="text-muted-foreground">{new Date(b.createdAt).toLocaleString()}</TableCell>
-                  <TableCell className="text-right whitespace-nowrap">
-                    <div className="flex justify-end gap-1">
+                  <TableCell className="col-span-2 text-muted-foreground">{new Date(b.createdAt).toLocaleString()}</TableCell>
+                  <TableCell className="col-span-2 text-right whitespace-nowrap">
+                    <div className="flex justify-end gap-1 max-sm:[&>button]:flex-1">
                       <Button
                         variant="ghost"
                         size="xs"
@@ -473,6 +475,7 @@ function BackupsPanel({
                       <Button
                         variant="destructive"
                         size="xs"
+                        disabled={deleting || restoring || isActiveStatus(b.status)}
                         onClick={() => setDeleteTarget(b)}
                         title={countDependents(list, b.id) > 0 ? t('backups.dependentsWarn', { count: countDependents(list, b.id) }) : undefined}
                       >

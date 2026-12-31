@@ -1,23 +1,10 @@
 import { Table, TableBody, TableCell, TableRow } from '@jianmanager/ui/components/table'
-import { Fragment, useEffect, useRef, type ReactNode } from 'react'
+import { Fragment, type ReactNode } from 'react'
 
 import type { InstanceInfo } from '@/api/instances'
-import {
-  type InstanceTreeRow,
-} from '@/components/views/instances/VirtualizedInstanceTables'
-import { computeVisibleColumns, DEFAULT_COLUMN_WIDTHS, MIN_COLUMN_WIDTH, type InstanceColumnKey, type InstanceColumnWidths } from '@/lib/instances/instance-view-prefs'
+import type { InstanceTreeRow } from '@/components/views/instances/VirtualizedInstanceTables'
+import { computeVisibleColumns, fitInstanceColumns, type InstanceColumnKey, type InstanceColumnWidths } from '@/lib/instances/instance-view-prefs'
 import { InstancePaginationBar } from '@/components/views/instances/InstancePaginationBar'
-
-/**
- * 各列宽度的取值：用户拖拽过的宽度优先，否则用默认宽度。
- * 名称列默认不设宽度（吃掉剩余空间），用户拖过之后才变成固定像素。
- */
-function resolveColumnWidth(
-  key: InstanceColumnKey,
-  widths: InstanceColumnWidths | undefined,
-): number | undefined {
-  return widths?.[key] ?? DEFAULT_COLUMN_WIDTHS[key]
-}
 
 /** 
  * 标准分页表格（服务器页「列表视图」外壳）。
@@ -33,6 +20,7 @@ function resolveColumnWidth(
  */
 export function PaginatedInstanceTable({
   instances,
+  compact = false,
   total,
   page,
   pageSize,
@@ -46,12 +34,10 @@ export function PaginatedInstanceTable({
   visibleColumns,
   columnOrder,
   columnWidths,
-  compact = false,
-  onVisibleIds,
+  availableWidth,
 }: {
-  onVisibleIds?: (ids: number[]) => void
-  compact?: boolean
   instances: InstanceInfo[]
+  compact?: boolean
   /** 服务端总数（分页页数由它算）。 */
   total: number
   /** 当前页（1-based）。 */
@@ -74,41 +60,19 @@ export function PaginatedInstanceTable({
   columnOrder?: readonly InstanceColumnKey[]
   /** 用户拖拽过的列宽（缺省列走 DEFAULT_COLUMN_WIDTHS）。 */
   columnWidths?: InstanceColumnWidths
+  availableWidth?: number
   /** 可见的可选列（决定 colgroup 的列数与宽度，必须与表头/行渲染同源）。 */
   visibleColumns?: ReadonlySet<string>
 }) {
-  const scrollRef = useRef<HTMLDivElement | null>(null)
-  // 大页保持标准表格，只有监控取数随滚动窗口变化。按 DOM 行而非固定行高定位，兼容分组头和代理展开行。
-  useEffect(() => {
-    const root = scrollRef.current
-    if (!root || !onVisibleIds || typeof IntersectionObserver === 'undefined') return
-    const visible = new Set<Element>()
-    const observer = new IntersectionObserver(entries => {
-      for (const entry of entries) {
-        if (entry.isIntersecting) visible.add(entry.target)
-        else visible.delete(entry.target)
-      }
-      if (visible.size) onVisibleIds([...new Set([...visible].map(row => Number(row.getAttribute('data-instance-id'))))])
-    }, { root: root.closest('[data-workspace-scroll]'), rootMargin: '220px 0px' })
-    root.querySelectorAll('tbody tr[data-instance-id]').forEach(row => observer.observe(row))
-    return () => observer.disconnect()
-  }, [instances, treeRows, onVisibleIds])
   /* 
     colgroup 的列顺序：与表头/行共用同一个计算函数（见 computeVisibleColumns 的注释）。
     此前这里自己写了一份 present 判断，新增 business 列时漏加，导致 colgroup 少一个 <col>、
     整表列宽错位——这类「三处各算一遍」的漂移已经从结构上消除。
   */
   const orderedColumnKeys = computeVisibleColumns(columnOrder, visibleColumns, compact)
-  const widthOf = (key: InstanceColumnKey) => {
-    if (!compact) return resolveColumnWidth(key, columnWidths)
-    if (key === 'actions') return 88
-    if (key === 'status') return 70
-    if (key === 'select') return 36
-    return undefined
-  }
-  const minWidth = compact ? undefined : orderedColumnKeys.reduce(
-    (sum, key) => sum + (widthOf(key) ?? MIN_COLUMN_WIDTH[key]), 0,
-  )
+  const { minWidth, widths } = compact
+    ? { minWidth: undefined, widths: { select: 36, status: 70, actions: 88 } as InstanceColumnWidths }
+    : fitInstanceColumns(orderedColumnKeys, columnWidths, availableWidth)
 
   return (
     <div className="flex min-w-0 flex-col gap-3">
@@ -124,26 +88,16 @@ export function PaginatedInstanceTable({
         与渲染方式无关，两种实现都必须给。
       */}
       <div
-        ref={scrollRef}
         className="jm-result-table min-w-0 overflow-x-auto rounded-lg border"
         data-testid="instances-table-virtual"
         data-total-count={total}
       >
         {/* 外层仅负责横向滚动，纵向交给页面，固定列宽保证表头、分组和数据行对齐。 */}
-        <Table
-          className="table-fixed"
-          containerClassName="overflow-visible"
-          style={{ minWidth }}
-          stickyHeader
-        >
-          {/*
-            colgroup 由 `columnOrder` 驱动，与表头/行渲染**同一份顺序**：
-            三处只要有一处不同源就会整表错列（先后踩过两次——状态/健康度写反、
-            以及健康度格未跟随列设置）。
-          */}
+        <Table stickyHeader containerClassName="overflow-visible" style={{ minWidth }} data-compact={compact}
+          className="table-fixed [&_td]:overflow-hidden [&_td]:text-ellipsis data-[compact=true]:[&_td]:px-1 data-[compact=true]:[&_th]:px-1">
           <colgroup>
             {orderedColumnKeys.map((key) => {
-              const width = widthOf(key)
+              const width = widths[key]
               return <col key={key} style={width ? { width } : undefined} />
             })}
           </colgroup>

@@ -296,16 +296,50 @@ func (s *BotService) refreshStatus(bot *model.Bot) {
 	if err != nil {
 		return
 	}
-	for _, bi := range resp.Bots {
-		if bi.BotUuid != bot.UUID {
-			continue
-		}
-		st := mapWorkerBotStatus(bi.Status)
-		if st != "" && st != bot.Status {
-			bot.Status = st
-			_ = s.db.Model(bot).Update("status", st).Error
-		}
+	if resp == nil {
 		return
+	}
+	for _, bi := range resp.Bots {
+		if bi.GetBotUuid() == bot.UUID {
+			s.applyBotObservation(bot, bi.GetStatus(), true)
+			return
+		}
+	}
+	s.applyBotObservation(bot, "", false)
+}
+
+// applyBotObservation 只消费成功取得的 Worker 名单。手动 Bot 在 Worker 重启后可能
+// 已无对应进程，不能沿用旧的在线标记。保留其期望状态，由用户选择是否重连。
+func (s *BotService) applyBotObservation(bot *model.Bot, status string, present bool) {
+	if bot.LoadBatchID != nil {
+		return
+	}
+	next, reason := mapWorkerBotStatus(status), bot.LastError
+	if !present {
+		if isFleetOwnedBot(bot) || bot.DesiredState != model.BotDesiredRunning ||
+			(bot.Status != model.BotStatusConnected && bot.Status != model.BotStatusConnecting) {
+			return
+		}
+		next, reason = model.BotStatusDisconnected, botStatusErrorCodeMissing
+	} else if reason == botStatusErrorCodeMissing && (next == model.BotStatusConnected || next == model.BotStatusConnecting) {
+		reason = ""
+	}
+	if next == "" || (next == bot.Status && reason == bot.LastError) {
+		return
+	}
+	// 快照请求在途期间可能已触发停止、删除或重连。旧观测不能覆盖更新的代次。
+	updates := map[string]any{"status": next}
+	if reason != bot.LastError {
+		updates["last_error"] = reason
+	}
+	result := s.db.Model(&model.Bot{}).
+		Where("id = ? AND uuid = ? AND status = ? AND desired_state_generation = ? AND load_batch_id IS NULL",
+			bot.ID, bot.UUID, bot.Status, bot.DesiredStateGeneration).
+		Updates(updates)
+	if result.Error != nil {
+		slog.Warn("回写 Bot 状态失败", "botID", bot.ID, "error", result.Error)
+	} else if result.RowsAffected > 0 {
+		bot.Status, bot.LastError = next, reason
 	}
 }
 

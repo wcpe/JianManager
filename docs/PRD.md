@@ -725,6 +725,7 @@ git show origin/master:docs/PRD.md | grep -c '^| FR-XXX |'   # >0 ⇒ 只能标�
 | FR-618 | 服务器列表响应式操作，覆盖实例创建、迁移、单台与批量运维、滚动控制和安全删除 [指南](wiki/servers.md) | — | ✅ 已交付 |
 | FR-619 | 在桌面和手机上按当前范围管理节点和服务器，确认操作结果并安全退役节点 [规格](specs/node-page-redesign/spec.md) | P1 | ✅ 已交付 |
 | FR-620 | 在节点检查和更新原生 mcbot，空闲时切换，启动失败自动恢复原版 [规格](specs/botworker-grpc/spec.md) | P1 | ✅ 已交付 |
+| FR-622 | 在手机和桌面上整理与筛选实例，按明确的目标执行运维操作，在详情中查看任务、指标和停机参数并稳定跟踪启动日志 [规格](specs/instance-list-redesign/spec.md) | — | ✅ 已交付 |
 
 ### 范围外（后续版本，暂不纳入 V1）
 

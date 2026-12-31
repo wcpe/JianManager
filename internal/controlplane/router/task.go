@@ -32,6 +32,15 @@ func (h *TaskHandler) List(c *gin.Context) {
 		State:   c.Query("state"),
 		Keyword: c.Query("keyword"),
 	}
+	if raw, provided := c.GetQuery("instanceId"); provided {
+		id, err := parseResourceID(raw)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_REQUEST", "message": "instanceId 须为正整数"})
+			return
+		}
+		f.InstanceID = uint(id)
+		f.ActiveFirst = c.Query("activeFirst") == "1"
+	}
 	if v := c.Query("limit"); v != "" {
 		if n, err := strconv.Atoi(v); err == nil {
 			f.Limit = n

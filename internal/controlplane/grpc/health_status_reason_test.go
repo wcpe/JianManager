@@ -11,6 +11,34 @@ import (
 	"github.com/wcpe/JianManager/proto/workerpb"
 )
 
+func TestSyncInstanceStates_ManagedPID(t *testing.T) {
+	h, db, node := newStateSyncFixture(t)
+	instance := &model.Instance{UUID: "i-pid", NodeID: node.ID, Name: "process", Status: model.InstanceStatusStopped}
+	require.NoError(t, db.Create(instance).Error)
+	state := &workerpb.InstanceState{InstanceUuid: instance.UUID, State: "RUNNING", Pid: 101}
+	check := func(want int) {
+		t.Helper()
+		h.syncInstanceStates(node.UUID, []*workerpb.InstanceState{state})
+		var current model.Instance
+		require.NoError(t, db.First(&current, instance.ID).Error)
+		require.Equal(t, want, current.PID)
+	}
+	check(101)
+	state.Pid = 202
+	check(202)
+	state.Pid = 0 // 老 Worker 未提供，不能沿用上一代
+	check(0)
+	state.Pid = 303
+	check(303)
+	state.Lifecycle = &workerpb.InstanceLifecycle{PendingReason: "pending"}
+	check(0)
+	state.Lifecycle = nil
+	check(303)
+	state.State = "STOPPED"
+	state.ForeignPid = 999
+	check(0)
+}
+
 // 复审项 3（回归）：巡检上报的**泛化**崩溃原因不得覆盖 CP 已写入的具体原因。
 func TestSyncInstanceStates_DoesNotClobberSpecificCrashReason(t *testing.T) {
 	h, db, node := newStateSyncFixture(t)

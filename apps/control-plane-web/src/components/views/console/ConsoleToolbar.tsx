@@ -357,6 +357,7 @@ export function ConsoleToolbarLayoutEditor() {
 }
 
 export interface ConsoleToolbarMoreActions {
+  mobileMore?: ConsoleToolbarItemId[]
   levelFilter?: 'all' | 'warn' | 'error'
   onLevelFilterChange?: (value: 'all' | 'warn' | 'error') => void
   wrapText?: boolean
@@ -398,7 +399,7 @@ interface MoreDrag {
 export function ConsoleToolbarMoreMenu(actions: ConsoleToolbarMoreActions) {
   const { t } = useTranslation()
   const layout = useConsoleToolbarLayout()
-  const showText = layout.displayMode === 'icon-text'
+  const showText = !actions.mobileMore && layout.displayMode === 'icon-text'
   const [open, setOpen] = useState(false)
   const [drag, setDrag] = useState<MoreDrag | null>(null)
   const dragRef = useRef<MoreDrag | null>(null)
@@ -436,7 +437,7 @@ export function ConsoleToolbarMoreMenu(actions: ConsoleToolbarMoreActions) {
     updateDrag(null)
   }
 
-  const stowed = layout.stowed
+  const stowed = actions.mobileMore ?? layout.stowed
   const submenuTriggerClass =
     'flex-1 gap-2 rounded-sm px-1.5 py-1 text-xs font-normal focus:bg-accent focus:text-accent-foreground'
   const itemClass = 'flex-1 gap-2 rounded-sm px-1.5 py-1 text-xs font-normal'
@@ -638,7 +639,7 @@ export function ConsoleToolbarMoreMenu(actions: ConsoleToolbarMoreActions) {
         data-testid={`console-toolbar-more-row-${id}`}
         className={rowClass(id)}
       >
-        <span
+        {!actions.mobileMore && <span
           data-testid={`console-toolbar-more-grip-${id}`}
           aria-hidden="true"
           onPointerDown={(event) => {
@@ -651,7 +652,7 @@ export function ConsoleToolbarMoreMenu(actions: ConsoleToolbarMoreActions) {
           className="flex size-5 shrink-0 cursor-grab touch-none items-center justify-center rounded text-muted-foreground/50 hover:bg-accent hover:text-muted-foreground active:cursor-grabbing"
         >
           <GripVertical className="size-3.5" />
-          </span>
+        </span>}
         {hasSubmenu ? (
           renderSubmenu(id, label, Icon, false)
         ) : (
@@ -710,9 +711,11 @@ export function ConsoleToolbarMoreMenu(actions: ConsoleToolbarMoreActions) {
             <PanelRight className="size-3.5 text-muted-foreground" aria-hidden="true" />
             {t('instanceDetail.consoleToolbarSettings')}
           </DropdownMenuItem>
-          <div className="px-2 pt-1 text-[10px] leading-4 text-muted-foreground/60">
-            {t('instanceDetail.consoleToolbarMoreHint')}
-          </div>
+          {!actions.mobileMore && (
+            <div className="px-2 pt-1 text-[10px] leading-4 text-muted-foreground/60">
+              {t('instanceDetail.consoleToolbarMoreHint')}
+            </div>
+          )}
         </div>
       </DropdownMenuContent>
       {drag && <ConsoleToolbarDragPreview id={drag.id} x={drag.x} y={drag.y} />}

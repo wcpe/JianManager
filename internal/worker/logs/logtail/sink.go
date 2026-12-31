@@ -254,6 +254,12 @@ func buildRow(l tailer.Line, logSourceID, stream, eventTime string, decoded text
 		// 供当前/将来「回补前去重」使用。
 		"event_id": contentID(logSourceID, stream, eventTime, msg),
 	}
+	// 联邦游标以原始位点打破同秒并列。只对有真实文件区间的日志填写，
+	// 不从正文推算，也不改变跨实时采集与归档回补的内容标识。
+	if l.RecordStart >= 0 && l.RecordEnd > l.RecordStart {
+		row["record_start"] = strconv.FormatInt(l.RecordStart, 10)
+		row["record_end"] = strconv.FormatInt(l.RecordEnd, 10)
+	}
 	// 仅在真的发生转码时写这个字段。
 	//
 	// 为何不无脑写：它是查询侧「这个源的字节到底按什么编码解释的」的唯一依据。

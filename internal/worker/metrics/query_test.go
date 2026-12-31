@@ -182,9 +182,35 @@ func TestDecodeQueryFullStatEmptyPlayers(t *testing.T) {
 
 // TestQueryServerAgainstFakeUDPServer 用假 UDP 服务端验证握手 + Full Stat 全链路。
 func TestQueryServerAgainstFakeUDPServer(t *testing.T) {
-	pc, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
+	port := localQueryFixture(t, net.IPv4(127, 0, 0, 1))
+	snap, err := QueryServer("127.0.0.1", port, 3*time.Second)
 	require.NoError(t, err)
-	defer pc.Close()
+	assert.Equal(t, "Real Server", snap.Motd)
+	assert.Equal(t, []string{"Notch"}, snap.PlayerNames)
+	assert.Equal(t, int32(50), snap.PlayersMax)
+}
+
+func TestQueryServerLocalhostRoster(t *testing.T) {
+	for _, ip := range []net.IP{net.IPv4(127, 0, 0, 1), net.IPv6loopback} {
+		t.Run(ip.String(), func(t *testing.T) {
+			port := localQueryFixture(t, ip)
+			tel := CollectInstanceTelemetry(CollectConfig{Host: "localhost", QueryPort: port, QueryTimeout: 2 * time.Second})
+			require.NoError(t, tel.QueryErr)
+			require.True(t, tel.QueryAvailable && tel.PlayerNamesAvailable)
+			assert.False(t, tel.PlayerNamesPartial)
+			assert.Equal(t, []string{"Notch"}, tel.PlayerNames)
+		})
+	}
+}
+
+func localQueryFixture(t *testing.T, ip net.IP) int {
+	t.Helper()
+	pc, err := net.ListenUDP("udp", &net.UDPAddr{IP: ip})
+	if err != nil && ip.Equal(net.IPv6loopback) {
+		t.Skipf("当前环境不支持 IPv6 回环监听: %v", err)
+	}
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = pc.Close() })
 
 	fullStat := buildQueryDatagram(queryTypeStat, buildFullStatSingle(sampleKV(), []string{"Notch"}))
 	handshakeResp := buildQueryDatagram(queryTypeHandshake, []byte("12345\x00"))
@@ -206,12 +232,7 @@ func TestQueryServerAgainstFakeUDPServer(t *testing.T) {
 		}
 	}()
 
-	port := pc.LocalAddr().(*net.UDPAddr).Port
-	snap, err := QueryServer("127.0.0.1", port, 3*time.Second)
-	require.NoError(t, err)
-	assert.Equal(t, "Real Server", snap.Motd)
-	assert.Equal(t, []string{"Notch"}, snap.PlayerNames)
-	assert.Equal(t, int32(50), snap.PlayersMax)
+	return pc.LocalAddr().(*net.UDPAddr).Port
 }
 
 // TestQueryServerUnavailable 未配置端口 / UDP 无响应 → 返回 error（降级用）。

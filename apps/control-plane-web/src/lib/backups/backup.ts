@@ -108,6 +108,8 @@ export function isIncrementalChild(b: BackupLike): boolean {
 /** 人类可读的字节大小（输入为 MB）：<1024MB 显 MB，≥1024MB 显 GB，保留一位小数。 */
 export function formatSizeMb(sizeMb: number): string {
   if (!Number.isFinite(sizeMb) || sizeMb < 0) return '0.0 MB'
+  if (sizeMb > 0 && sizeMb < 1 / 1024) return `${Math.max(1, Math.round(sizeMb * 1024 * 1024))} B`
+  if (sizeMb > 0 && sizeMb < 1) return `${(sizeMb * 1024).toFixed(1)} KB`
   if (sizeMb >= 1024) return `${(sizeMb / 1024).toFixed(1)} GB`
   return `${sizeMb.toFixed(1)} MB`
 }

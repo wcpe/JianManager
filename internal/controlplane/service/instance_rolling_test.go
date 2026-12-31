@@ -228,6 +228,7 @@ func TestRollingOp_ConcurrentCreateConflictRejected(t *testing.T) {
 	}, nil, false, 0)
 	require.NoError(t, err)
 	require.NotZero(t, op3.ID)
+	waitRollingState(t, svc, op3.ID, model.RollingStateDone)
 }
 
 // TestRollingOp_RecoverInterruptedMarksPaused 覆盖 CP 重启恢复：未终态编排置 paused，可经 Resume 续跑。
@@ -277,6 +278,34 @@ func TestRollingOp_PauseInterruptsBatchInterval(t *testing.T) {
 	// 取消收尾，避免第二次间隔等待拖慢测试。
 	require.NoError(t, svc.Cancel(op.ID))
 	waitRollingState(t, svc, op.ID, model.RollingStateCanceled)
+	eventually(t, 3*time.Second, func() bool { return svc.runtime(op.ID) == nil })
+}
+
+// 写库失败不能先发控制信号。尤其是恢复时，最后一批可能在恢复请求写库前就已经跑完。
+func TestRollingOp_PersistBeforeWake(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		state  model.RollingState
+		action func(*InstanceRollingService, uint) error
+	}{
+		{"resume", model.RollingStatePaused, (*InstanceRollingService).Resume},
+		{"pause", model.RollingStateRunning, (*InstanceRollingService).Pause},
+		{"cancel", model.RollingStateRunning, (*InstanceRollingService).Cancel},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := newRollingTestDB(t)
+			svc := newRollingSvcForTest(t, db, nil)
+			op := &model.InstanceRollingOp{State: tc.state, Action: "start", TargetsJSON: "[]", ErrorsJSON: "[]"}
+			require.NoError(t, db.Create(op).Error)
+			rt := newRollingRuntime(tc.state)
+			svc.runtimes[op.ID] = rt
+			require.NoError(t, db.Exec(`CREATE TRIGGER reject_transition BEFORE UPDATE OF state ON instance_rolling_ops
+				BEGIN SELECT RAISE(ABORT, 'test transition error'); END`).Error)
+			require.ErrorContains(t, tc.action(svc, op.ID), "test transition error")
+			require.Equal(t, tc.state, rt.state)
+			require.False(t, rt.canceled)
+		})
+	}
 }
 
 func TestRollingOp_PauseResume(t *testing.T) {
@@ -349,6 +378,7 @@ func TestRollingOp_Cancel(t *testing.T) {
 	close(release)
 
 	waitRollingState(t, svc, op.ID, model.RollingStateCanceled)
+	eventually(t, 3*time.Second, func() bool { return svc.runtime(op.ID) == nil })
 	require.Equal(t, 2, count(), "取消后不应执行后续批")
 }
 
@@ -456,4 +486,18 @@ func TestRollingOp_ControlDoesNotHoldRegistryDuringWrite(t *testing.T) {
 	require.NoError(t, svc.Resume(op.ID))
 	require.NoError(t, svc.Pause(op.ID))
 	require.NoError(t, svc.Cancel(op.ID))
+}
+
+func TestRollingOp_LaunchKeepsEarlierControl(t *testing.T) {
+	for _, state := range []model.RollingState{model.RollingStateCanceled, model.RollingStatePaused} {
+		db := newRollingTestDB(t)
+		svc := newRollingSvcForTest(t, db, nil)
+		op := &model.InstanceRollingOp{State: state, Action: "start", TargetsJSON: "[]", ErrorsJSON: "[]"}
+		require.NoError(t, db.Create(op).Error)
+		require.NoError(t, svc.launch(svc.sessionFromOp(op)))
+		require.Nil(t, svc.runtime(op.ID))
+		current, err := svc.Get(op.ID)
+		require.NoError(t, err)
+		require.Equal(t, state, current.State)
+	}
 }

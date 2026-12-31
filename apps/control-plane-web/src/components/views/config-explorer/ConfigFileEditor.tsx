@@ -314,16 +314,17 @@ function FileSession({
 
   const invalid = formInvalid || (!dirty && readData?.validation.valid === false)
   const header = workspace ? (
-    <div data-testid="config-editor-header" className="shrink-0 space-y-3 border-b p-2.5 sm:px-4 sm:py-3">
+    <div data-testid="config-editor-header" className="shrink-0 space-y-1 border-b p-2 sm:space-y-2 sm:px-4 sm:py-3">
       <div className="flex min-w-0 flex-wrap items-center gap-2">
         {filePicker}
-        <div className="min-w-0 flex-1 basis-[12rem]" title={path}>
+        <div className="min-w-0 flex-1" title={path}>
           <h3 className="truncate text-sm font-semibold">{name}</h3>
           <p className="mt-0.5 truncate text-xs text-muted-foreground">{directory}</p>
         </div>
         <div className="ml-auto flex shrink-0 items-center text-muted-foreground">
-          <Button variant="ghost" size="sm" className="h-11 gap-1.5 px-2 sm:h-9" onClick={onOpenVersions}>
-            <History aria-hidden className="size-4" /> {t('configExplorer.versions')}
+          <Button variant="ghost" size="sm" className="h-10 gap-1 px-1.5 sm:h-9" onClick={onOpenVersions}>
+            <History aria-hidden className="size-4" />
+            <span className="max-[359px]:sr-only">{t('configExplorer.versions')}</span>
           </Button>
           <Button variant="ghost" size="auto" className="size-11 sm:size-9" aria-label={t('common.close')} onClick={onClose}>
             <X aria-hidden className="size-4" />
@@ -589,7 +590,7 @@ function FileSession({
         {(!workspace || ready) && (
           <div
             data-testid="config-editor-footer"
-            className={cn('flex shrink-0 flex-wrap items-center gap-2 border-t p-2', workspace && 'justify-end p-3 sm:px-4 [&_button]:h-10 sm:[&_button]:h-9')}
+            className={cn('flex shrink-0 flex-wrap items-center gap-2 border-t p-2', workspace && 'justify-end px-2 py-1.5 sm:px-4 sm:py-3 [&_button]:h-10 sm:[&_button]:h-9')}
           >
             {workspace && dirty && mode === 'form' && (
               <p className="basis-full text-xs text-muted-foreground">

@@ -3,6 +3,7 @@ package metrics
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"net"
 	"strconv"
@@ -71,13 +72,34 @@ func QueryServer(host string, port int, timeout time.Duration) (*QuerySnapshot, 
 	if timeout <= 0 {
 		timeout = defaultDirectProbeTimeout
 	}
+	start := time.Now()
+	deadline := start.Add(timeout)
+	if strings.EqualFold(strings.TrimSuffix(host, "."), "localhost") {
+		// UDP Dial 成功并不说明对端在监听，localhost 只取第一个解析地址会漏掉
+		// 单栈监听的服务端。握手分用一次预算，收到有效响应后可用余下时间读完整名单。
+		snapshot, err := queryAddress("127.0.0.1", port, start.Add(timeout/2), deadline)
+		var networkError net.Error
+		if err == nil || !errors.As(err, &networkError) || !time.Now().Before(deadline) {
+			return snapshot, err
+		}
+		snapshot, fallbackErr := queryAddress("::1", port, deadline, deadline)
+		if fallbackErr != nil {
+			return nil, errors.Join(err, fallbackErr)
+		}
+		return snapshot, nil
+	}
+	return queryAddress(host, port, deadline, deadline)
+}
+
+func queryAddress(host string, port int, handshakeDeadline, deadline time.Time) (*QuerySnapshot, error) {
 	addr := net.JoinHostPort(host, strconv.Itoa(port))
-	conn, err := net.DialTimeout("udp", addr, timeout)
+	dialer := net.Dialer{Deadline: handshakeDeadline}
+	conn, err := dialer.Dial("udp", addr)
 	if err != nil {
 		return nil, fmt.Errorf("Query 连接 %s 失败: %w", addr, err)
 	}
 	defer conn.Close()
-	_ = conn.SetDeadline(time.Now().Add(timeout))
+	_ = conn.SetDeadline(handshakeDeadline)
 
 	// 1) 握手取 challenge token（响应为 type(0x09) + sessionID(4) + ASCII 十进制 token + NUL）。
 	if _, err := conn.Write(buildQueryHandshake()); err != nil {
@@ -92,6 +114,7 @@ func QueryServer(host string, port int, timeout time.Duration) (*QuerySnapshot, 
 		return nil, err
 	}
 
+	_ = conn.SetDeadline(deadline)
 	// 2) Full Stat（响应可能跨多个 UDP 包，按分片头拼接）。
 	if _, err := conn.Write(buildQueryFullStat(token)); err != nil {
 		return nil, fmt.Errorf("Query 发送 Full Stat 失败: %w", err)

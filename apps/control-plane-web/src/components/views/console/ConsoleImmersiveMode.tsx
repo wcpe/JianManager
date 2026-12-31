@@ -242,7 +242,10 @@ export function ConsoleImmersiveMode({
   }, [])
 
   // 完整布局用于持久化；窄屏只投影可读的 pane，回到宽屏后原布局仍可恢复。
-  const visibleLayout = useMemo(() => limitPaneTree(layout, maxPanes), [layout, maxPanes])
+  const visibleLayout = useMemo(
+    () => singleInstance ? initialPane : limitPaneTree(layout, maxPanes),
+    [singleInstance, initialPane, layout, maxPanes],
+  )
   const maximizedPane = useMemo(
     () => (maximizedPaneId ? findPane(visibleLayout, maximizedPaneId) : null),
     [maximizedPaneId, visibleLayout],
@@ -440,6 +443,9 @@ export function ConsoleImmersiveMode({
   const renderTree = (tree: ImmersivePaneTree, basis?: string): ReactNode => {
     if (tree.type === 'leaf') {
       const focused = tree.id === focusedPane.id
+      const content = renderPane({ instanceId: tree.instanceId, paneId: tree.id, focused, onFocus: () => focusPane(tree.id) })
+      // 实例详情只有宿主会话。顶栏已显示实例，无需重复标题与切换、最大化入口。
+      if (singleInstance) return content
       return (
         <ImmersivePane
           key={tree.id}
@@ -458,7 +464,7 @@ export function ConsoleImmersiveMode({
           onToggleMaximize={() => toggleMaximize(tree.id)}
           onClose={() => closePane(tree.id)}
         >
-          {renderPane({ instanceId: tree.instanceId, paneId: tree.id, focused, onFocus: () => focusPane(tree.id) })}
+          {content}
         </ImmersivePane>
       )
     }
@@ -505,6 +511,7 @@ export function ConsoleImmersiveMode({
     >
       <ImmersiveHeader
         instanceId={focusedPane.instanceId}
+        singleHost={singleInstance}
         paneCount={paneCount(visibleLayout)}
         maxPanes={maxPanes}
         maximized={effectiveMaximizedPaneId !== null}
@@ -526,7 +533,9 @@ export function ConsoleImmersiveMode({
         className="flex h-7 shrink-0 items-center gap-3 bg-[var(--terminal-status)] px-3 text-[11px] font-medium text-[var(--terminal-status-fg)]"
       >
         <FocusedConnection instanceId={(maximizedPane ?? focusedPane).instanceId} />
-        <span className="opacity-80">{t('instanceDetail.terminalStatusPaneCount', { count: paneCount(visibleLayout), max: maxPanes })}</span>
+        {!singleInstance && (
+          <span className="opacity-80">{t('instanceDetail.terminalStatusPaneCount', { count: paneCount(visibleLayout), max: maxPanes })}</span>
+        )}
         <span className="ml-auto hidden opacity-80 sm:inline">{t('instanceDetail.terminalChromeLabel')}</span>
       </footer>
 
@@ -614,6 +623,7 @@ export function ConsoleImmersiveMode({
 
 function ImmersiveHeader({
   instanceId,
+  singleHost,
   paneCount: count,
   maxPanes,
   maximized,
@@ -624,6 +634,7 @@ function ImmersiveHeader({
   usePaneData,
 }: {
   instanceId: number
+  singleHost: boolean
   paneCount: number
   maxPanes: number
   maximized: boolean
@@ -641,6 +652,8 @@ function ImmersiveHeader({
   const metrics = paneData.metrics
   const { tps } = readTickMetrics(metrics)
   const cpu = readInstanceCpu(metrics)
+  const status = instance?.status
+  const showMetrics = !singleHost || tps != null || metrics?.playersAvailable || cpu != null
 
   return (
     // 方案 A 命令枢纽条：单行 h-11——身份（状态点+实例名+状态徽章）| 指标段 | 动作组。
@@ -651,27 +664,34 @@ function ImmersiveHeader({
           aria-hidden
           className={cn('size-2 shrink-0 rounded-full', instance?.status === 'RUNNING' ? 'bg-[var(--terminal-status)]' : 'bg-[var(--terminal-chrome-muted)]')}
         />
-        <b className="truncate font-mono text-[13px] text-[var(--terminal-chrome-fg)]">{instance?.name ?? `#${instanceId}`}</b>
+        <b
+          title={instance?.name}
+          className={cn('font-mono text-[13px] text-[var(--terminal-chrome-fg)]', singleHost ? 'overflow-x-auto whitespace-nowrap [scrollbar-width:none]' : 'truncate')}
+        >
+          {instance?.name ?? `#${instanceId}`}
+        </b>
         <span
           className={cn(
-            'hidden shrink-0 rounded px-1.5 py-px text-[10px] font-medium sm:inline',
+            'shrink-0 rounded px-1.5 py-px text-[10px] font-medium',
+            !singleHost && 'hidden sm:inline',
             instance?.status === 'RUNNING' ? 'bg-black/10 text-[var(--terminal-chrome-fg)]' : 'bg-black/10 text-[var(--terminal-chrome-muted)]',
           )}
         >
-          {instance?.status ?? t('common.loading')}
+          {status ? (singleHost ? t(`instances.${status.toLowerCase()}`, status) : status) : t('common.loading')}
         </span>
       </span>
 
-      <span aria-hidden className="h-3.5 w-px shrink-0 bg-black/15" />
-
-      <span className="flex min-w-0 items-center gap-3 overflow-x-auto text-[var(--terminal-chrome-muted)]">
-        {/* TPS 仅探针可得；在线数由探针 → SLP → Query 任一来源提供。缺测显「不可用」，
-            不以 0 冒充「0 人在线」（447）。 */}
-        <MetricSegment label="TPS" value={tps?.toFixed(1) ?? t('metrics.unavailable')} />
-        <MetricSegment label={t('serverConsole.online')} value={metrics?.playersAvailable ? String(metrics.onlinePlayers) : t('metrics.unavailable')} />
-        <MetricSegment label="CPU" value={cpu != null ? `${Math.round(cpu)}%` : '—'} />
-        <MetricSegment label={t('instanceDetail.consoleImmersivePaneCount')} value={`${count}/${maxPanes}`} />
-      </span>
+      {showMetrics && (
+        <span className={cn(
+          'min-w-0 items-center gap-3 overflow-x-auto text-[var(--terminal-chrome-muted)]',
+          singleHost ? 'hidden sm:flex' : 'flex',
+        )}>
+          {(!singleHost || tps != null) && <MetricSegment label="TPS" value={tps?.toFixed(1) ?? t('metrics.unavailable')} />}
+          {(!singleHost || metrics?.playersAvailable) && <MetricSegment label={t('serverConsole.online')} value={metrics?.playersAvailable ? String(metrics.onlinePlayers) : t('metrics.unavailable')} />}
+          {(!singleHost || cpu != null) && <MetricSegment label="CPU" value={cpu != null ? `${Math.round(cpu)}%` : '—'} />}
+          {!singleHost && <MetricSegment label={t('instanceDetail.consoleImmersivePaneCount')} value={`${count}/${maxPanes}`} />}
+        </span>
+      )}
 
       <span className="ml-auto flex shrink-0 items-center gap-1.5">
         {onAdd && <>
@@ -686,7 +706,7 @@ function ImmersiveHeader({
           // 沉浸态顶栏的「退出」：深底上的描边控件，配色与边框由 className 决定（不走主题 token）
           aria-label={t('instanceDetail.consoleImmersiveExit')}
           onClick={onExit}
-          className="ml-1 inline-flex h-8 items-center gap-1.5 rounded-md border border-black/15 bg-black/5 px-2.5 text-xs font-medium text-[var(--terminal-chrome-fg)] transition-colors hover:border-red-500/40 hover:bg-red-500/10 hover:text-red-700"
+          className="ml-1 inline-flex h-10 min-w-10 items-center justify-center gap-1.5 rounded-md border border-black/15 bg-black/5 px-2.5 text-xs font-medium text-[var(--terminal-chrome-fg)] transition-colors hover:border-red-500/40 hover:bg-red-500/10 hover:text-red-700 sm:h-8"
         >
           <X className="size-3.5" />
           <span className="hidden sm:inline">{t('instanceDetail.consoleImmersiveExit')}</span>

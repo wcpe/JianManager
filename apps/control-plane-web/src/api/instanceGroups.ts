@@ -1,4 +1,4 @@
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
+import { useQuery, useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import api from '@/api/client'
 
 import type { InstanceGroupNode } from '@/lib/instances/instance-group'
@@ -19,6 +19,15 @@ export interface InstanceGroupMember {
   role: string
   nodeId: number
   status: string
+}
+
+async function refreshGroupMembership(qc: QueryClient) {
+  await Promise.all([
+    qc.invalidateQueries({ queryKey: ['instanceGroups'] }),
+    qc.invalidateQueries({ queryKey: ['instances'], predicate: ({ queryKey }) =>
+      ['search', 'aggregate', 'filter-options'].includes(String(queryKey[1])) &&
+      Boolean((queryKey[2] as { instanceGroupId?: number } | undefined)?.instanceGroupId) }),
+  ])
 }
 
 /** 分组树（扁平节点列表）。`enabled=false` 时挂起（按需预取）。 */
@@ -56,7 +65,7 @@ export function useCreateInstanceGroup() {
   return useMutation({
     mutationFn: (body: { name: string; parentId?: number | null }) =>
       api.post<InstanceGroupNode>('/instance-groups', body).then((r) => r.data),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['instanceGroups'] }),
+    onSuccess: () => refreshGroupMembership(qc),
   })
 }
 
@@ -77,8 +86,9 @@ export function useUpdateInstanceGroup() {
       parentId?: number | null
       /** 分组标记（短标识/颜色键）；空串表示清除。 */
       marker?: string
+      beforeId?: number
     }) => api.put<InstanceGroupNode>(`/instance-groups/${id}`, body).then((r) => r.data),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['instanceGroups'] }),
+    onSuccess: () => refreshGroupMembership(qc),
   })
 }
 
@@ -102,7 +112,7 @@ export function useMergeInstanceGroups() {
       api
         .post<InstanceGroupMergeResult>(`/instance-groups/${id}/merge`, { targetGroupId })
         .then((r) => r.data),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['instanceGroups'] }),
+    onSuccess: () => refreshGroupMembership(qc),
   })
 }
 
@@ -127,7 +137,7 @@ export function useAddInstanceGroupMembers() {
           { instanceIds },
         )
         .then((r) => r.data),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['instanceGroups'] }),
+    onSuccess: () => refreshGroupMembership(qc),
   })
 }
 
@@ -137,6 +147,6 @@ export function useRemoveInstanceGroupMembers() {
   return useMutation({
     mutationFn: ({ id, instanceIds }: { id: number; instanceIds: number[] }) =>
       api.delete(`/instance-groups/${id}/members`, { data: { instanceIds } }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['instanceGroups'] }),
+    onSuccess: () => refreshGroupMembership(qc),
   })
 }

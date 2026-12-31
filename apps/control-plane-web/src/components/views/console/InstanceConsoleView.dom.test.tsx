@@ -180,10 +180,10 @@ afterEach(() => {
 })
 
 describe('InstanceConsoleView（实例控制台受控视图）', () => {
-  it('token 加载中显示连接占位，不渲染命令栏。', () => {
+  it('token 加载中显示连接提示，命令栏保留并禁止提交。', () => {
     renderView({ isLoading: true })
     expect(screen.getByText('正在连接…')).toBeInTheDocument()
-    expect(screen.queryByRole('textbox', { name: '控制台命令输入' })).toBeNull()
+    expect(screen.getByRole('textbox', { name: '控制台命令输入' })).toBeDisabled()
   })
 
   it('就绪态同时渲染满高输出区、紧凑工具栏与底部命令栏。', () => {
@@ -386,6 +386,22 @@ describe('InstanceConsoleView（实例控制台受控视图）', () => {
     expect(items).toEqual(['filters', 'search', 'backtrack', 'tools', 'reconnect', 'copy'])
     expect(container.querySelector('[data-testid="terminal-toolbar"]')).toBeNull()
     expect(container.querySelector('[data-testid="console-backtrack-banner"]')).toBeNull()
+  })
+
+  it('窄屏未指定偏好时自动换行，桌面偏好不被窄屏写回', async () => {
+    const user = userEvent.setup()
+    const originalWidth = window.innerWidth
+    try {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 })
+      const { container } = renderView()
+      const wrap = container.querySelector('[data-console-toolbar-item=wrap] button')
+      expect(wrap).toHaveAttribute('aria-pressed', 'true')
+      expect(localStorage.getItem('console.wrapText')).toBeNull()
+      await user.click(wrap!)
+      expect(localStorage.getItem('console.wrapText')).toBe('0')
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: originalWidth })
+    }
   })
 
   it('自动换行在排版卡片中明确展示当前开关状态', async () => {

@@ -98,6 +98,31 @@ describe('TerminalPane（mock 假后端）', () => {
     )
   })
 
+  it('实例专注终端使用当前名称和已缓存指标，隐藏只适用于多实例工作台的按钮', async () => {
+    loginMockUser()
+    const { container, queryClient } = renderWithProviders(<TerminalPane instanceId={1} hideHeader />)
+    queryClient.setQueryData(['instanceMetrics', 1], {
+      cpuAvailable: true, cpuPercent: 37, probeAvailable: false, playersAvailable: false,
+    })
+    const socket = await findSocket()
+    fireEvent.keyDown(container.firstElementChild!, { key: 'F11', bubbles: true })
+    const root = await screen.findByTestId('console-immersive-mode')
+    const header = root.querySelector('header')!
+    const current = queryClient.getQueryData<{ name: string }>(['instances', 1])
+    expect(current?.name).toBeTruthy()
+    expect(header).toHaveTextContent(current!.name)
+    expect(header).toHaveTextContent('运行')
+    expect(root).toHaveTextContent('37%')
+    expect(root).not.toHaveTextContent('LOADING')
+    expect(header).not.toHaveTextContent('不可用')
+    const focused = within(root)
+    expect(focused.queryByRole('button', { name: /添加控制台|左右分屏|上下分屏|切换实例/ })).toBeNull()
+    fireEvent.click(focused.getByRole('button', { name: '退出专注终端' }))
+    expect(screen.queryByTestId('console-immersive-mode')).toBeNull()
+    expect(wsSockets).toEqual([socket])
+    expect(socket.readyState).toBe(MockWebSocket.OPEN)
+  })
+
   it('停机实例：按旧→新回放历史正文，重新挂载仍持久且不发起 WS', async () => {
     loginMockUser()
     let logReads = 0
@@ -148,7 +173,8 @@ describe('TerminalPane（mock 假后端）', () => {
 
     const input = await screen.findByRole('textbox', { name: '控制台命令输入' })
     expect(input).toBeDisabled()
-    expect(screen.getByText('实例未运行（STOPPED），命令输入已禁用')).toBeInTheDocument()
+    // 输入框从加载阶段起就常驻，等到实例请求返回后再核对停机原因。
+    expect(await screen.findByText('实例未运行（STOPPED），命令输入已禁用')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '启动实例' })).toBeEnabled()
   })
 

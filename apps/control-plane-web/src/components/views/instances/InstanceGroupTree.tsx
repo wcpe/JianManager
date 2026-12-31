@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { ChevronDown, ChevronRight, FolderPlus, FolderTree, Pencil, Plus, Trash2 } from 'lucide-react'
+import { ChevronDown, ChevronRight, FolderPlus, FolderTree, Pencil, Plus, Trash2, Move } from 'lucide-react'
 import { useVirtualRows } from '@/lib/shared/virtual-list'
 import DangerConfirm from '@/components/views/common/DangerConfirm'
 import { Button } from '@jianmanager/ui/components/button'
@@ -13,12 +13,15 @@ import {
   DialogTitle,
 } from '@jianmanager/ui/components/dialog'
 import { cn } from '@jianmanager/ui'
+import { groupPosition, type DropEdge, type GroupPosition } from '@/lib/instances/group-position'
+import { GroupMoveDialog, GroupSelectionActions } from './GroupActions'
 import type { InstanceGroupNode } from '@/lib/instances/instance-group'
 import { buildGroupTree, flattenVisibleGroups, groupBranchKey } from '@/lib/instances/instance-group-tree'
 import type { GroupTreeNode, VisibleGroupRow } from '@/lib/instances/instance-group-tree'
 
 /** 实例拖入分组用的自定义 MIME（与工作区拖拽载荷同源，由实例库/分组管理页发出）。 */
 export const INSTANCE_DND_MIME = 'application/x-jm-instances'
+const GROUP_DND_MIME = 'application/x-jm-instance-group'
 
 /** 分组树行高（px）。虚拟化按行定位，须与真实渲染高度一致。 */
 /** 
@@ -77,6 +80,11 @@ export interface InstanceGroupTreeProps {
   /** 把实例拖入某组（幂等），返回本次新增数。 */
   onDropInstances: (payload: { groupId: number; instanceIds: number[] }) => Promise<{ added: number }>
   /** 提示通道。 */
+  canWrite?: boolean
+  selectedIds?: number[]
+  onClear?: () => void
+  onMove?: (position: GroupPosition) => Promise<void>
+  onRemove?: (payload: { id: number; instanceIds: number[] }) => Promise<void>
   notify: GroupTreeNotice
 }
 
@@ -91,6 +99,11 @@ export function InstanceGroupTree({
   onRename,
   onDelete,
   onDropInstances,
+  canWrite = true,
+  selectedIds = [],
+  onClear,
+  onMove,
+  onRemove,
   notify,
 }: InstanceGroupTreeProps) {
   const { t } = useTranslation()
@@ -103,9 +116,12 @@ export function InstanceGroupTree({
     | null
   >(null)
   const [name, setName] = useState('')
-  const [deleting, setDeleting] = useState<InstanceGroupNode | null>(null)
   // 拖拽悬停高亮的组 id（拖实例经过时反馈可放置）。
   const [dropTarget, setDropTarget] = useState<number | null>(null)
+  const [dragging, setDragging] = useState<number | null>(null)
+  const [edge, setEdge] = useState<DropEdge>('inside')
+  const [moving, setMoving] = useState<InstanceGroupNode | null>(null)
+  const [deleting, setDeleting] = useState<InstanceGroupNode | null>(null)
   const [query, setQuery] = useState('')
   const [submitting, setSubmitting] = useState(false)
 
@@ -141,13 +157,15 @@ export function InstanceGroupTree({
 
   const submitDialog = async () => {
     const trimmed = name.trim()
-    if (!trimmed || !dialog || submitting) return
+    if (!canWrite || !trimmed || !dialog || submitting) return
     setSubmitting(true)
     try {
       if (dialog.mode === 'create-root') {
         await onCreate({ name: trimmed })
       } else if (dialog.mode === 'create-child') {
         await onCreate({ name: trimmed, parentId: dialog.parentId })
+        const branch = groupBranchKey(dialog.parentId)
+        if (collapsedGroups[branch]) onToggleCollapsed(branch)
       } else {
         await onRename({ id: dialog.id, name: trimmed })
       }
@@ -160,29 +178,78 @@ export function InstanceGroupTree({
   }
 
   const handleDelete = async (node: InstanceGroupNode) => {
-    if (submitting) return
+    if (!canWrite || submitting) return
     setSubmitting(true)
     try {
       await onDelete(node.id)
       if (selectedGroupId === node.id) onSelect(null)
       notify('success', t('instanceGroups.deleted'))
-    } catch {
-      // 非空组后端返回 409 INSTANCE_GROUP_NOT_EMPTY：提示先清空，不级联删（验收 §5）。
-      notify('error', t('instanceGroups.deleteNotEmpty'))
+    } catch (error) {
+      const conflict = (error as { response?: { status?: number } })?.response?.status === 409 ||
+        (error instanceof Error && error.message.includes('409'))
+      notify('error', t(conflict ? 'instanceGroups.deleteNotEmpty' : 'instanceGroups.deleteFailed'))
     } finally {
       setSubmitting(false)
       setDeleting(null)
     }
   }
 
+  const move = async (position: GroupPosition) => {
+    if (!canWrite || !onMove || submitting) return
+    setSubmitting(true)
+    try {
+      await onMove(position)
+      setMoving(null)
+      if ('parentId' in position && position.parentId) {
+        const branch = groupBranchKey(position.parentId)
+        if (collapsedGroups[branch]) onToggleCollapsed(branch)
+      }
+      notify('success', t('instanceGroups.moved', { name: groups.find((g) => g.id === position.id)?.name }))
+    } catch {
+      notify('error', t('instanceGroups.moveFailed'))
+    } finally {
+      setSubmitting(false)
+    }
+  }
+  const finishDrag = () => {
+    setDropTarget(null)
+    setDragging(null)
+    setEdge('inside')
+  }
+  const dropGroup = (targetId: number | null, side: DropEdge) => {
+    finishDrag()
+    if (!dragging) return
+    const position = groupPosition(groups, dragging, targetId, side)
+    if (position) void move(position)
+  }
+
+  const removeMembers = async (id: number, instanceIds: number[]) => {
+    if (!canWrite || !onRemove || submitting || !instanceIds.length) return
+    setSubmitting(true)
+    try {
+      await onRemove({ id, instanceIds })
+      onClear?.()
+      notify('success', t('instanceGroups.removedCount', { count: instanceIds.length }))
+    } catch {
+      notify('error', t('instanceGroups.removeFailed'))
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
   // 拖实例入组：把拖入的实例加入该组（幂等），成功提示新增数。
   const handleDropInstances = async (groupId: number, instanceIds: number[]) => {
-    setDropTarget(null)
+    finishDrag()
+    if (!canWrite || submitting || !instanceIds.length) return
+    setSubmitting(true)
     try {
       const res = await onDropInstances({ groupId, instanceIds })
+      onClear?.()
       notify('success', t('instanceGroups.markedCount', { count: res.added }))
     } catch {
       notify('error', t('instanceGroups.markFailed'))
+    } finally {
+      setSubmitting(false)
     }
   }
 
@@ -194,15 +261,15 @@ export function InstanceGroupTree({
         : t('instanceGroups.createRootTitle')
 
   return (
-    <div className="flex h-full min-h-0 flex-col">
+    <div className="flex h-full min-h-0 flex-1 flex-col overflow-y-auto">
       <div className="flex items-center justify-between gap-2 px-1 pb-2">
         <div className="flex items-center gap-1.5 text-sm font-semibold text-foreground">
           <FolderTree className="size-4 text-primary" />
           {t('instanceGroups.treeTitle')}
         </div>
-        <Button variant="outline" size="sm" className="h-9" onClick={openCreateRoot}>
+        {canWrite && <Button variant="outline" size="sm" className="h-9" onClick={openCreateRoot}>
           <FolderPlus className="size-3.5" /> {t('instanceGroups.newRoot')}
-        </Button>
+        </Button>}
       </div>
       <div className="px-1 pb-2">
         <Input
@@ -219,7 +286,7 @@ export function InstanceGroupTree({
         onScroll={onScroll}
         role="tree"
         aria-label={t('instanceGroups.treeTitle')}
-        className="min-h-0 flex-1 overflow-auto pr-1"
+        className="min-h-32 flex-1 overflow-auto pr-1"
       >
         {/* 「全部实例」根行：选中=清空组筛选 */}
         <button
@@ -227,13 +294,26 @@ export function InstanceGroupTree({
           role="treeitem"
           aria-selected={selectedGroupId === null}
           onClick={() => onSelect(null)}
+          onDragOver={(event) => {
+            if (!dragging) return
+            event.preventDefault()
+            event.dataTransfer.dropEffect = 'move'
+            setDropTarget(0)
+          }}
+          onDragLeave={() => setDropTarget(null)}
+          onDrop={(event) => {
+            if (!dragging) return
+            event.preventDefault()
+            dropGroup(null, 'inside')
+          }}
           className={cn(
             'flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm transition-colors',
+            dropTarget === 0 && 'ring-2 ring-inset ring-primary',
             selectedGroupId === null ? 'bg-accent font-medium' : 'hover:bg-accent/50',
           )}
         >
           <FolderTree className="size-4 shrink-0 opacity-70" />
-          <span className="min-w-0 flex-1 truncate">{t('instanceGroups.allInstances')}</span>
+          <span className="min-w-0 flex-1 truncate">{t(dragging ? 'instanceGroups.moveToRoot' : 'instanceGroups.allInstances')}</span>
         </button>
 
         {loading ? (
@@ -244,10 +324,10 @@ export function InstanceGroupTree({
           ) : (
             <div className="space-y-2 px-2 py-3">
               <p className="text-xs font-medium text-foreground">{t('instanceGroups.empty')}</p>
-              <p className="text-xs text-muted-foreground">{t('instanceGroups.emptyHint')}</p>
-              <Button type="button" size="xs" variant="outline" onClick={openCreateRoot}>
+              {canWrite && <p className="text-xs text-muted-foreground">{t('instanceGroups.emptyHint')}</p>}
+              {canWrite && <Button type="button" size="xs" variant="outline" onClick={openCreateRoot}>
                 <FolderPlus className="size-3.5" /> {t('instanceGroups.emptyCta')}
-              </Button>
+              </Button>}
             </div>
           )
         ) : (
@@ -265,7 +345,14 @@ export function InstanceGroupTree({
                 onCreateChild={() => openCreateChild(row)}
                 onRename={() => openRename(row)}
                 onDelete={() => setDeleting(row)}
-                onDragEnter={() => setDropTarget(row.id)}
+                canWrite={canWrite}
+                onMove={onMove ? () => setMoving(row) : undefined}
+                dragging={dragging}
+                edge={edge}
+                onDragGroup={() => setDragging(row.id)}
+                onDragEnd={finishDrag}
+                onDropGroup={(side) => dropGroup(row.id, side)}
+                onDragEnter={(side) => { setDropTarget(row.id); setEdge(side) }}
                 onDragLeaveTarget={() => setDropTarget((cur) => (cur === row.id ? null : cur))}
                 onDropInstances={(ids) => void handleDropInstances(row.id, ids)}
               />
@@ -275,8 +362,19 @@ export function InstanceGroupTree({
         )}
       </div>
 
+      {canWrite && onRemove && (selectedIds.length > 0 ? (
+        <GroupSelectionActions groups={groups} groupId={selectedGroupId} ids={selectedIds}
+          onAdd={handleDropInstances} onRemove={removeMembers} busy={submitting} />
+      ) : (
+        <p className="shrink-0 border-t p-2 text-xs leading-5 text-muted-foreground">
+          <span className="max-lg:hidden">{t('grouping.groupTip')}</span>
+          <span className="lg:hidden">{t('instanceGroups.addHint')}</span>
+        </p>
+      ))}
+      {moving && <GroupMoveDialog group={moving} groups={groups} busy={submitting}
+        onClose={() => setMoving(null)} onMove={move} />}
       <DangerConfirm
-        open={!!deleting}
+        open={canWrite && !!deleting}
         title={t('instanceGroups.deleteConfirm', { name: deleting?.name ?? '' })}
         description={t('instanceGroups.deleteNote')}
         confirmLabel={t('common.delete')}
@@ -300,7 +398,7 @@ export function InstanceGroupTree({
             maxLength={128}
           />
           <DialogFooter>
-            <Button variant="outline" onClick={() => setDialog(null)}>
+            <Button variant="outline" disabled={submitting} onClick={() => setDialog(null)}>
               {t('common.cancel')}
             </Button>
             <Button onClick={() => void submitDialog()} disabled={!name.trim() || submitting}>
@@ -324,6 +422,13 @@ function GroupRow({
   onCreateChild,
   onRename,
   onDelete,
+  canWrite,
+  onMove,
+  dragging,
+  edge,
+  onDragGroup,
+  onDragEnd,
+  onDropGroup,
   onDragEnter,
   onDragLeaveTarget,
   onDropInstances,
@@ -337,7 +442,14 @@ function GroupRow({
   onCreateChild: () => void
   onRename: () => void
   onDelete: () => void
-  onDragEnter: () => void
+  canWrite: boolean
+  onMove?: () => void
+  dragging: number | null
+  edge: DropEdge
+  onDragGroup: () => void
+  onDragEnd: () => void
+  onDropGroup: (side: DropEdge) => void
+  onDragEnter: (side: DropEdge) => void
   onDragLeaveTarget: () => void
   onDropInstances: (instanceIds: number[]) => void
 }) {
@@ -348,13 +460,20 @@ function GroupRow({
     if (!raw) return []
     try {
       const parsed = JSON.parse(raw)
-      if (Array.isArray(parsed)) return parsed.filter((x): x is number => typeof x === 'number')
+      if (Array.isArray(parsed)) {
+        return [...new Set(parsed.filter((x): x is number => Number.isSafeInteger(x) && x > 0))]
+      }
     } catch {
       // 非本应用拖拽载荷，忽略
     }
     return []
   }
 
+  const dropEdge = (event: React.DragEvent<HTMLDivElement>): DropEdge => {
+    const { top, height } = event.currentTarget.getBoundingClientRect()
+    const y = event.clientY - top
+    return y < height * 0.25 ? 'before' : y > height * 0.75 ? 'after' : 'inside'
+  }
   const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (e.target !== e.currentTarget) return
     if (e.key === 'Enter') {
@@ -371,30 +490,56 @@ function GroupRow({
     <div
       role="treeitem"
       tabIndex={0}
+      draggable={canWrite && !!onMove}
+      data-group-id={row.id}
       aria-level={row.depth + 1}
       aria-selected={selected}
       aria-expanded={row.hasChildren ? !collapsed : undefined}
       className={cn(
         'group flex items-center gap-1 rounded-md transition-colors',
         selected ? 'bg-accent' : 'hover:bg-accent/50',
-        isDropTarget && 'ring-2 ring-primary ring-inset',
+        dragging === row.id && 'opacity-60',
+        isDropTarget && edge === 'before' && 'border-t-2 border-primary',
+        isDropTarget && edge === 'after' && 'border-b-2 border-primary',
+        isDropTarget && edge === 'inside' && 'bg-primary/10 ring-2 ring-primary ring-inset',
       )}
-      style={{ paddingLeft: Math.min(row.depth, 4) * 12, height: GROUP_TREE_ROW_HEIGHT }}
+      style={{ paddingLeft: Math.min(row.depth * 12, 48), height: GROUP_TREE_ROW_HEIGHT }}
       onKeyDown={handleKeyDown}
-      onDragOver={(e) => {
-        if (e.dataTransfer.types.includes(INSTANCE_DND_MIME)) {
-          e.preventDefault()
-          e.dataTransfer.dropEffect = 'copy'
+      onClick={(event) => {
+        if (event.target === event.currentTarget) onSelect()
+      }}
+      onDragStart={(event) => {
+        if (!canWrite || !onMove) return
+        event.dataTransfer.effectAllowed = 'move'
+        event.dataTransfer.setData(GROUP_DND_MIME, String(row.id))
+        onDragGroup()
+      }}
+      onDragEnd={onDragEnd}
+      onDragOver={(event) => {
+        if (!canWrite) return
+        if (dragging && dragging !== row.id && event.dataTransfer.types.includes(GROUP_DND_MIME)) {
+          event.preventDefault()
+          event.dataTransfer.dropEffect = 'move'
+          onDragEnter(dropEdge(event))
+        } else if (event.dataTransfer.types.includes(INSTANCE_DND_MIME)) {
+          event.preventDefault()
+          event.dataTransfer.dropEffect = 'copy'
+          onDragEnter('inside')
         }
       }}
-      onDragEnter={(e) => {
-        if (e.dataTransfer.types.includes(INSTANCE_DND_MIME)) onDragEnter()
+      onDragLeave={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) onDragLeaveTarget()
       }}
-      onDragLeave={onDragLeaveTarget}
-      onDrop={(e) => {
-        const ids = parseDnd(e)
+      onDrop={(event) => {
+        if (!canWrite) return
+        if (dragging && event.dataTransfer.getData(GROUP_DND_MIME) === String(dragging)) {
+          event.preventDefault()
+          onDropGroup(dropEdge(event))
+          return
+        }
+        const ids = parseDnd(event)
         if (ids.length > 0) {
-          e.preventDefault()
+          event.preventDefault()
           onDropInstances(ids)
         }
       }}
@@ -420,12 +565,18 @@ function GroupRow({
         onClick={onSelect}
         className={cn('flex min-w-0 flex-1 items-center gap-2 py-1.5 text-left text-sm', selected && 'font-medium')}
       >
-        <span className="min-w-0 flex-1 truncate">{row.name}</span>
+        <span className="min-w-0 flex-1 truncate" title={row.name}>{row.name}</span>
         <span className="shrink-0 tabular-nums text-xs opacity-60">{row.instanceCount}</span>
       </Button>
       {/* hover 操作：建子组 / 改名 / 删。原样式宽度只有 px-1（约 20px），
           用 icon-xs 会撑到 24px 推开树行，故一律 invisible + auto 保住原占位。 */}
-      <div className="flex shrink-0 items-center [&_button]:grid [&_button]:size-9 [&_button]:place-items-center [&_button]:rounded-md [&_button:hover]:bg-accent">
+      {canWrite && <div className="flex shrink-0 items-center [&_button]:grid [&_button]:size-9 [&_button]:place-items-center [&_button]:rounded-md [&_button:hover]:bg-accent [@media(hover:hover)]:[&_button]:size-7">
+        {onMove && (
+          <Button type="button" variant="invisible" size="auto" onClick={onMove}
+            aria-label={t('instanceGroups.groupMove')} title={t('instanceGroups.moveHint')} className="px-1 text-muted-foreground hover:text-primary">
+            <Move className="size-3.5" />
+          </Button>
+        )}
         <Button
           type="button"
           variant="invisible"
@@ -459,7 +610,7 @@ function GroupRow({
         >
           <Trash2 className="size-3.5" />
         </Button>
-      </div>
+      </div>}
     </div>
   )
 }

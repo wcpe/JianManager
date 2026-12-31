@@ -1,5 +1,6 @@
-import { useEffect, useRef, type ReactNode } from 'react'
+import { useLayoutEffect, useRef, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
+import { usePhoneScreen } from '@/lib/hooks/use-narrow-workspace'
 import { Copy, History } from 'lucide-react'
 import { copyToClipboard } from '@/lib/shared/clipboard'
 import type { LogEntry } from '@/lib/console/console-log-types'
@@ -54,10 +55,23 @@ export function StoppedLogsView({
   // 后端按 time DESC 返回（最新在前）；正序展示（旧→新）贴近终端，最新在底部。
   const entries = rawEntries ? rawEntries.slice().reverse() : []
   const bodyRef = useRef<HTMLDivElement>(null)
-  useEffect(() => {
-    // 加载后滚到底部（最新日志），贴近终端体验。
-    if (bodyRef.current) bodyRef.current.scrollTop = bodyRef.current.scrollHeight
-  }, [entries.length])
+  const follow = useRef(true)
+  const phone = usePhoneScreen()
+  useLayoutEffect(() => {
+    follow.current = true
+  }, [instanceId])
+  useLayoutEffect(() => {
+    const body = bodyRef.current
+    if (!body) return
+    // 展开指标、改变窗口高度或横竖屏切换后，只有本来就在看末行的用户才跟随。
+    const revealLatest = () => {
+      if (follow.current && body.clientHeight > 0) body.scrollTop = body.scrollHeight
+    }
+    revealLatest()
+    const observer = new ResizeObserver(revealLatest)
+    observer.observe(body)
+    return () => observer.disconnect()
+  }, [instanceId, entries.length])
 
   // 复制走统一入口（含 HTTP 非安全上下文的 execCommand 兜底），成功/失败都给回执。
   const copyAll = async () => {
@@ -73,10 +87,12 @@ export function StoppedLogsView({
     // h-full：起本视图与命令栏同处一个 flex 列中，不撑满就会在自己下方留一大片空白。
     <div
       data-testid="stopped-logs-view"
-      className="flex h-full min-h-0 flex-col rounded-lg bg-[var(--terminal-bg)] text-[var(--terminal-fg)] sm:min-h-[400px]"
+      className="flex h-full min-h-0 flex-col rounded-lg bg-[var(--terminal-bg)] text-[var(--terminal-fg)]"
     >
       <div className="flex items-center justify-between gap-2 border-b border-[var(--terminal-border)] px-3 py-1.5 text-xs">
-        <span className="truncate text-[var(--terminal-fg)]">{t('instanceDetail.stoppedShowingHistory', { status })}</span>
+        <span className="truncate text-[var(--terminal-fg)]" title={t('instanceDetail.stoppedShowingHistory', { status })}>
+          {phone ? t('instanceOps.history') : t('instanceDetail.stoppedShowingHistory', { status })}
+        </span>
         <div className="flex shrink-0 items-center gap-3">
           <Button
             type="button"
@@ -115,7 +131,12 @@ export function StoppedLogsView({
           {t(noticeKey)}
         </div>
       )}
-      <div ref={bodyRef} className="min-h-0 flex-1 overflow-auto p-2 font-mono text-xs leading-relaxed text-[var(--terminal-fg)]">
+      <div ref={bodyRef} data-testid="stopped-logs-body"
+        className="min-h-0 flex-1 overflow-auto overscroll-contain p-2 font-mono text-xs leading-relaxed text-[var(--terminal-fg)]"
+        onScroll={({ currentTarget: body }) => {
+          if (body.clientHeight > 0) follow.current = body.scrollHeight - body.scrollTop - body.clientHeight <= 2
+        }}
+      >
         {isLoading ? (
           <p className="text-[var(--terminal-subtle)]">{t('common.loading')}</p>
         ) : errorKey && entries.length === 0 ? (

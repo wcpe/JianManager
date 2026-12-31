@@ -9,6 +9,7 @@ import { instanceQueryOptions, useInstance, useInstanceLifecyclePending, useStar
 import { useNodes } from '@/api/nodes'
 import { instanceLifecycleControls } from '@/lib/instances/instance-lifecycle-status'
 import { useOnlinePlayers } from '@/api/players'
+import { useInstanceMetrics } from '@/api/metrics'
 import { useTerminalToken } from '@/api/terminal'
 import { usePermissionsStore } from '@/stores/permissions'
 import { useConsoleHistory } from '@/lib/console/console-history'
@@ -23,6 +24,7 @@ export type TerminalPaneProps = Omit<
   TerminalPanePropsFull,
   | 'status'
   | 'instanceName'
+  | 'focusMetrics'
   | 'fetchToken'
   | 'onStartInstance'
   | 'isStarting'
@@ -47,19 +49,18 @@ export default function TerminalPane({ instanceId, ...rest }: TerminalPaneProps)
   const { t } = useTranslation()
   const client = useQueryClient()
   const { data: detail } = useInstance(instanceId)
+  // 专注视图沿用实例详情的指标缓存，不为隐藏面板或分屏追加轮询。
+  const { data: focusMetrics } = useInstanceMetrics(instanceId, false)
   const instance = detail?.id === instanceId ? detail : undefined
   const status = instance?.status ?? ''
-  const isStopped = status === 'STOPPED'
   // 切换实例时不沿用上一台的确认框，即使两台都处于停机状态。
   const [confirmId, setConfirmId] = useState<number | null>(null)
-  // 仅在状态已知且非完全停机时请求 token：STOPPED 与状态未知都不发起 WS。
-  const canAttach = !!status && !isStopped
-  const { isLoading, error, refetch } = useTerminalToken(instanceId, 'write', canAttach)
-  // 一次性 token 首连即被 CP 消费失效，重连必须现取新 token——故暴露拉取回调而非静态 token。
+  // 会话管理器只在确实连接时取一次性凭据。禁止提前预取，以免首连两次签发且重取时卸载终端。
+  const { refetch } = useTerminalToken(instanceId, 'write', false)
   const fetchToken = useCallback(async () => {
     const result = await refetch()
     const data = result.data
-    if (!data?.wsUrl || !data.token) {
+    if (result.isError || !data?.wsUrl || !data.token) {
       throw new Error(result.error instanceof Error ? result.error.message : '获取终端令牌失败')
     }
     return { wsUrl: data.wsUrl, token: data.token }
@@ -99,9 +100,8 @@ export default function TerminalPane({ instanceId, ...rest }: TerminalPaneProps)
         {...rest}
         status={status}
         instanceName={instance?.name}
+        focusMetrics={status === 'RUNNING' ? focusMetrics : undefined}
         fetchToken={fetchToken}
-        isTokenLoading={isLoading}
-        tokenError={error ? (error as Error).message : undefined}
         onStartInstance={canStart ? () => setConfirmId(instanceId) : undefined}
         isStarting={startInstance.isPending}
         canAccessTerminal={canAccessTerminal}

@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { renderWithProviders } from '@/test/render'
 import { loginMockUser } from '@/test/auth'
-import { mockInject } from '@jianmanager/devmock/inject'
+import { clearInjections, mockInject } from '@jianmanager/devmock/inject'
 import { server } from '@jianmanager/devmock/server'
 import { API } from '@jianmanager/devmock/api'
 import { useConsoleStore } from '@/stores/console'
@@ -739,6 +739,9 @@ describe('InstancesPage（mock 假后端）', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('服务器列表加载失败')
     expect(screen.queryByText('暂无实例')).not.toBeInTheDocument()
     expect(screen.queryByText('survival-1')).not.toBeInTheDocument()
+    clearInjections()
+    fireEvent.click(screen.getByRole('button', { name: '重试' }))
+    expect(await screen.findByText('survival-1')).toBeInTheDocument()
   })
 
   /** 

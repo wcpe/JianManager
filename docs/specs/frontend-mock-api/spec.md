@@ -200,16 +200,9 @@ test: {
 
 ### 3.7 mock 模式开关（FR-196）
 
-```ts
-// main.tsx（挂载前）
-async function enableMocking() {
-  if (!import.meta.env.VITE_MOCK) return
-  const { worker } = await import('@/mocks/browser')
-  await worker.start({ onUnhandledFrame: 'bypass' })
-}
-enableMocking().then(() => { /* createRoot(...).render(...) 原逻辑 */ })
-```
-mock 模式下 seed 一次（`browser.ts` 启动时 `seedAll()`），并可挂一个极简 dev 控制台 API（`window.__mock.inject(...)`）切错误，非必须。
+Vite 使用字符串开关。`pnpm --filter control-plane-web dev:mock` 默认开启模拟模式。普通开发和正式构建默认使用 `"0"`，请求发往真实面板。显式设置 `VITE_MOCK` 时，只有 `"1"` 会启用模拟后端和请求路径记录。`"0"`、`"false"` 和空字符串均关闭。
+
+`api/mock-startup.ts` 导出的 `mockEnabled` 由 `import.meta.env.VITE_MOCK === '1'` 决定。`main.tsx` 的模拟数据与控制面板加载、`api/client.ts` 的请求记录共用这个开关。模拟模式下首批 API 请求等待 Service Worker 就绪。默认生产入口不加载这些模块，也不向 `window` 追加请求路径。
 
 ### 3.8 实时流仿真（FR-198）
 

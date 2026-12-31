@@ -43,25 +43,27 @@ function polyfillRadixPointer() {
  * （`onSelect` 里 preventDefault），连点多项时若不清场，Radix 会把页面其余部分
  * 标成 aria-hidden，下一次 `findByRole` 就找不到「显示」按钮。
  */
+async function openDisplayMenu(user: ReturnType<typeof userEvent.setup>) {
+  polyfillRadixPointer()
+  await user.keyboard('{Escape}')
+  // 用工具栏的标题定位，避免每轮切换都为整页实例的操作按钮计算可访问名称。
+  const trigger = await screen.findByTitle('显示', { selector: 'button' })
+  expect(trigger).toHaveRole('button')
+  expect(trigger).toHaveAccessibleName('显示')
+  await user.click(trigger)
+  return within(await screen.findByRole('menu'))
+}
+
 async function pickFromDisplayMenu(user: ReturnType<typeof userEvent.setup>, itemLabel: string) {
-  polyfillRadixPointer()
-  await user.keyboard('{Escape}')
-  await user.click(await screen.findByRole('button', { name: '显示' }))
-  await user.click(await screen.findByRole('menuitem', { name: itemLabel }))
+  const menu = await openDisplayMenu(user)
+  await user.click(await menu.findByRole('menuitem', { name: itemLabel }))
 }
 
-/** 
- * 打开「显示」菜单并选中某个分组维度（原先是工具栏上的独立 combobox）。
- * 分组维度是单选组（radio group），故按 menuitemradio 查询。
- */
 async function pickDimension(user: ReturnType<typeof userEvent.setup>, optionLabel: string) {
-  polyfillRadixPointer()
-  await user.keyboard('{Escape}')
-  await user.click(await screen.findByRole('button', { name: '显示' }))
-  await user.click(await screen.findByRole('menuitemradio', { name: optionLabel }))
+  const menu = await openDisplayMenu(user)
+  await user.click(await menu.findByRole('menuitemradio', { name: optionLabel }))
 }
 
-/** 读取当前可见的分组头行标签（保持 DOM 顺序，末尾即「未分组」位置）。 */
 function groupLabels(): string[] {
   const table = screen.getByTestId('instances-table-virtual')
   return within(table)

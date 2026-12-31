@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useTranslation } from 'react-i18next'
-import { GripVertical, Settings2 } from 'lucide-react'
+import { ChevronDown, ChevronUp, GripVertical, Settings2 } from 'lucide-react'
 
 import { cn } from '@jianmanager/ui'
 import { Button } from '@jianmanager/ui/components/button'
@@ -98,6 +98,15 @@ export function InstanceTabSettingsPopover({
     onTabOrderChange([...visibleOrder, ...hiddenOrder])
   }
 
+  const stepTab = (tab: TabKey, step: number) => {
+    const index = currentOrder.indexOf(tab)
+    const target = index + step
+    if (target < 0 || target >= currentOrder.length) return
+    const next = [...currentOrder]
+    next.splice(index, 1)
+    next.splice(target, 0, tab)
+    onTabOrderChange([...next, ...tabOrder.filter((key) => !visibleTabs.includes(key))])
+  }
   const remainingOrder = drag ? currentOrder.filter((tab) => tab !== drag.tab) : currentOrder
   const dropBeforeTab = drag && drag.moved && drag.dropIndex < remainingOrder.length
     ? remainingOrder[drag.dropIndex]
@@ -154,7 +163,7 @@ export function InstanceTabSettingsPopover({
           aria-label={t('serverConsole.tabSettings', '页签设置')}
           title={t('serverConsole.tabSettings', '页签设置')}
           data-testid="instance-tab-settings"
-          className="flex h-7 shrink-0 items-center gap-1 rounded px-2 text-[11px] text-muted-foreground hover:bg-accent/60 hover:text-foreground"
+          className="flex h-7 shrink-0 items-center gap-1 max-sm:size-9 max-sm:justify-center rounded px-2 text-[11px] text-muted-foreground hover:bg-accent/60 hover:text-foreground"
         >
           <Settings2 className="size-3.5" />
         </Button>
@@ -191,7 +200,8 @@ export function InstanceTabSettingsPopover({
                     data-index={index}
                     data-testid={`instance-tab-setting-row-${tab}`}
                     onPointerDown={(event) => {
-                      if (event.button !== 0 || dragRef.current) return
+                      if (event.button !== 0 || dragRef.current || (event.target as Element).closest('button')) return
+                      if (window.innerWidth < 640 && event.pointerType === 'touch' && !(event.target as Element).closest('[data-grip]')) return
                       const { pointerId } = event
                       event.preventDefault()
                       const centers = computeDropCenters(tab)
@@ -226,12 +236,14 @@ export function InstanceTabSettingsPopover({
                       window.addEventListener('blur', onBlur)
                     }}
                     className={cn(
-                      'flex cursor-grab touch-none select-none items-center gap-1.5 rounded-md px-1.5 py-1 text-xs transition-colors hover:bg-accent/60',
+                      'flex cursor-grab touch-pan-y select-none sm:touch-none items-center gap-1.5 rounded-md px-1.5 py-1 text-xs transition-colors hover:bg-accent/60',
                       dragging && drag?.moved && 'border border-dashed border-primary/40 bg-primary/5 opacity-35',
                       dragging && !drag?.moved && 'bg-accent/60',
                     )}
                   >
-                    <GripVertical className="size-3 shrink-0 text-muted-foreground/40" aria-hidden />
+                    <span data-grip className="inline-flex size-6 shrink-0 touch-none items-center justify-center">
+                      <GripVertical className="size-3.5 text-muted-foreground" aria-hidden />
+                    </span>
                     <Icon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
                     <span className="min-w-0 flex-1 truncate">{label}</span>
                     {tab === activeTab && (
@@ -239,6 +251,14 @@ export function InstanceTabSettingsPopover({
                         {t('serverConsole.tabCurrent', '当前')}
                       </span>
                     )}
+                    <Button variant="ghost" size="icon-sm" disabled={index === 0}
+                      aria-label={t('instanceOps.moveTabUp', { name: label })} onClick={() => stepTab(tab, -1)}>
+                      <ChevronUp className="size-4" />
+                    </Button>
+                    <Button variant="ghost" size="icon-sm" disabled={index === currentOrder.length - 1}
+                      aria-label={t('instanceOps.moveTabDown', { name: label })} onClick={() => stepTab(tab, 1)}>
+                      <ChevronDown className="size-4" />
+                    </Button>
                   </div>
                 </div>
               )

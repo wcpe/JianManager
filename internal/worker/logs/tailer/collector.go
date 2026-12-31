@@ -18,6 +18,9 @@ type Line struct {
 	Content []byte
 	// Identity 是文件身份（供上层区分“同一源的不同文件”）。
 	Identity FileIdentity
+	// 文件中的半开字节区间，覆盖整条聚合事件。归档使用解压后的字节位置。
+	RecordStart int64
+	RecordEnd   int64
 }
 
 // Sink 是采集器的输出端。
@@ -317,21 +320,10 @@ func (c *Collector) readOnce(ctx context.Context) error {
 		return nil
 	}
 
-	emit := func(path string, identity FileIdentity, text string) error {
-		batch = append(batch, Line{Path: path, Content: []byte(text), Identity: identity})
+	emit := func(line Line) error {
+		batch = append(batch, line)
 		if len(batch) >= c.batchSize {
 			return flush()
-		}
-		return nil
-	}
-
-	// 把一行经过多行聚合后交出（可能一条都不交，也可能交多条）。
-	feed := func(path string, identity FileIdentity, line []byte) error {
-		agg := c.aggregatorFor(identity)
-		for _, ev := range agg.Add(string(line)) {
-			if err := emit(path, identity, ev); err != nil {
-				return err
-			}
 		}
 		return nil
 	}
@@ -340,24 +332,24 @@ func (c *Collector) readOnce(ctx context.Context) error {
 	for _, h := range hs {
 		// 截断检测：文件被清空重写时 offset 失效，必须重置。
 		if truncated, err := h.DetectTruncation(); err == nil && truncated {
+			// 已截断的文件重新从零起算，不能把旧事件的位点带入下一段。
+			c.flushHarvester(ctx, h)
 			slog.Warn("tailer: 检测到文件被截断，从头重读", "path", h.Path())
 		}
 		identity := h.Identity()
 		path := h.Path()
+		agg := c.aggregatorFor(identity)
 		_, readErr := h.ReadLines(func(line []byte) error {
-			return feed(path, identity, line)
+			return agg.addRecord(Line{Path: path, Identity: identity, Content: line, RecordStart: h.lineStart, RecordEnd: h.Offset()}, emit)
 		})
 		if readErr != nil {
 			return fmt.Errorf("tailer: 读 %s: %w", path, readErr)
 		}
 		// 多行超时：源静默后，缓冲里最后一条事件只能靠超时收起。
 		// 不做这件事的后果是「offset 已推进，但那段时间的数据在查询侧不存在」。
-		agg := c.aggregatorFor(identity)
 		if agg.Due(now) {
-			for _, ev := range agg.Flush() {
-				if err := emit(path, identity, ev); err != nil {
-					return err
-				}
+			if err := agg.flushRecords(path, identity, emit); err != nil {
+				return err
 			}
 		}
 		// 每读完一个文件就更新它的位点。
@@ -434,7 +426,7 @@ func (c *Collector) aggregatorFor(identity FileIdentity) *MultilineAggregator {
 // registry 记的是 (identity → offset)，而 gz 读完后的 offset 就是解压字节数，
 // 下次仍然“看起来没读完”（文件大小对不上）。用一个进程内集合标记“这份归档已处理过”
 // 语义更直白；代价是重启后会重读一遍（重复但不会丢，且 gz 是历史归档、重读量有限）。
-func (c *Collector) readGzOnce(ctx context.Context, emit func(string, FileIdentity, string) error, flush func() error) error {
+func (c *Collector) readGzOnce(ctx context.Context, emit func(Line) error, flush func() error) error {
 	files, err := c.cfg.ScanGzip()
 	if err != nil {
 		return err
@@ -461,16 +453,15 @@ func (c *Collector) readGzOnce(ctx context.Context, emit func(string, FileIdenti
 		// 每份归档独立聚合，完成的事件直接输出，不能再次喂回聚合器。
 		agg := NewMultilineAggregator(c.cfg.Multiline, c.cfg.MultilineTimeout)
 		var sendErr error
+		var offset int64
 		readErr := g.ReadAll(func(line []byte) error {
 			if sendErr = ctx.Err(); sendErr != nil {
 				return sendErr
 			}
-			for _, event := range agg.Add(string(line)) {
-				if sendErr = emit(f.Path, f.Identity, event); sendErr != nil {
-					return sendErr
-				}
-			}
-			return nil
+			record := Line{Path: f.Path, Identity: f.Identity, Content: line, RecordStart: offset, RecordEnd: g.Bytes()}
+			offset = record.RecordEnd
+			sendErr = agg.addRecord(record, emit)
+			return sendErr
 		})
 		lines := g.Lines()
 		_ = g.Close()
@@ -482,13 +473,11 @@ func (c *Collector) readGzOnce(ctx context.Context, emit func(string, FileIdenti
 			slog.Error("tailer: gz 归档读取中断（已投递的行不回退，该归档视为不完整）",
 				"path", f.Path, "lines", lines, "error", readErr)
 		}
-		for _, event := range agg.Flush() {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			if err := emit(f.Path, f.Identity, event); err != nil {
-				return err
-			}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := agg.flushRecords(f.Path, f.Identity, emit); err != nil {
+			return err
 		}
 		c.mu.Lock()
 		c.retiredDropped += agg.Dropped()
@@ -525,16 +514,14 @@ func (c *Collector) flushHarvester(ctx context.Context, h *Harvester) {
 		agg = NewMultilineAggregator(c.cfg.Multiline, c.cfg.MultilineTimeout)
 	}
 	var rows []Line
-	appendRows := func(events []string) {
-		for _, event := range events {
-			rows = append(rows, Line{Path: h.Path(), Content: []byte(event), Identity: identity})
-		}
+	collect := func(row Line) error {
+		rows = append(rows, row)
+		return nil
 	}
 	_ = h.FlushPending(func(line []byte) error {
-		appendRows(agg.Add(string(line)))
-		return nil
+		return agg.addRecord(Line{Path: h.Path(), Identity: identity, Content: line, RecordStart: h.lineStart, RecordEnd: h.Offset()}, collect)
 	})
-	appendRows(agg.Flush())
+	_ = agg.flushRecords(h.Path(), identity, collect)
 	c.mu.Lock()
 	c.retiredDropped += agg.Dropped()
 	c.mu.Unlock()

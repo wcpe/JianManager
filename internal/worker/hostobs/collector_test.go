@@ -2,10 +2,15 @@ package hostobs
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
 	"github.com/shirou/gopsutil/v4/disk"
+	"github.com/shirou/gopsutil/v4/process"
+	"github.com/stretchr/testify/require"
 )
 
 // 主机级观测采集。
@@ -13,6 +18,35 @@ import (
 // 这些用例只测「不依赖真实主机」的部分：节流归一化、伪文件系统过滤、
 // 失败降级、TopN 选取。真实采集由真机验收覆盖（CI 上 /var 未必独立分区，
 // 拿真实主机做断言会得到与环境耦合的脆弱用例）。
+
+// 15 字节的内核名称不能由进程参数补全。
+func TestProcessSampleUsesOnlyKernelName(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux procfs")
+	}
+	root := t.TempDir()
+	t.Setenv("HOST_PROC", root)
+	dir := filepath.Join(root, "101")
+	require.NoError(t, os.Mkdir(dir, 0700))
+	const comm = "example-workloa" // Linux 进程短名恰好达到 15 字节
+	for filename, value := range map[string]string{
+		"comm":    comm + "\n",
+		"status":  "Name:\t" + comm + "\n",
+		"cmdline": "example-workload --mode=test\x00",
+	} {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, filename), []byte(value), 0600))
+	}
+	c := New(Options{})
+	c.processes = func() ([]*process.Process, error) { return []*process.Process{{Pid: 101}}, nil }
+	got, err := c.collectProcesses(t.Context())
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	require.Equal(t, comm, got[0].Comm)
+	require.NoError(t, os.Remove(filepath.Join(dir, "comm")))
+	got, err = c.collectProcesses(t.Context())
+	require.NoError(t, err)
+	require.Empty(t, got, "读取 comm 失败时应跳过该进程，不能退回到命令行")
+}
 
 // TestNew_NormalizesInterval 采集间隔有 10s 硬下限。
 //

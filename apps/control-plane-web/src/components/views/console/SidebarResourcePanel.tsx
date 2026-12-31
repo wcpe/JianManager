@@ -1642,7 +1642,7 @@ export function SidebarResourcePanel({
     : undefined
 
   return (
-    <div data-testid="sidebar-resource-panel" className="flex min-h-0 flex-1 flex-col">
+    <div data-testid="sidebar-resource-panel" className="relative flex min-h-0 flex-1 flex-col">
       {/* 一行工具条：搜索 + 状态筛选 + 分组方式（唯一的维度选择）。 */}
       <div data-slot="sidebar-resource-toolbar" className="mx-[9px] mb-[7px] mt-[10px] flex items-center gap-[4px]">
         <div className="relative min-w-0 flex-1">
@@ -3238,7 +3238,10 @@ function PinnedZone({
         className={cn(
           'mx-[9px] mb-[4px] shrink-0 rounded-md transition-colors',
           active ? 'bg-primary/10 ring-1 ring-primary/40 ring-inset' : 'bg-muted/30',
-          placeholder && 'flex h-[56px] items-center justify-center border border-dashed border-primary/40 bg-primary/5',
+          // 空置顶区覆盖工具栏。开始拖动时插入占位行会把指针下的首行推走，误触置顶。
+          placeholder
+            ? 'absolute inset-x-0 top-1.5 z-20 flex h-9 items-center justify-center border border-dashed border-primary/60 bg-card shadow-sm'
+            : 'max-h-[36%] overflow-y-auto overscroll-contain',
         )}
       >
         {placeholder ? (
@@ -3272,7 +3275,7 @@ function PinnedZone({
           })
     )}
       </div>
-      <div data-testid="sidebar-pinned-divider" className="mx-[9px] my-[6px] h-px bg-border" />
+      <div data-testid="sidebar-pinned-divider" className={cn('mx-[9px] my-[6px] h-px bg-border', placeholder && 'hidden')} />
     </>
   )
 }
@@ -3616,9 +3619,9 @@ function ServerRowImpl({
                 </span>
               </Button>
             </HoverCardTrigger>
-            <HoverCardContent>
+            {draggingId == null && <HoverCardContent>
               <ServerPeekCard row={row} nodeLabel={nodeLabel} metrics={metrics} />
-            </HoverCardContent>
+            </HoverCardContent>}
           </HoverCard>
           <DropdownMenu>
             <DropdownMenuTrigger asChild>

@@ -201,7 +201,7 @@ export function GenericConfigSegment({
   )
   const list = <FileList files={files} active={active} dirty={dirty} onSelect={select} />
   return (
-    <div data-testid="config-segment" className="@container/config flex min-w-0 flex-col overflow-hidden rounded-md border bg-card text-card-foreground shadow-xs">
+    <div data-testid="config-segment" className="@container/config flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-md border bg-card text-card-foreground shadow-xs">
       {isError && (
         <div role="alert" className="flex items-center justify-center gap-2 p-3 text-sm text-destructive">
           {t('config2.discoverFailed', '加载配置文件列表失败')}
@@ -215,7 +215,7 @@ export function GenericConfigSegment({
         </p>
       )}
       {files.length || active ? (
-        <div className="flex h-[clamp(26rem,calc(100dvh-16rem),60rem)] min-w-0">
+        <div className="flex min-h-0 min-w-0 flex-1">
           <aside aria-label={t('config2.title')} className="hidden min-h-0 w-[clamp(11rem,24%,15.5rem)] shrink-0 flex-col border-r bg-muted/25 px-1 py-2 @2xl/config:flex">
             {list}
           </aside>
@@ -233,7 +233,7 @@ export function GenericConfigSegment({
           role="status"
           aria-label={t('common.loading')}
           data-testid="config-loading-skeleton"
-          className="flex h-[clamp(26rem,calc(100dvh-16rem),60rem)] min-w-0"
+          className="flex min-h-0 min-w-0 flex-1"
         >
           <span className="sr-only">{t('common.loading')}</span>
           <div className="hidden w-[clamp(11rem,24%,15.5rem)] shrink-0 flex-col gap-2 border-r bg-muted/25 px-3 py-3 @2xl/config:flex">

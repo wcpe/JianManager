@@ -24,8 +24,11 @@ func lifecycleQuery(db *gorm.DB, i *model.Instance) *gorm.DB {
 }
 
 func beginLifecycle(db *gorm.DB, i *model.Instance, target model.InstanceStatus, budget time.Duration) error {
+	if err := importReady(i); err != nil {
+		return err
+	}
 	changes := map[string]any{"lifecycle_revision": gorm.Expr("lifecycle_revision + 1"), "lifecycle_deadline_at": nil,
-		"status": target, "status_reason": "", "status_reason_source": "", "lifecycle": nil}
+		"status": target, "status_reason": "", "status_reason_source": "", "lifecycle": nil, "p_id": 0}
 	if i.Lifecycle != nil && budget > 0 {
 		changes["lifecycle"] = cpgrpc.LifecycleJSON(&model.InstanceLifecycle{
 			Business: "unknown", Wrapper: "unknown", InFlight: true, ConfirmedAtMs: i.Lifecycle.ConfirmedAtMs,
@@ -93,6 +96,9 @@ func saveLifecycleWithLogger(db *gorm.DB, i *model.Instance, updates map[string]
 
 func lifecycleChanges(state model.InstanceStatus, reason string) map[string]any {
 	updates := map[string]any{"status": state, "status_reason": reason, "status_reason_source": ""}
+	if state != model.InstanceStatusRunning {
+		updates["p_id"] = 0
+	}
 	if !transientLifecycle(state) {
 		updates["lifecycle_deadline_at"] = nil
 		updates["lifecycle"] = nil
@@ -200,7 +206,7 @@ func (s *InstanceService) recheckLifecycle(ctx context.Context, id uint, dueAt t
 	if err != nil {
 		return nil, err
 	}
-	if i.Status == model.InstanceStatusDamaged || (!dueAt.IsZero() && !lifecycleDue(i, dueAt)) {
+	if i.ImportState != "" || i.Status == model.InstanceStatusDamaged || (!dueAt.IsZero() && !lifecycleDue(i, dueAt)) {
 		return i, nil
 	}
 	s.operationLocksMu.Lock()

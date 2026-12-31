@@ -80,21 +80,7 @@ function Sparkline({ values, className }: { values: Spark; className?: string })
   )
 }
 
-
-
-
-/**
- * 服务器健康度：单格呈现「一句话结论 + 四指标迷你趋势」，悬浮展开完整四图。
- *
- * 【为什么合并成一项】原先行内占三列（实时指标 / 活跃度 / 心跳），每列又是一到两行，
- * 合计吃掉约 300px 宽、64px 高——一屏能看的实例数被压缩到十几个。
- * 而运维扫表时真正要回答的是「这台健不健康」，不是「CPU 是 55% 还是 56%」：
- * 后者是**悬浮才需要**的细节。故收敛为一个健康度格子，其余信息放进悬浮面板。
- *
- * 【健康度怎么算】不是新造指标，而是把已有读数按最差项归一：
- * TPS 停摆 / 玩家掉零 / CPU 打满 / 内存吃紧，任一触发即降级。
- * 判据集中在本文件，避免与 StatusBadge 的状态色各说一套。
- */
+/** 服务健康按已有的进程与 TPS 读数判断，在线人数仅用于趋势展示。 */
 export type HealthLevel = 'success' | 'warning' | 'danger' | 'neutral'
 
 /**
@@ -158,11 +144,10 @@ function healthLevelOf(metrics: HealthMetrics | undefined, running: boolean): He
   if (!hasData) return 'neutral'
   const cpu = metrics.cpuPct ?? null
   const tps = metrics.tps ?? null
-  const players = metrics.players ?? null
   if (cpu != null && cpu >= 90) return 'danger'
   if (tps != null && tps <= 0) return 'danger'
   if (cpu != null && cpu >= 80) return 'warning'
-  if (players != null && players === 0) return 'warning'
+  // 在线人数为零是正常的空服状态。
   return 'success'
 }
 

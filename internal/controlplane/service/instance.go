@@ -592,17 +592,23 @@ const (
 
 // instanceSortColumns 把排序参数白名单映射到列名（防 SQL 注入；非法值回退 name）。
 var instanceSortColumns = map[string]string{
-	"name":      "instances.name",
-	"status":    "instances.status",
-	"createdAt": "instances.created_at",
-	"nodeId":    "instances.node_id",
+	"name":       "instances.name",
+	"status":     "instances.status",
+	"createdAt":  "instances.created_at",
+	"nodeId":     "instances.node_id",
+	"serverPort": "instances.server_port",
+	"role":       "instances.role",
 }
 
 // InstanceSearchParams 分页搜索参数。嵌 InstanceFilter 复用多维筛选，
 // 另加自由文本 Query（名称子串）、Sort/Order、Page/PageSize。
 type InstanceSearchParams struct {
 	InstanceFilter
-	Query string
+	// 组织目录（含后代）和用户组、网络群组是三个独立维度。
+	InstanceGroupID *uint
+	ProcessType     model.ProcessType
+	SearchNodes     bool `json:"-"`
+	Query           string
 	// UUID 按实例 uuid 精确查。
 	//
 	// 用途：前端持有的是 URL 里的实例 uuid（下钻深链 `?instance=<uuid>`），但下游接口要的是
@@ -681,8 +687,11 @@ func applySearchFilters(q *gorm.DB, p InstanceSearchParams) *gorm.DB {
 			Where("network_members.network_id = ?", *p.NetworkID)
 	}
 	q = filterInstanceTags(q, p.Env, p.Tag)
-	if query := strings.TrimSpace(p.Query); query != "" {
-		q = q.Where("instances.name LIKE ?", "%"+query+"%")
+	if p.ProcessType != "" {
+		q = q.Where("instances.process_type = ?", p.ProcessType)
+	}
+	if value := strings.TrimSpace(p.Query); value != "" {
+		q = matchWorkspaceKeyword(q, value, p.SearchNodes)
 	}
 	return q
 }
@@ -692,6 +701,19 @@ func applySearchFilters(q *gorm.DB, p InstanceSearchParams) *gorm.DB {
 // GroupInstance.InstanceID 唯一，JOIN 不产重复行，故 Count 计数准确。
 func (s *InstanceService) scopedBase(scope []uint, p InstanceSearchParams) *gorm.DB {
 	q := applySearchFilters(s.db.Model(&model.Instance{}), p)
+	if p.InstanceGroupID != nil {
+		ids, err := NewInstanceGroupService(s.db).subtreeGroupIDs(*p.InstanceGroupID)
+		if errors.Is(err, ErrInstanceGroupNotFound) {
+			return q.Where("1 = 0")
+		}
+		if err != nil {
+			q.AddError(err)
+			return q
+		}
+		// 只把组织节点 ID 带入子查询。成员可重复挂载，不能 JOIN 放大分页与聚合计数。
+		q = q.Where("instances.id IN (?)", s.db.Model(&model.InstanceGroupMember{}).
+			Select("instance_id").Where("group_id IN ?", ids))
+	}
 	if p.AllowedInstanceIDs != nil {
 		q = q.Where("instances.id IN ?", p.AllowedInstanceIDs)
 	}
@@ -775,14 +797,16 @@ func (s *InstanceService) SearchInstances(scope []uint, p InstanceSearchParams) 
 		return []model.Instance{}, 0, nil
 	}
 
+	// Session 让总数和明细共享已解析的筛选范围，且不互相继承分页或排序条件。
+	base := s.scopedBase(scope, p).Session(&gorm.Session{})
 	var total int64
-	if err := s.scopedBase(scope, p).Count(&total).Error; err != nil {
+	if err := base.Count(&total).Error; err != nil {
 		return nil, 0, fmt.Errorf("统计实例数失败: %w", err)
 	}
 
 	col := instanceSortColumns[p.Sort]
 	var items []model.Instance
-	if err := s.scopedBase(scope, p).
+	if err := base.
 		Order(col + " " + p.Order + ", instances.id asc").
 		Limit(p.PageSize).Offset((p.Page - 1) * p.PageSize).
 		Find(&items).Error; err != nil {
@@ -802,7 +826,7 @@ func (s *InstanceService) AggregateInstances(scope []uint, p InstanceSearchParam
 	// 预置全枚举键为 0，前端 chip 不缺键。
 	for _, st := range []model.InstanceStatus{
 		model.InstanceStatusStopped, model.InstanceStatusStarting, model.InstanceStatusRunning,
-		model.InstanceStatusStopping, model.InstanceStatusCrashed,
+		model.InstanceStatusStopping, model.InstanceStatusCrashed, model.InstanceStatusDamaged,
 	} {
 		agg.ByStatus[string(st)] = 0
 	}
@@ -826,12 +850,14 @@ func (s *InstanceService) AggregateInstances(scope []uint, p InstanceSearchParam
 		Cnt int64  `gorm:"column:cnt"`
 	}
 
-	if err := s.scopedBase(scope, p).Count(&agg.Total).Error; err != nil {
+	// 每个维度独立聚合，整个请求只读一次分组目录。
+	base := s.scopedBase(scope, p).Session(&gorm.Session{})
+	if err := base.Count(&agg.Total).Error; err != nil {
 		return agg, fmt.Errorf("统计实例总数失败: %w", err)
 	}
 
 	var statusRows []countRow
-	if err := s.scopedBase(scope, p).Select("instances.status as grp, count(*) as cnt").
+	if err := base.Select("instances.status as grp, count(*) as cnt").
 		Group("instances.status").Scan(&statusRows).Error; err != nil {
 		return agg, fmt.Errorf("按状态聚合失败: %w", err)
 	}
@@ -840,7 +866,7 @@ func (s *InstanceService) AggregateInstances(scope []uint, p InstanceSearchParam
 	}
 
 	var roleRows []countRow
-	if err := s.scopedBase(scope, p).Select("instances.role as grp, count(*) as cnt").
+	if err := base.Select("instances.role as grp, count(*) as cnt").
 		Group("instances.role").Scan(&roleRows).Error; err != nil {
 		return agg, fmt.Errorf("按角色聚合失败: %w", err)
 	}
@@ -849,7 +875,7 @@ func (s *InstanceService) AggregateInstances(scope []uint, p InstanceSearchParam
 	}
 
 	var ptRows []countRow
-	if err := s.scopedBase(scope, p).Select("instances.process_type as grp, count(*) as cnt").
+	if err := base.Select("instances.process_type as grp, count(*) as cnt").
 		Group("instances.process_type").Scan(&ptRows).Error; err != nil {
 		return agg, fmt.Errorf("按进程类型聚合失败: %w", err)
 	}
@@ -857,7 +883,7 @@ func (s *InstanceService) AggregateInstances(scope []uint, p InstanceSearchParam
 		agg.ByProcessType[r.Grp] = r.Cnt
 	}
 
-	if err := s.scopedBase(scope, p).Select("instances.node_id as node_id, count(*) as cnt").
+	if err := base.Select("instances.node_id as node_id, count(*) as cnt").
 		Group("instances.node_id").Order("instances.node_id asc").Scan(&agg.ByNode).Error; err != nil {
 		return agg, fmt.Errorf("按节点聚合失败: %w", err)
 	}
@@ -928,6 +954,10 @@ func (s *InstanceService) Update(id uint, f UpdateInstanceFields) (*model.Instan
 	instance, err := s.GetByID(id)
 	if err != nil {
 		return nil, err
+	}
+
+	if instance.ImportState != "" {
+		return nil, ErrImportNotReady
 	}
 
 	// 推送判定要在写入**前**取旧值：GORM 的 Updates(map) 会把新值反射写回 instance 指针，
@@ -1905,6 +1935,9 @@ func (s *InstanceService) EnsureProbePort(instance *model.Instance) (changed boo
 	// 锁内重读：并发部署/删除期间状态可能已变；重读后仍缺端口才补口。
 	current, err := s.GetByID(instance.ID)
 	if err != nil {
+		return false, err
+	}
+	if err := importReady(current); err != nil {
 		return false, err
 	}
 	if current.ProbePort > 0 {
@@ -2984,6 +3017,9 @@ func (s *InstanceService) TerminateManagedProcess(id uint, pid int32, mode strin
 func (s *InstanceService) managedProcessClient(id uint) (*model.Instance, *model.Node, *cpgrpc.Client, error) {
 	instance, err := s.GetByID(id)
 	if err != nil {
+		return nil, nil, nil, err
+	}
+	if err := importReady(instance); err != nil {
 		return nil, nil, nil, err
 	}
 	var node model.Node

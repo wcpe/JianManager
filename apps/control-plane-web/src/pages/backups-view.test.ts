@@ -95,6 +95,10 @@ describe('isIncrementalChild', () => {
 })
 
 describe('formatSizeMb', () => {
+  it('小型测试归档不会因舍入被标为零字节', () => {
+    expect(formatSizeMb(2 / 1024)).toBe('2.0 KB')
+    expect(formatSizeMb(137 / 1024 / 1024)).toBe('137 B')
+  })
   it('MB under 1024, GB above', () => {
     expect(formatSizeMb(0)).toBe('0.0 MB')
     expect(formatSizeMb(512.34)).toBe('512.3 MB')

@@ -19,6 +19,7 @@ const maxMarkerRunes = 16
 var (
 	ErrInstanceGroupNotFound       = errors.New("实例分组不存在")
 	ErrInstanceGroupParentNotFound = errors.New("父分组不存在")
+	ErrInstanceGroupOrder          = errors.New("仅能在同级分组之间调序，请刷新目录后重试")
 	ErrInstanceGroupCycle          = errors.New("移动会形成环（不能移到自身或子孙下）")
 	ErrInstanceGroupNotEmpty       = errors.New("分组非空，请先清空子分组与成员")
 	ErrInstanceGroupMarkerTooLong  = errors.New("分组标记过长（最多 16 个字符）")
@@ -452,28 +453,112 @@ func (s *InstanceGroupService) Delete(id uint) error {
 	})
 }
 
+// PlaceBefore 只调整同级次序。锚点为零表示末尾。按原有 sort,id 排序后重新编号，
+// 可同时处理老数据中间断或重复的序号。所有写入在同一个事务中完成。
+func (s *InstanceGroupService) PlaceBefore(id, before uint) (*model.InstanceGroupNode, error) {
+	if id == before {
+		return nil, ErrInstanceGroupOrder
+	}
+	err := s.db.Transaction(func(tx *gorm.DB) error {
+		var current model.InstanceGroupNode
+		if err := tx.First(&current, id).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrInstanceGroupNotFound
+			}
+			return err
+		}
+		group := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Order("sort,id")
+		if current.ParentID == nil {
+			group = group.Where("parent_id IS NULL")
+		} else {
+			group = group.Where("parent_id = ?", *current.ParentID)
+		}
+		var items []model.InstanceGroupNode
+		if err := group.Find(&items).Error; err != nil {
+			return err
+		}
+		order := make([]model.InstanceGroupNode, 0, len(items))
+		found := false
+		pos := -1
+		for _, item := range items {
+			if item.ID == id {
+				current = item
+				found = true
+				continue
+			}
+			if item.ID == before {
+				pos = len(order)
+			}
+			order = append(order, item)
+		}
+		if !found || (pos < 0 && before != 0) {
+			return ErrInstanceGroupOrder
+		}
+		if pos < 0 {
+			pos = len(order)
+		}
+		order = append(order, current)
+		copy(order[pos+1:], order[pos:len(order)-1])
+		order[pos] = current
+		for index, item := range order {
+			if item.Sort == index {
+				continue
+			}
+			if err := tx.Model(&model.InstanceGroupNode{}).Where("id = ?", item.ID).Update("sort", index).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return s.get(id)
+}
+
 // AddMembers 将实例批量加入分组（幂等：已存在或不存在的实例跳过）。返回新增数与最新成员视图。
 func (s *InstanceGroupService) AddMembers(id uint, instanceIDs []uint) (int, []InstanceGroupMemberView, error) {
-	if _, err := s.get(id); err != nil {
+	var members []InstanceGroupMemberView
+	var added int
+	err := s.db.Transaction(func(tx *gorm.DB) error {
+		if _, err := NewInstanceGroupService(tx.Clauses(clause.Locking{Strength: "UPDATE"})).get(id); err != nil {
+			return err
+		}
+		// 按请求顺序去重。单次查出可加入的实例，避免每个目标都单独查实例和成员表。
+		var ids []uint
+		if len(instanceIDs) > 0 {
+			existing := tx.Model(&model.InstanceGroupMember{}).Select("instance_id").Where("group_id = ?", id)
+			if err := tx.Model(&model.Instance{}).Where("id IN ? AND id NOT IN (?)", instanceIDs, existing).
+				Pluck("id", &ids).Error; err != nil {
+				return fmt.Errorf("查询待加入实例失败: %w", err)
+			}
+		}
+		available := make(map[uint]bool, len(ids))
+		for _, iid := range ids {
+			available[iid] = true
+		}
+		rows := make([]model.InstanceGroupMember, 0, len(ids))
+		for _, iid := range instanceIDs {
+			if available[iid] {
+				rows = append(rows, model.InstanceGroupMember{GroupID: id, InstanceID: iid})
+				delete(available, iid)
+			}
+		}
+		if len(rows) > 0 {
+			result := tx.CreateInBatches(&rows, 200)
+			if result.Error != nil {
+				return fmt.Errorf("加入分组失败: %w", result.Error)
+			}
+			added = int(result.RowsAffected)
+		}
+		var err error
+		members, err = NewInstanceGroupService(tx).directMembers(id)
+		return err
+	})
+	if err != nil {
 		return 0, nil, err
 	}
-	added := 0
-	for _, iid := range instanceIDs {
-		var inst model.Instance
-		if err := s.db.First(&inst, iid).Error; err != nil {
-			continue // 实例不存在：跳过
-		}
-		var exists int64
-		s.db.Model(&model.InstanceGroupMember{}).Where("group_id = ? AND instance_id = ?", id, iid).Count(&exists)
-		if exists > 0 {
-			continue
-		}
-		if err := s.db.Create(&model.InstanceGroupMember{GroupID: id, InstanceID: iid}).Error; err == nil {
-			added++
-		}
-	}
-	members, err := s.Members(id)
-	return added, members, err
+	return added, members, nil
 }
 
 // RemoveMembers 从分组批量移除实例（不影响实例本身）。返回最新成员视图前先校验组存在。
@@ -493,23 +578,18 @@ func (s *InstanceGroupService) Members(id uint) ([]InstanceGroupMemberView, erro
 	if _, err := s.get(id); err != nil {
 		return nil, err
 	}
-	var members []model.InstanceGroupMember
-	if err := s.db.Where("group_id = ?", id).Order("id asc").Find(&members).Error; err != nil {
+	return s.directMembers(id)
+}
+
+func (s *InstanceGroupService) directMembers(id uint) ([]InstanceGroupMemberView, error) {
+	views := make([]InstanceGroupMemberView, 0)
+	err := s.db.Model(&model.InstanceGroupMember{}).
+		Select("instance_group_members.instance_id, instances.name, instances.role, instances.node_id, instances.status").
+		Joins("JOIN instances ON instances.id = instance_group_members.instance_id AND instances.deleted_at IS NULL").
+		Where("instance_group_members.group_id = ?", id).
+		Order("instance_group_members.id ASC").Scan(&views).Error
+	if err != nil {
 		return nil, fmt.Errorf("查询分组成员失败: %w", err)
-	}
-	views := make([]InstanceGroupMemberView, 0, len(members))
-	for _, m := range members {
-		var inst model.Instance
-		if err := s.db.First(&inst, m.InstanceID).Error; err != nil {
-			continue
-		}
-		views = append(views, InstanceGroupMemberView{
-			InstanceID: inst.ID,
-			Name:       inst.Name,
-			Role:       inst.Role,
-			NodeID:     inst.NodeID,
-			Status:     inst.Status,
-		})
 	}
 	return views, nil
 }
@@ -517,19 +597,38 @@ func (s *InstanceGroupService) Members(id uint) ([]InstanceGroupMemberView, erro
 // SubtreeInstanceIDs 返回某分组「子树（含自身及所有后代）去重后的实例 ID 集合」，
 // 供按组（含子树）筛选实例用。组不存在返回错误。
 func (s *InstanceGroupService) SubtreeInstanceIDs(id uint) ([]uint, error) {
-	if _, err := s.get(id); err != nil {
-		return nil, err
-	}
-	nodes, err := s.loadNodes()
+	groupIDs, err := s.subtreeGroupIDs(id)
 	if err != nil {
 		return nil, err
 	}
-	// 收集 id 子树内的全部节点 ID。
-	childrenOf := map[uint][]uint{}
-	for _, n := range nodes {
-		if n.ParentID != nil {
-			childrenOf[*n.ParentID] = append(childrenOf[*n.ParentID], n.ID)
+	var instanceIDs []uint
+	if err := s.db.Model(&model.InstanceGroupMember{}).
+		Joins("JOIN instances ON instances.id = instance_group_members.instance_id AND instances.deleted_at IS NULL").
+		Where("instance_group_members.group_id IN ?", groupIDs).
+		Distinct().
+		Pluck("instance_group_members.instance_id", &instanceIDs).Error; err != nil {
+		return nil, fmt.Errorf("查询子树实例集合失败: %w", err)
+	}
+	return instanceIDs, nil
+}
+
+func (s *InstanceGroupService) subtreeGroupIDs(id uint) ([]uint, error) {
+	var nodes []model.InstanceGroupNode
+	if err := s.db.Select("id", "parent_id").Find(&nodes).Error; err != nil {
+		return nil, fmt.Errorf("查询分组目录失败: %w", err)
+	}
+	found := false
+	childrenOf := make(map[uint][]uint)
+	for _, node := range nodes {
+		if node.ID == id {
+			found = true
 		}
+		if node.ParentID != nil {
+			childrenOf[*node.ParentID] = append(childrenOf[*node.ParentID], node.ID)
+		}
+	}
+	if !found {
+		return nil, ErrInstanceGroupNotFound
 	}
 	inSubtree := map[uint]struct{}{id: {}}
 	stack := []uint{id}
@@ -548,15 +647,7 @@ func (s *InstanceGroupService) SubtreeInstanceIDs(id uint) ([]uint, error) {
 	for gid := range inSubtree {
 		groupIDs = append(groupIDs, gid)
 	}
-	var instanceIDs []uint
-	if err := s.db.Model(&model.InstanceGroupMember{}).
-		Joins("JOIN instances ON instances.id = instance_group_members.instance_id AND instances.deleted_at IS NULL").
-		Where("instance_group_members.group_id IN ?", groupIDs).
-		Distinct().
-		Pluck("instance_group_members.instance_id", &instanceIDs).Error; err != nil {
-		return nil, fmt.Errorf("查询子树实例集合失败: %w", err)
-	}
-	return instanceIDs, nil
+	return groupIDs, nil
 }
 
 // nextSort 返回某父下新增节点的排序权重（同级最大 sort + 1，空级从 0 起）。

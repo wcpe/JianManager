@@ -344,10 +344,16 @@ func (s *InstanceRollingService) persistControl(id uint, rt *rollingRuntime, sta
 func (s *InstanceRollingService) launch(session *rollingSession) error {
 	release := s.controls.acquire(session.opID)
 	defer release()
-	if err := s.setOpState(session.opID, model.RollingStateRunning); err != nil {
-		return err
+	// Create 写入 pending 后才取得操作锁。期间若已取消或暂停，不能重新启动编排。
+	result := s.db.Model(&model.InstanceRollingOp{}).
+		Where("id = ? AND state = ?", session.opID, model.RollingStatePending).
+		Update("state", model.RollingStateRunning)
+	if result.Error != nil {
+		return result.Error
 	}
-	s.startSession(session)
+	if result.RowsAffected == 1 {
+		s.startSession(session)
+	}
 	return nil
 }
 

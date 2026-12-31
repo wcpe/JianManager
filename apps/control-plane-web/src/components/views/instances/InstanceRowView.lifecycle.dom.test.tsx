@@ -37,6 +37,34 @@ describe('InstanceRowView 生命周期状态', () => {
     expect(screen.getByTestId('instance-lifecycle-detail')).toHaveClass('truncate')
   })
 
+  it('停机行显示启动配置摘要', () => {
+    renderRow({ inst: {
+      ...instance, javaMajorVersion: 17,
+      startCommand: 'java -Xms256M -Xmx2G -jar hidden/lobby.jar',
+    } })
+    const config = screen.getByTestId('instance-row-config')
+    expect(config).toHaveTextContent('daemon')
+    expect(config).toHaveTextContent('Java 17')
+    expect(config).toHaveTextContent('-Xms256M')
+    expect(config).toHaveTextContent('-Xmx2G')
+    expect(config).toHaveTextContent('lobby.jar')
+  })
+
+  it('运行行显示 PID、端口和实时资源摘要', () => {
+    renderRow({
+      inst: { ...instance, status: 'RUNNING', pid: 4321 },
+      metrics: {
+        tps: 19.8, cpuPct: 12, memUsedBytes: 1024 * 1024 * 1024,
+        players: 3, playersMax: 20, heartbeat: [],
+      },
+    })
+    const runtime = screen.getByTestId('instance-row-runtime')
+    expect(runtime).toHaveTextContent('PID 4321')
+    expect(runtime).toHaveTextContent('端口 25565')
+    expect(runtime).toHaveTextContent('CPU 12%')
+    expect(runtime).toHaveTextContent('内存')
+  })
+
   it('确定失败提供红色原因；状态列裁剪不丢完整原文', () => {
     const statusReason = '启动失败：上一代进程未在预算内退出'
     renderRow({ inst: { ...instance, status: 'CRASHED', statusReason } })

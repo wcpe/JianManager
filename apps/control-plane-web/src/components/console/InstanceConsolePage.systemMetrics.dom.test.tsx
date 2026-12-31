@@ -69,8 +69,10 @@ describe('InstanceConsolePage 无探针可用性契约（447）', () => {
 
     renderWithProviders(<InstanceConsolePage instanceId={1} />, { route: '/instances/1' })
 
-    // 密度治理后：CPU/内存/运行时长在页眉 vitals 带各仅一处；与探针无关，仍显示真实值。
-    expect(await screen.findAllByText('37%')).toHaveLength(1)
+    // 缩略与展开区使用同一来源，缺少探针时仍显示系统采集的真实读数。
+    const compact = await screen.findByTestId('instance-compact-metrics')
+    expect(await within(compact).findByText('37%')).toBeVisible()
+    expect(vitalValue('CPU')).toHaveTextContent('37%')
     expect(vitalValue('内存')).toHaveTextContent('1536M')
     expect(screen.getByText('1h 1m')).toBeInTheDocument()
 

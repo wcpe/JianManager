@@ -101,6 +101,43 @@ func createBotScaleBot(t *testing.T, db *gorm.DB, instanceID uint, name string, 
 	return bot
 }
 
+func TestBotScaleMissingRuntimeAfterWorkerRestart(t *testing.T) {
+	db := newBotScaleDB(t)
+	pool := cpgrpc.NewClientPool()
+	svc := NewBotService(db, pool)
+	node := createBotScaleNode(t, db, "node", "sandbox-node")
+	inst := createBotScaleInstance(t, db, node.ID, "game", 25565)
+	item := createBotScaleBot(t, db, inst.ID, "visitor", model.BotStatusConnected, "idle")
+	require.NoError(t, db.Model(&item).Update("desired_state", model.BotDesiredRunning).Error)
+
+	// 未取到快照不能认定进程已经离开。
+	before, err := svc.GetByID(item.ID)
+	require.NoError(t, err)
+	require.Equal(t, model.BotStatusConnected, before.Status)
+
+	worker := &fakeBotScaleWorker{}
+	pool.SetWorkerClientForTest(node.UUID, worker)
+	list, err := svc.ListPaged(BotListQuery{}, nil, false)
+	require.NoError(t, err)
+	require.Len(t, list.Items, 1)
+	require.Equal(t, model.BotStatusDisconnected, list.Items[0].Status)
+	require.Equal(t, model.BotDesiredRunning, list.Items[0].DesiredState)
+	require.Equal(t, botStatusErrorCodeMissing, list.Items[0].LastError)
+	summary, err := svc.Summary(BotFilter{}, "", nil, false)
+	require.NoError(t, err)
+	require.Zero(t, summary.ByStatus["connected"])
+
+	worker.listBotsResponse = &workerpb.ListBotsResponse{Bots: []*workerpb.BotInfo{{BotUuid: item.UUID, Status: "connected"}}}
+	live, err := svc.GetByID(item.ID)
+	require.NoError(t, err)
+	require.Equal(t, model.BotStatusConnected, live.Status)
+	require.Empty(t, live.LastError)
+	worker.listBotsResponse = nil
+	gone, err := svc.GetByID(item.ID)
+	require.NoError(t, err)
+	require.Equal(t, model.BotStatusDisconnected, gone.Status)
+}
+
 func TestBotScaleServiceListSummaryAndWorkerRefresh(t *testing.T) {
 	db := newBotScaleDB(t)
 	pool := cpgrpc.NewClientPool()

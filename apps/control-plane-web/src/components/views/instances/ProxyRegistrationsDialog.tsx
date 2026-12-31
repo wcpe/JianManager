@@ -231,12 +231,12 @@ export default function ProxyRegistrationsDialog({
             </div>
             <div>
               <FieldLabel className="text-xs text-muted-foreground font-normal">{t('proxy.alias')} ({t('proxy.aliasOptional')})</FieldLabel>
-              <input value={alias} onChange={(e) => setAlias(e.target.value)}
+              <input aria-label={t('proxy.alias')} value={alias} onChange={(e) => setAlias(e.target.value)}
                 className="w-full mt-1 px-3 py-2 border rounded-md bg-background text-sm" placeholder="lobby" />
             </div>
             <div>
               <FieldLabel className="text-xs text-muted-foreground font-normal">{t('proxy.forcedHost')}</FieldLabel>
-              <input value={forcedHost} onChange={(e) => setForcedHost(e.target.value)}
+              <input aria-label={t('proxy.forcedHost')} value={forcedHost} onChange={(e) => setForcedHost(e.target.value)}
                 aria-invalid={!!forcedHostError}
                 className="w-full mt-1 px-3 py-2 border rounded-md bg-background text-sm aria-invalid:border-destructive" placeholder="play.example.com" />
               <FieldError error={forcedHostError} />

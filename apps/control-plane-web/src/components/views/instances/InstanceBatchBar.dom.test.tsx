@@ -146,6 +146,16 @@ describe('InstanceBatchBar', () => {
     expect(vi.mocked(onRun).mock.calls[0][0]).toEqual({ action: 'command', ids: [1], command: 'say hello' })
   })
 
+  it('混选时只向当前操作可执行的实例发请求，确认框列出真实目标', async () => {
+    const user = userEvent.setup()
+    const { onRun } = renderBar({ selected: [RUNNING, STOPPED, { ...STOPPED, id: 3, name: 'new', statusReason: '搭建中：下载' }] })
+    await user.click(screen.getByRole('button', { name: '批量启动' }))
+    expect(screen.getByText('将启动选中的 1 个实例。')).toBeVisible()
+    expect(screen.getByText('lobby-02')).toBeVisible()
+    await user.click(screen.getByRole('button', { name: '执行' }))
+    expect(onRun).toHaveBeenCalledWith({ action: 'start', ids: [2] })
+  })
+
   it('停止需二次确认，确认后才执行', async () => {
     const user = userEvent.setup()
     const { onRun } = renderBar()

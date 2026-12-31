@@ -123,6 +123,13 @@ func TestImportServer_EndToEndWithFakeWorker(t *testing.T) {
 	assert.Equal(t, "/srv/old", inst["workDir"])
 	assert.Equal(t, "", created["taskId"], "就地接管同步完成，taskId 为空")
 
+	// 端口冲突是可纠正的请求错误，不能按 Worker 故障返回 502。
+	w = makeRequest(r, http.MethodPost, "/api/v1/instances/import", map[string]any{
+		"nodeId": node.ID, "path": t.TempDir(), "mode": "in_place", "name": "duplicate-port", "jarPath": "server.jar",
+	}, token)
+	require.Equal(t, http.StatusConflict, w.Code, w.Body.String())
+	assert.Contains(t, w.Body.String(), "PORT_CONFLICT")
+
 	var inspectAudit, importAudit int64
 	require.NoError(t, db.Model(&model.AuditLog{}).Where("action = ?", "instance.import.inspect").Count(&inspectAudit).Error)
 	require.NoError(t, db.Model(&model.AuditLog{}).Where("action = ?", "instance.import").Count(&importAudit).Error)

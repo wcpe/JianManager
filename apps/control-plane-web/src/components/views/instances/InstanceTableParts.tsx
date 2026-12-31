@@ -1,7 +1,8 @@
 import type { TFunction } from 'i18next'
-import { cloneElement, Fragment, memo, useRef, useState, type ReactElement } from 'react'
+import { buildContextMenuActions, type InstanceMenuProps } from './instanceContextMenuActions'
+import { Fragment, cloneElement, memo, useRef, useState, type ReactElement } from 'react'
 import { useTranslation } from 'react-i18next'
-import { ArrowUpDown, MoreHorizontal } from 'lucide-react'
+import { ArrowDown, ArrowUp, ArrowUpDown, MoreHorizontal } from 'lucide-react'
 import { cn } from '@jianmanager/ui'
 import { Badge } from '@jianmanager/ui/components/badge'
 import { Button } from '@jianmanager/ui/components/button'
@@ -26,7 +27,6 @@ import {
   TableHeader,
   TableRow,
 } from '@jianmanager/ui/components/table'
-import { buildContextMenuActions, type InstanceMenuProps } from './instanceContextMenuActions'
 import {
   computeVisibleColumns,
   INSTANCE_OPTIONAL_COLUMNS,
@@ -44,7 +44,7 @@ const ALL_OPTIONAL_COLUMNS: ReadonlySet<InstanceOptionalColumn> = new Set(INSTAN
 /** 
  * 实例列表排序键（与 /instances/search 的 `sort` 参数对齐）。
  */
-export type InstanceSortKey = 'name' | 'status' | 'createdAt' | 'nodeId'
+export type InstanceSortKey = 'name' | 'status' | 'createdAt' | 'nodeId' | 'serverPort' | 'role'
 
 /** 实例列表排序方向。 */
 export type InstanceSortOrder = 'asc' | 'desc'
@@ -97,7 +97,9 @@ function DraggableHead({
   draggingKey,
   onDragStart,
   onDragEnd,
-  onDragOverColumn,
+  onShift,
+  insertAfter,
+  moveHint,
   onDropColumn,
   resizable = false,
   resizeLabel,
@@ -112,7 +114,9 @@ function DraggableHead({
   draggingKey: InstanceColumnKey | null
   onDragStart: (key: InstanceColumnKey) => void
   onDragEnd: () => void
-  onDragOverColumn: (key: InstanceColumnKey) => void
+  onShift: (delta: -1 | 1) => void
+  moveHint: string
+  insertAfter: boolean
   onDropColumn: (key: InstanceColumnKey) => void
   /** 是否渲染右缘的列宽手柄；省略则不显示手柄。 */
   resizable?: boolean
@@ -152,6 +156,14 @@ function DraggableHead({
     'data-drag-over': over && draggingKey !== columnKey ? 'true' : undefined,
     children: headChildren,
     draggable: draggable || undefined,
+    tabIndex: draggable ? 0 : undefined,
+    title: draggable ? moveHint : undefined,
+    'aria-keyshortcuts': draggable ? 'Alt+ArrowLeft Alt+ArrowRight' : undefined,
+    onKeyDown: draggable ? (event: React.KeyboardEvent) => {
+      if (!event.altKey || (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight')) return
+      event.preventDefault()
+      onShift(event.key === 'ArrowLeft' ? -1 : 1)
+    } : undefined,
     onDragStart: draggable
       ? (event: React.DragEvent) => {
           // 只带 key：列是可重排的语义单元，搬 DOM 片段没有意义。
@@ -164,10 +176,10 @@ function DraggableHead({
     onDragOver: draggable
       ? (event: React.DragEvent) => {
           // 必须 preventDefault 才会触发 drop。
+          if (!draggingKey && !event.dataTransfer.types?.includes(COLUMN_DRAG_MIME)) return
           event.preventDefault()
           event.dataTransfer.dropEffect = 'move'
           setOver(true)
-          onDragOverColumn(columnKey)
         }
       : undefined,
     onDragLeave: draggable ? () => setOver(false) : undefined,
@@ -181,11 +193,13 @@ function DraggableHead({
     className: cn(
       headProps.className,
       'select-none',
-      columnKey === 'actions' ? 'sticky right-0 z-10 bg-card text-center' : resizable && 'relative',
+      resizable && 'relative',
+      columnKey === 'actions' && 'sticky right-0 z-[2] overflow-hidden border-l bg-card px-1 text-center',
       draggable && 'cursor-grab active:cursor-grabbing',
       draggingKey === columnKey && 'opacity-40',
-      // 插入位提示：左侧一条实色竖线（不用背景色，避免与表头 muted 底混淆）
-      over && draggingKey !== columnKey && 'shadow-[inset_2px_0_0_0_var(--primary)]',
+      over && draggingKey && draggingKey !== columnKey && (insertAfter
+        ? 'shadow-[inset_-2px_0_0_0_var(--primary)]'
+        : 'shadow-[inset_2px_0_0_0_var(--primary)]'),
     ),
   })
 }
@@ -199,8 +213,8 @@ function DraggableHead({
  */
 export function InstanceTableHeader({
   t,
-  allSelected,
   compact = false,
+  allSelected,
   onToggleAll,
   sortKey,
   sortOrder,
@@ -214,8 +228,8 @@ export function InstanceTableHeader({
   onResetColumnWidth,
 }: {
   t: TFunction
-  allSelected: boolean | 'indeterminate'
   compact?: boolean
+  allSelected: boolean | 'indeterminate'
   onToggleAll: () => void
   sortKey: InstanceSortKey
   sortOrder: InstanceSortOrder
@@ -332,7 +346,7 @@ export function InstanceTableHeader({
             columnKey={key}
             draggable={canDrag && !PINNED_COLUMNS.includes(key)}
             draggingKey={dragging}
-            resizable={Boolean(onColumnResize) && key !== 'select'}
+            resizable={!compact && Boolean(onColumnResize) && key !== 'select'}
             resizeLabel={t('instances.resizeColumnHint', { defaultValue: '拖动调整列宽' })}
             resizeTitle={t('instances.resizeColumnTitle', { defaultValue: '拖动调整列宽（双击恢复默认）' })}
             onResize={(width) => onColumnResize?.(key, width)}
@@ -346,8 +360,11 @@ export function InstanceTableHeader({
               dragSourceRef.current = null
               setDragging(null)
             }}
-            onDragOverColumn={() => {
-              // 目标列由 drop 事件自己的 columnKey 提供，这里无需记录。
+            insertAfter={dragging !== null && ordered.indexOf(dragging) < ordered.indexOf(key)}
+            moveHint={t('grouping.moveColumn')}
+            onShift={(delta) => {
+              const target = ordered[ordered.indexOf(key) + delta]
+              if (target && !PINNED_COLUMNS.includes(target)) onReorderColumn?.(key, target)
             }}
             onDropColumn={(target) => {
               // 源列优先取 ref（同步可靠），再退回 state（正常拖拽路径）。
@@ -384,6 +401,7 @@ export function SortableTableHead({
 } & Omit<React.ComponentProps<typeof TableHead>, 'children'>) {
   const { t } = useTranslation()
   const active = currentSort === sortValue
+  const SortIcon = !active ? ArrowUpDown : currentOrder === 'desc' ? ArrowDown : ArrowUp
   const orderLabel = currentOrder === 'desc' ? t('grouping.orderDesc') : t('grouping.orderAsc')
   return (
     <TableHead aria-sort={active ? (currentOrder === 'desc' ? 'descending' : 'ascending') : 'none'} {...rest}>
@@ -400,7 +418,7 @@ export function SortableTableHead({
         className="inline-flex items-center gap-1 rounded px-1 py-0.5 text-left text-[11px] font-semibold transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
       >
         <span>{label}</span>
-        <ArrowUpDown className={cn('size-3.5', active ? 'text-primary' : 'text-muted-foreground/60')} aria-hidden="true" />
+        <SortIcon className={cn('size-3.5', active ? 'text-primary' : 'text-muted-foreground/60')} aria-hidden="true" />
       </Button>
       {children}
     </TableHead>
@@ -426,8 +444,8 @@ function FilterSelectImpl({
 }) {
   const { t } = useTranslation()
   return (
-    <Select value={value} onValueChange={onChange} disabled={!options.length && value === ALL}>
-      <SelectTrigger size="sm" className="min-w-0 w-full max-md:h-10" aria-label={label}>
+    <Select value={value} onValueChange={onChange} disabled={options.length === 0 && value === ALL}>
+      <SelectTrigger size="sm" className="h-9 w-full min-w-0 gap-1 max-md:h-10 px-2 text-xs [&_[data-slot=select-value]]:truncate" aria-label={label}>
         <SelectValue placeholder={label} />
       </SelectTrigger>
       <SelectContent>
@@ -457,7 +475,7 @@ function FilterSelectImpl({
  */
 export const FilterSelect = memo(FilterSelectImpl, (a, b) => {
   if (a.label !== b.label) return false
-  if (a.value !== b.value || a.onChange !== b.onChange) return false
+  if (a.value !== b.value) return false
   const ao: FilterOption[] = a.options
   const bo: FilterOption[] = b.options
   if (ao.length !== bo.length) return false
@@ -467,21 +485,36 @@ export const FilterSelect = memo(FilterSelectImpl, (a, b) => {
     if (!x || !y) return false
     if (x.value !== y.value || x.label !== y.label) return false
   }
-  return true
+  // 回调闭包携带其他筛选和排序，复用旧闭包会在下一次选择时覆盖刚才的导航。
+  return a.onChange === b.onChange
 })
 
-/** 
- * 实例行的「⋯」次要操作菜单：标签 / 资源限额 / 代理后端 / 克隆 / 删除收入下拉，
- * 行内只保留启停/重启主操作。运行态下克隆改禁用 + tooltip（非消失）；删除标红且运行态
- * 仍可用（：后端编排先停止再删除），tooltip 提示该行为。
- *
- * 导出供按键/能力画像门控的针对性测试直接挂载（避免整页渲染）。
- */
+/** 只为打开的菜单构造图标、译文及权限判据。 */
+function InstanceRowMenuItems(props: InstanceMenuProps) {
+  const { t } = useTranslation()
+  const items = buildContextMenuActions({
+    ...props,
+    t: (key, fallback, opts) => t(key, { defaultValue: fallback, ...opts }),
+  })
+  return items.map((item, index) => (
+    <Fragment key={item.key}>
+      {((item.danger && !items[index - 1]?.danger) || (index > 0 && item.key === 'editConfig')) && <DropdownMenuSeparator />}
+      <DropdownMenuItem
+        data-testid={`instance-menu-${item.key === 'adopt' ? 'adopt-runtime' : item.key}`}
+        className="max-md:min-h-10"
+        variant={item.danger ? 'destructive' : 'default'}
+        disabled={item.disabled}
+        title={item.disabledHint ?? (item.key === 'delete' && props.inst.status === 'RUNNING' ? t('instances.deleteRunningHint') : undefined)}
+        onSelect={item.onSelect}
+      >
+        {item.icon}{item.label}
+      </DropdownMenuItem>
+    </Fragment>
+  ))
+}
+
 export function InstanceRowMenu(props: InstanceMenuProps) {
   const { t } = useTranslation()
-  const actions = buildContextMenuActions({
-    ...props, t: (key, fallback) => t(key, { defaultValue: fallback }),
-  })
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -489,22 +522,8 @@ export function InstanceRowMenu(props: InstanceMenuProps) {
           <MoreHorizontal className="size-4" />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="min-w-44">
-        {actions.map((action, index) => (
-          <Fragment key={action.key}>
-            {((action.danger && !actions[index - 1]?.danger) || (index > 0 && action.key === 'editConfig')) && <DropdownMenuSeparator />}
-            <DropdownMenuItem
-              data-testid={`instance-menu-${action.key}`}
-              disabled={action.disabled}
-              title={action.disabledHint ?? (action.key === 'delete' && props.inst.status === 'RUNNING' ? t('instances.deleteRunningHint') : undefined)}
-              onSelect={action.onSelect}
-              variant={action.danger ? 'destructive' : 'default'}
-              className="max-md:min-h-10"
-            >
-              {action.icon}{action.label}
-            </DropdownMenuItem>
-          </Fragment>
-        ))}
+      <DropdownMenuContent align="end" className="max-h-[min(80dvh,var(--radix-dropdown-menu-content-available-height))] min-w-44 overflow-y-auto">
+        <InstanceRowMenuItems {...props} />
       </DropdownMenuContent>
     </DropdownMenu>
   )

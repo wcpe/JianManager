@@ -196,14 +196,16 @@ func (s *TaskService) RunAsync(spec RunSpec, work func(ctx context.Context, stag
 
 // TaskListFilter 任务列表筛选条件。零值字段表示不限制。
 type TaskListFilter struct {
-	Kind    string     // 任务种类（如 jdk_install）
-	State   string     // 状态（pending/running/succeeded/failed/canceled）
-	NodeID  uint       // 节点 id（0=不限）
-	Keyword string     // 标题/详情模糊匹配
-	Since   *time.Time // 创建时间下界
-	Until   *time.Time // 创建时间上界
-	Limit   int        // 每窗行数，缺省 100、钳制 [1,500]
-	Offset  int        // 偏移，负值归 0
+	InstanceID  uint
+	ActiveFirst bool
+	Kind        string     // 任务种类（如 jdk_install）
+	State       string     // 状态（pending/running/succeeded/failed/canceled）
+	NodeID      uint       // 节点 id（0=不限）
+	Keyword     string     // 标题/详情模糊匹配
+	Since       *time.Time // 创建时间下界
+	Until       *time.Time // 创建时间上界
+	Limit       int        // 每窗行数，缺省 100、钳制 [1,500]
+	Offset      int        // 偏移，负值归 0
 }
 
 // 任务列表分页窗口的缺省与上限。
@@ -238,6 +240,23 @@ func (s *TaskService) List(access *UserAccess, f TaskListFilter) ([]model.Task, 
 	if access != nil && !access.IsPlatformAdmin {
 		q = q.Where("created_by = ?", access.UserID)
 	}
+	if f.InstanceID != 0 {
+		q = q.Where("instance_id = ?", f.InstanceID)
+		if access != nil {
+			if access.TokenScopedInstanceIDs != nil {
+				if _, ok := access.TokenScopedInstanceIDs[f.InstanceID]; !ok {
+					return []model.Task{}, 0, nil
+				}
+			}
+			if access.TokenScopedNodeIDs != nil {
+				nodeIDs := make([]uint, 0, len(access.TokenScopedNodeIDs))
+				for id := range access.TokenScopedNodeIDs {
+					nodeIDs = append(nodeIDs, id)
+				}
+				q = q.Where("node_id IN ?", nodeIDs)
+			}
+		}
+	}
 	if f.Kind != "" {
 		q = q.Where("kind = ?", f.Kind)
 	}
@@ -264,6 +283,9 @@ func (s *TaskService) List(access *UserAccess, f TaskListFilter) ([]model.Task, 
 		return nil, 0, fmt.Errorf("统计任务总数失败: %w", err)
 	}
 	var tasks []model.Task
+	if f.InstanceID != 0 && f.ActiveFirst {
+		q = q.Order("CASE WHEN state IN ('pending','running') THEN 0 ELSE 1 END")
+	}
 	if err := q.Order("created_at DESC, id DESC").Limit(limit).Offset(offset).Find(&tasks).Error; err != nil {
 		return nil, 0, fmt.Errorf("查询任务列表失败: %w", err)
 	}

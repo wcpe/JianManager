@@ -418,6 +418,11 @@ export class TerminalSessionManager {
   /** 整体释放该实例会话：断 WS + 丢缓冲（LRU 淘汰 / 独立表面释放 / 登出）。 */
   dispose(instanceId: number): void {
     this.pinnedIds.delete(instanceId)
+    this.endProcess(instanceId)
+  }
+
+  /** 一代进程结束或失去终端权限后，丢弃会话，但仍由缓存宿主管理 pin。 */
+  endProcess(instanceId: number): void {
     const session = this.sessions.get(instanceId)
     if (!session) return
     session.disposed = true

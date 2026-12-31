@@ -70,6 +70,35 @@ func TestInstance_Create_PortsPropagate(t *testing.T) {
 	assert.Equal(t, float64(29999), resp["probePort"], "probePort 必须透传")
 }
 
+func TestInstance_Create_ManualPortConflicts(t *testing.T) {
+	db := setupTestDB(t)
+	router := setupTestRouter(db)
+	token := getAdminToken(t, router)
+	createTestNode(t, db)
+	body := map[string]any{
+		"nodeId": 1, "name": "game", "type": "minecraft_java", "role": "backend",
+		"processType": "daemon", "startCommand": "java -jar server.jar",
+		"serverPort": 25630, "queryPort": 25630, "probePort": 25631,
+	}
+	create := func() int {
+		return makeRequest(router, "POST", "/api/v1/instances", body, token).Code
+	}
+	require.Equal(t, http.StatusCreated, create())
+	body["name"] = "other"
+	body["queryPort"], body["probePort"] = 0, 0
+	require.Equal(t, http.StatusConflict, create())
+	body["serverPort"] = 25631
+	require.Equal(t, http.StatusConflict, create())
+	for _, port := range []int{65536, -1} {
+		body["serverPort"] = port
+		require.Equal(t, http.StatusBadRequest, create())
+	}
+	body["serverPort"], body["probePort"] = 25632, 25632
+	require.Equal(t, http.StatusBadRequest, create())
+	body["serverPort"], body["probePort"] = 0, 0
+	require.Equal(t, http.StatusCreated, create())
+}
+
 func TestInstance_List_Empty(t *testing.T) {
 	db := setupTestDB(t)
 	r := setupTestRouter(db)

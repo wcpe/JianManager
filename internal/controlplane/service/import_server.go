@@ -23,6 +23,9 @@ var ErrImportRejected = errors.New("导入被拒绝")
 // ErrImportPending 搬迁期间不能删除实例，避免搬迁成功后只留下孤立目录。
 var ErrImportPending = errors.New("实例正在导入中，请等待目录搬迁完成")
 
+// ErrImportNotReady 目录尚未接管时不能改写实例规格或释放预留端口。
+var ErrImportNotReady = errors.New("导入目录尚未就绪，请核对导入任务")
+
 const importPendingReason = "导入中：正在搬迁目录（完成前请勿启动）"
 
 func importReady(inst *model.Instance) error {
@@ -161,8 +164,8 @@ func (s *ImportServerService) Inspect(ctx context.Context, nodeID uint, path str
 
 // Import 导入一个现成服务器目录为受管实例。流程（spec §3.2）：
 //  1. 服务端重新探测（守卫强制 + 端口/JDK 候选取服务端真源，不信任前端复述）；
-//  2. migrate 调 ImportServerDir 搬迁（同盘 rename / 跨盘拷贝校验清源）；in_place 工作目录=原路径；
-//  3. 建实例（Type=minecraft_java / ProcessType=daemon / 结构化启动同 provision，端口沿用探测值不改文件）；
+//  2. 校验节点和探测端口，登记实例并为搬迁预留目标路径（就地模式直接接管）；
+//  3. 搬迁模式调 ImportServerDir，待节点确认完成后再注册实例和发布拓扑；
 //  4. registerJdkPaths 逐个登记 node_jdks（managed=false，外部登记语义）。
 func (s *ImportServerService) Import(ctx context.Context, req ImportServerRequest) (*model.Instance, string, error) {
 	client, err := s.workerClient(req.NodeID)
@@ -195,7 +198,7 @@ func (s *ImportServerService) Import(ctx context.Context, req ImportServerReques
 
 	// ── 就地接管：O(1) 无拷贝，同步建实例即完成（工作目录=原目录绝对路径，托管区外例外）。
 	if inPlace {
-		inst, err := s.instance.Create(CreateInstanceRequest{
+		inst, err := s.instance.CreateManual(CreateInstanceRequest{
 			Kind:   model.InstanceKindPlugin, // 导入的是 MC 服务端目录（插件服）
 			NodeID: req.NodeID, Name: req.Name, Type: model.InstanceTypeMinecraftJava,
 			Role: model.InstanceRoleBackend, ProcessType: model.ProcessTypeDaemon, JDKID: req.JDKID,
@@ -214,34 +217,16 @@ func (s *ImportServerService) Import(ctx context.Context, req ImportServerReques
 		return inst, "", nil
 	}
 
-	// ── 搬迁（migrate）：先按目标托管区相对路径建实例，再异步搬迁——大目录跨盘拷贝
-	// 可数十分钟，同步会阻塞 HTTP 请求。有任务中心即秒回 {instance, taskId}，搬迁在 CP 后台推进；
-	// 无任务中心（测试）回退同步搬迁（旧行为）。
-	rel := allocWorkDirRel(req.Name) // var/servers/<slug>-<shortid>
+	// 同步、异步路径都先通过手工建服的节点与端口校验，预留后再移动文件。
+	rel := allocWorkDirRel(req.Name)
 	slug := rel[strings.LastIndex(rel, "/")+1:]
-
-	if s.tasks == nil {
-		if merr := s.migrateOnWorker(ctx, client, req.Path, slug, nil); merr != nil {
-			return nil, "", merr
-		}
-		inst, err := s.createImportedInstance(req, specJSON, inspect, rel)
-		if err != nil {
-			return nil, "", err
-		}
-		s.registerJdkPaths(req.NodeID, inspect.Jdks, req.RegisterJdkPaths)
-		return inst, "", nil
-	}
-
 	inst, err := s.createImportedInstance(req, specJSON, inspect, rel)
 	if err != nil {
 		return nil, "", err
 	}
 	nodeID, path := req.NodeID, req.Path
 	jdks, regJdks := inspect.Jdks, req.RegisterJdkPaths
-	taskID := s.tasks.RunAsync(RunSpec{
-		NodeID: nodeID, InstanceID: inst.ID, Kind: model.TaskKindImport,
-		Title: fmt.Sprintf("导入服务器 %s", inst.Name),
-	}, func(ctx context.Context, stage func(int, string)) (string, error) {
+	move := func(ctx context.Context, stage func(int, string)) (string, error) {
 		// 即便 RPC 超时或执行体异常，也不把未确认的目录交给实例管理。
 		finished := false
 		defer func() {
@@ -262,7 +247,18 @@ func (s *ImportServerService) Import(ctx context.Context, req ImportServerReques
 		finished = true
 		s.registerJdkPaths(nodeID, jdks, regJdks)
 		return "", nil
-	})
+	}
+	if s.tasks == nil {
+		if _, err := move(ctx, nil); err != nil {
+			return nil, "", err
+		}
+		ready, err := s.instance.GetByID(inst.ID)
+		return ready, "", err
+	}
+	taskID := s.tasks.RunAsync(RunSpec{
+		NodeID: nodeID, InstanceID: inst.ID, Kind: model.TaskKindImport,
+		Title: fmt.Sprintf("导入服务器 %s", inst.Name),
+	}, move)
 	if taskID == "" {
 		s.failMigration(inst.ID)
 		return nil, "", errors.New("导入任务登记失败，原目录未移动")
@@ -302,12 +298,12 @@ func (s *ImportServerService) finishMigration(id uint) error {
 
 // createImportedInstance 建导入实例（结构化启动同 provision，backend 角色可注册代理/可克隆）。
 func (s *ImportServerService) createImportedInstance(req ImportServerRequest, specJSON []byte, inspect *ImportInspectResult, relWorkDir string) (*model.Instance, error) {
-	return s.instance.Create(CreateInstanceRequest{
+	return s.instance.CreateManual(CreateInstanceRequest{
 		Kind:   model.InstanceKindPlugin, // 导入的是 MC 服务端目录（插件服）
 		NodeID: req.NodeID, Name: req.Name, Type: model.InstanceTypeMinecraftJava,
 		Role: model.InstanceRoleBackend, ProcessType: model.ProcessTypeDaemon, JDKID: req.JDKID,
 		LaunchSpec: string(specJSON), ServerPort: inspect.ServerPort, AutoRestart: true,
-		importWorkDir: relWorkDir, importPending: s.tasks != nil,
+		importWorkDir: relWorkDir, importPending: true,
 	})
 }
 

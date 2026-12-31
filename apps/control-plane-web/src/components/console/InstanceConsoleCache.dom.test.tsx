@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, fireEvent, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useState } from 'react'
 import { http, HttpResponse } from 'msw'
@@ -44,21 +44,28 @@ function CacheHarness() {
   const [id, setId] = useState(IDS[0])
   return (
     <>
-      {IDS.map((n) => (
-        <button key={n} type="button" onClick={() => setId(n)}>
-          open-{n}
-        </button>
-      ))}
+      <nav data-testid="cache-switcher">
+        {IDS.map((n) => (
+          <button key={n} type="button" onClick={() => setId(n)}>
+            open-{n}
+          </button>
+        ))}
+      </nav>
       <InstanceConsoleCache instanceId={id} />
     </>
   )
+}
+
+// 切服按钮属于测试宿主。限定查询范围，避免每次切换都计算所有缓存面板内按钮的可访问名称。
+function switchButton(id: number) {
+  return within(screen.getByTestId('cache-switcher')).getByRole('button', { name: `open-${id}` })
 }
 
 /** 依次打开一串实例（每步等到其 WS 建立），返回最终热集顺序（新→旧）。 */
 async function openAll(user: ReturnType<typeof userEvent.setup>, ids: readonly number[]) {
   for (const [index, id] of ids.entries()) {
     if (index === 0) continue // 首个已由初值渲染
-    await user.click(screen.getByRole('button', { name: `open-${id}` }))
+    await user.click(switchButton(id))
     await waitSockets(index + 1)
   }
 }
@@ -100,17 +107,23 @@ describe('InstanceConsoleCache 跨服热缓存', () => {
     await user.click(first)
     expect(strip).toBeVisible()
 
-    await user.click(screen.getByRole('button', { name: `open-${IDS[1]}` }))
+    await user.click(switchButton(IDS[1]))
     const second = await screen.findByRole('button', { name: '展开指标' })
     const strips = screen.getAllByTestId('instance-metric-strip')
     expect(strips).toHaveLength(2)
     const other = strips.find((item) => item !== strip)
     expect(second.getAttribute('aria-controls')).not.toBe(first.getAttribute('aria-controls'))
-    expect(document.getElementById(first.getAttribute('aria-controls')!)).toBe(strip)
-    expect(document.getElementById(second.getAttribute('aria-controls')!)).toBe(other)
+    // 开关控制完整详情区域（启动摘要与指标条），保活实例之间不能互相引用。
+    const firstDetails = document.getElementById(first.getAttribute('aria-controls')!)
+    const secondDetails = document.getElementById(second.getAttribute('aria-controls')!)
+    expect(firstDetails).toContainElement(strip)
+    expect(firstDetails).not.toContainElement(other)
+    expect(secondDetails).toContainElement(other)
+    expect(secondDetails).not.toContainElement(strip)
+    expect(firstDetails?.querySelector('[data-testid=instance-runtime-summary], [data-testid=instance-launch-summary]')).toBeInTheDocument()
     expect(other).not.toBeVisible()
 
-    await user.click(screen.getByRole('button', { name: `open-${IDS[0]}` }))
+    await user.click(switchButton(IDS[0]))
     expect(await screen.findByRole('button', { name: '收起指标' })).toBe(first)
     expect(strip).toBeVisible()
   })
@@ -122,10 +135,10 @@ describe('InstanceConsoleCache 跨服热缓存', () => {
     await waitSockets(1)
     act(() => wsSockets[0].emitMessage({ type: 'stdout', data: 'buffer-of-one\n' }))
 
-    await user.click(screen.getByRole('button', { name: 'open-10' }))
+    await user.click(switchButton(10))
     await waitSockets(2)
     act(() => wsSockets[1].emitMessage({ type: 'stdout', data: 'buffer-of-ten\n' }))
-    await user.click(screen.getByRole('button', { name: 'open-11' }))
+    await user.click(switchButton(11))
     await waitSockets(3)
     act(() => wsSockets[2].emitMessage({ type: 'stdout', data: 'buffer-of-eleven\n' }))
 
@@ -136,7 +149,7 @@ describe('InstanceConsoleCache 跨服热缓存', () => {
     act(() => wsSockets[0].emitMessage({ type: 'stdout', data: 'pushed-while-away\n' }))
 
     // 回到实例 1：不新建连接、不重建缓冲，三个控制台都仍在 DOM（隐藏保活）。
-    await user.click(screen.getByRole('button', { name: 'open-1' }))
+    await user.click(switchButton(1))
     expect(wsSockets).toHaveLength(3)
     expect(wsSockets.every((s) => !s.closedByClient)).toBe(true)
     // 起实例控制台走 DOM 输出区，常驻缓冲是行缓冲而非 xterm buffer。
@@ -158,8 +171,8 @@ describe('InstanceConsoleCache 跨服热缓存', () => {
     expect(screen.getByText('buffer-of-eleven')).toBeInTheDocument()
 
     // 再循环一轮 A→B→C→A，连接数与缓冲内容依旧稳定。
-    for (const name of ['open-10', 'open-11', 'open-1']) {
-      await user.click(screen.getByRole('button', { name }))
+    for (const id of [10, 11, 1]) {
+      await user.click(switchButton(id))
     }
     expect(wsSockets).toHaveLength(3)
     expect(terminalSessionManager.getLines(10)).toBe(buffersBefore[0])
@@ -179,7 +192,7 @@ describe('InstanceConsoleCache 跨服热缓存', () => {
     expect(wsSockets).toHaveLength(HOT_SET_SIZE)
 
     // 再开一个 → 超容 → 淘汰 LRU 尾（最先打开的那个，socket[0]）。
-    await user.click(screen.getByRole('button', { name: `open-${OVERFLOW_ID}` }))
+    await user.click(switchButton(OVERFLOW_ID))
     await waitSockets(HOT_SET_SIZE + 1)
 
     await waitFor(() => {
@@ -207,14 +220,14 @@ describe('InstanceConsoleCache 跨服热缓存', () => {
 
       // LRU 尾带草稿 → 淘汰目标跳过它，改淘汰下一个最久未用的无草稿成员。
       reportInstanceDraft(LRU_TAIL_ID, 'resource-file', true)
-      await user.click(screen.getByRole('button', { name: `open-${OVERFLOW_ID}` }))
+      await user.click(switchButton(OVERFLOW_ID))
       await waitFor(() => expect(terminalSessionManager.hasSession(FILL_IDS[1])).toBe(false))
       expect(terminalSessionManager.hasSession(LRU_TAIL_ID)).toBe(true)
       expect(warnSpy).not.toHaveBeenCalled()
 
       // 候选全带草稿：被迫淘汰 LRU 尾并 toast 警示。
       for (const id of IDS) reportInstanceDraft(id, 'resource-file', true)
-      await user.click(screen.getByRole('button', { name: `open-${SECOND_OVERFLOW_ID}` }))
+      await user.click(switchButton(SECOND_OVERFLOW_ID))
       await waitFor(() => expect(terminalSessionManager.hasSession(LRU_TAIL_ID)).toBe(false))
       expect(warnSpy).toHaveBeenCalledTimes(1)
       expect(String(warnSpy.mock.calls[0][0])).toContain('survival-1')
@@ -230,7 +243,7 @@ describe('InstanceConsoleCache 跨服热缓存', () => {
 
     // 只伪造 setTimeout/clearTimeout：闲置计时可推进，MSW/微任务不受影响。
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    fireEvent.click(screen.getByRole('button', { name: `open-${IDS[1]}` }))
+    fireEvent.click(switchButton(IDS[1]))
     await vi.advanceTimersByTimeAsync(IDLE_DISCONNECT_MS + 1000)
 
     expect(terminalSessionManager.getState(LRU_TAIL_ID)).toBe('idle-disconnected')
@@ -239,7 +252,7 @@ describe('InstanceConsoleCache 跨服热缓存', () => {
 
     // 回切实例 1：自动重连，新连接携带新签发 token（不复用已消费旧 token）。
     const socketsBefore = wsSockets.length
-    fireEvent.click(screen.getByRole('button', { name: `open-${LRU_TAIL_ID}` }))
+    fireEvent.click(switchButton(LRU_TAIL_ID))
     await waitFor(() => expect(terminalSessionManager.getState(LRU_TAIL_ID)).toBe('connected'))
     expect(wsSockets.length).toBeGreaterThan(socketsBefore)
     const lastToken = new URL(wsSockets.at(-1)!.url).searchParams.get('token')

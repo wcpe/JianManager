@@ -1,7 +1,7 @@
-import { useCallback, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { newUUID } from '@/lib/shared/uuid'
-import { Boxes, Loader2, Play, ShieldAlert } from 'lucide-react'
+import { ArrowUp, Boxes, Loader2, Play, ShieldAlert } from 'lucide-react'
 
 import { Button } from '@jianmanager/ui/components/button'
 import { RefreshButton } from '@jianmanager/ui/components/refresh-button'
@@ -85,6 +85,16 @@ export default function BusinessSegment({
   const [result, setResult] = useState<BusinessResult | null>(null)
   const [dispatching, setDispatching] = useState(false)
   const [dispatchError, setDispatchError] = useState('')
+  const dispatchPanel = useRef<HTMLDivElement>(null)
+  const activeButton = useRef<HTMLButtonElement>(null)
+  const [previewing, setPreviewing] = useState(false)
+  const busy = previewing || dispatching
+
+  // 上下排布时，选择清单前几项后仍要直接看到表单。返回入口保留原来的焦点位置。
+  useEffect(() => {
+    if (!selected || window.matchMedia?.('(min-width: 1280px)').matches) return
+    dispatchPanel.current?.scrollIntoView?.({ block: 'start' })
+  }, [selected, result, dispatchError])
   // 写动作二次确认弹窗；非 null 时展示，确认后才真正下发。
   const [confirmOpen, setConfirmOpen] = useState(false)
   // 幂等键按「逻辑操作」持有：收到服务端终态（无论成败）后轮换；网络层丢响应时保留，
@@ -121,8 +131,9 @@ export default function BusinessSegment({
 
   // 真正执行下发：写动作注入幂等键（稳定 operationId）+ 操作原因。
   const doDispatch = useCallback(async () => {
-    if (!selected) return
+    if (!selected || dispatching) return
     setDispatching(true)
+    setResult(null)
     setDispatchError('')
     const write = isWriteAction(selected.action)
     // 内容快照判定：与上次实际下发逐字节一致 = 同一次逻辑操作（沿用键让服务端去重）；
@@ -164,18 +175,21 @@ export default function BusinessSegment({
     } finally {
       setDispatching(false)
     }
-  }, [selected, args, reason, onDispatch, writeRisk, t])
+  }, [selected, args, reason, onDispatch, writeRisk, dispatching, t])
 
   // 「下发」入口：写动作先预览风险再弹二次确认(确认时知情),读动作直接下发。
   // 普通函数而非 useCallback:内嵌异步预览链使手工依赖与编译器推断无法对齐,
   // 点击处理本身无 memo 价值。
   const run = () => {
-    if (!selected) return
+    if (!selected || busy) return
     if (isWriteAction(selected.action)) {
       if (!onPreviewWrite) {
         setConfirmOpen(true)
         return
       }
+      setPreviewing(true)
+      setResult(null)
+      setDispatchError('')
       setWriteRisk(null)
       void onPreviewWrite({ domain: selected.domain, action: selected.action.action })
         .then((preview) => {
@@ -186,13 +200,14 @@ export default function BusinessSegment({
           const respMsg = (err as { response?: { data?: { message?: string } } })?.response?.data?.message
           setDispatchError(respMsg || t('business.dispatchFailed'))
         })
+        .finally(() => setPreviewing(false))
       return
     }
     void doDispatch()
   }
 
   return (
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3 p-4">
+    <div className="flex min-w-0 shrink-0 flex-col gap-2">
       {/* 头部：图标块 + 标题 + 刷新能力清单（flex-none：常驻可点，不随清单滚走） */}
       <div className="flex flex-none items-center gap-2.5">
         <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-accent text-primary">
@@ -207,7 +222,7 @@ export default function BusinessSegment({
         <RefreshButton
           variant="outline"
           iconSize="size-3.5"
-          pending={manifestRefreshing}
+          pending={manifestRefreshing || busy}
           onClick={onRefreshManifest}
           label={t('business.refresh')}
           className="ml-auto h-7 rounded-full px-3 text-xs"
@@ -222,18 +237,18 @@ export default function BusinessSegment({
       )}
 
       {!manifestLoading && (
-        <div className="grid shrink-0 grid-cols-2 gap-2 xl:grid-cols-4" aria-label={t('business.summary', '业务概览')}>
+        <div className="grid shrink-0 grid-cols-2 gap-1.5 sm:grid-cols-4" aria-label={t('business.summary', '业务概览')}>
           {[
             [t('business.domains', '业务域'), String(domainCount), t('business.domainsHint', '探针上报')],
             [t('business.available', '可用域'), String(availableDomainCount), t('business.availableHint', '可执行')],
             [t('business.actions', '动作总数'), String(actionCount), t('business.actionsHint', '已发现能力')],
             [t('business.writeActions', '写入动作'), String(writeActionCount), t('business.writeActionsHint', '需要确认')],
           ].map(([label, value, hint]) => (
-            <div key={label} className="rounded-xl border bg-card px-3 py-2 shadow-sm">
+            <div key={label} className="flex min-w-0 items-center justify-between gap-2 rounded-md border bg-card px-2 py-1.5 sm:px-3">
               <div className="text-[11px] text-muted-foreground">{label}</div>
               <div className="mt-1 flex items-end justify-between gap-2">
-                <strong className="text-xl leading-none">{value}</strong>
-                <span className="text-[10px] text-muted-foreground">{hint}</span>
+                <strong className="text-base leading-none">{value}</strong>
+                <span className="hidden text-[10px] text-muted-foreground xl:inline">{hint}</span>
               </div>
             </div>
           ))}
@@ -250,11 +265,8 @@ export default function BusinessSegment({
       {/* manifest 驱动的能力清单 + 下发面板 */}
       {!manifestLoading && available && domainEntries.length > 0 && (
         <div className="flex min-h-0 flex-1 flex-col gap-2 xl:flex-row">
-          {/* 本页签取 50:50（不用本批 62:38 的默认比例）：两侧都是「工作区」而非
-              「列表 + 详情」——左边要横向铺域块，右边的返回 JSON 一旦要横向滚就很难读。
-              两者都需要宽度，均分比判定谁更重要更诚实。xl 以下退成纵向堆叠，
-              权重只在 xl 生效——窄屏若仍按权重分高度，两栏会互挤到该滚时滚不动。 */}
-          <div className="flex flex-none flex-col xl:min-h-0 xl:flex-1">
+          {/* 桌面均分宽度，窄屏纵向排列，清单按可用宽度分列。 */}
+          <div className="flex min-w-0 flex-none flex-col xl:min-h-0 xl:flex-1">
             {/* 内容驱动 + 栏高封顶：域少时贴合内容，多时撑到栏高上限后卡内滚（spec §3.2）。 */}
             <Panel
               className="max-h-full min-h-0 flex-none"
@@ -264,24 +276,27 @@ export default function BusinessSegment({
             >
               {/* 域块横向铺开：单列细长清单只会把右边空着、把自己拖长。
                   items-start：动作数不等的域并排时，短域不被长域拉平（spec §3.2）。 */}
-              <div className="grid grid-cols-1 items-start gap-3 sm:grid-cols-2">
+              <div className={cn('grid grid-cols-1 items-start gap-3', domainCount > 1 && 'sm:grid-cols-2')}>
                 {domainEntries.map(([domain, def]) => (
                   <div key={domain}>
                     <div className="mb-1 px-1 text-meta font-semibold uppercase tracking-wide text-muted-foreground">
                       {domain}
                     </div>
-                    <ul className="flex flex-col gap-0.5">
+                    <ul className={cn('grid gap-1', domainCount === 1 && 'grid-cols-[repeat(auto-fit,minmax(min(13rem,100%),1fr))]')}>
                       {(def.actions ?? []).map((action) => {
                         const active = selected?.domain === domain && selected.action.action === action.action
                         return (
-                          <li key={action.action}>
+                          <li key={action.action} className="min-w-0">
                             {/* 动作条目是整行可点的列表项，选中态靠底色表达，故 invisible + auto */}
                             <Button
                               type="button"
+                              ref={active ? activeButton : undefined}
+                              aria-pressed={active}
+                              disabled={busy}
                               variant="invisible"
                               size="auto"
                               className={cn(
-                                'flex w-full items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors duration-200',
+                                'flex w-full items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors duration-200 max-sm:min-h-10',
                                 active ? 'bg-accent font-medium text-primary' : 'hover:bg-accent/60',
                               )}
                               onClick={() => pick(domain, action)}
@@ -306,9 +321,17 @@ export default function BusinessSegment({
           </div>
 
           {/* 右栏 50%：下发面板（表单字段 + 返回 JSON，JSON 超宽时 pre 内部横向滚） */}
-          <div className="flex flex-none flex-col xl:min-h-0 xl:flex-1">
+          <div ref={dispatchPanel} className="flex min-w-0 flex-none flex-col xl:min-h-0 xl:flex-1">
             <Panel
               className="max-h-full min-h-0 flex-none"
+              actions={selected && (
+                <Button size="sm" variant="ghost" className="xl:hidden" disabled={busy} onClick={() => {
+                  activeButton.current?.focus({ preventScroll: true })
+                  activeButton.current?.scrollIntoView?.({ block: 'center' })
+                }}>
+                  <ArrowUp className="size-3.5" /> {t('business.backToActions')}
+                </Button>
+              )}
               title={selected ? `${selected.domain}.${selected.action.action}` : t('business.dispatchPanel')}
               icon={<Play className="size-3.5" />}
               tone={selected && isWriteAction(selected.action) ? 'danger' : 'primary'}
@@ -328,6 +351,7 @@ export default function BusinessSegment({
                     <label key={arg} className="flex flex-col gap-0.5 text-xs">
                       <span className="text-muted-foreground">{arg}</span>
                       <Input
+                        disabled={busy}
                         value={args[arg] ?? ''}
                         onChange={(e) => setArgs((prev) => ({ ...prev, [arg]: e.target.value }))}
                         className="h-8 text-xs"
@@ -339,6 +363,7 @@ export default function BusinessSegment({
                     <label className="flex flex-col gap-0.5 text-xs">
                       <span className="text-muted-foreground">{t('business.reason')}</span>
                       <Input
+                        disabled={busy}
                         value={reason}
                         onChange={(e) => setReason(e.target.value)}
                         placeholder={t('business.reasonPlaceholder')}
@@ -349,11 +374,11 @@ export default function BusinessSegment({
                   <Button
                     size="sm"
                     variant={isWriteAction(selected.action) ? 'destructive' : 'default'}
-                    className="h-8 self-start rounded-full px-4 text-xs"
+                    className="h-8 self-start rounded-full px-4 text-xs max-sm:h-10 max-sm:w-full"
                     onClick={run}
-                    disabled={dispatching}
+                    disabled={busy}
                   >
-                    {dispatching ? (
+                    {busy ? (
                       <Loader2 className="mr-1 size-3.5 animate-spin" />
                     ) : (
                       <Play className="mr-1 size-3.5" />
@@ -363,14 +388,14 @@ export default function BusinessSegment({
 
                   {dispatchError && <div className="text-xs text-status-danger">{dispatchError}</div>}
                   {result && (
-                    <div className="mt-1 flex flex-col gap-1">
+                    <div role="status" className="mt-1 flex min-w-0 flex-col gap-1">
                       {!result.available && (
                         <div className="text-xs text-status-danger">
                           {result.error || t('business.dispatchFailed')}
                         </div>
                       )}
                       {result.available && (
-                        <pre className="overflow-auto rounded-lg bg-muted/50 p-2.5 text-meta">
+                        <pre className="overflow-auto rounded-lg bg-muted/50 p-2.5 text-meta whitespace-pre-wrap [overflow-wrap:anywhere]">
                           {JSON.stringify(result.output, null, 2)}
                         </pre>
                       )}

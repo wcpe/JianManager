@@ -78,7 +78,7 @@ export default function BridgeStatusSegment({
 
   return (
     <div className={className}>
-      <div className="space-y-3">
+      <div className="space-y-2">
         <BridgeStatusPanel
           status={statusQuery.data}
           loading={statusQuery.isLoading}
@@ -86,14 +86,20 @@ export default function BridgeStatusSegment({
           error={statusQuery.isError}
           onRefresh={() => void statusQuery.refetch()}
         />
-        <BridgeSubscriptionEditor
-          appliedTopics={sessionSubscription?.topics ?? []}
-          appliedDomains={sessionSubscription?.domains ?? []}
-          // 会话内没提交过时，界面上「已生效值」是未知的，必须说明来源与局限。
-          appliedUnknown={sessionSubscription === null}
-          submitting={setSubscription.isPending}
-          onSubmit={handleSubmit}
-        />
+        <details className="rounded-md border bg-card">
+          <summary className="cursor-pointer rounded-md px-3 py-2.5 text-xs font-medium hover:bg-muted">
+            {t('bridgeSubscription.title')}
+            <span className="ml-2 text-muted-foreground">{t('instanceOps.editSubscription')}</span>
+          </summary>
+          <BridgeSubscriptionEditor
+            appliedTopics={sessionSubscription?.topics ?? []}
+            appliedDomains={sessionSubscription?.domains ?? []}
+            // 会话内没提交过时，界面上「已生效值」是未知的，必须说明来源与局限。
+            appliedUnknown={sessionSubscription === null}
+            submitting={setSubscription.isPending}
+            onSubmit={handleSubmit}
+          />
+        </details>
       </div>
     </div>
   )

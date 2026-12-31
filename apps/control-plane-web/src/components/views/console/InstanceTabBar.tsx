@@ -12,6 +12,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@jianmanager/ui/components/dropdown-menu'
+import { usePhoneScreen } from '@/lib/hooks/use-narrow-workspace'
 import { InstanceTabSettingsPopover } from './InstanceTabSettingsPopover'
 import { TAB_GROUP, TAB_ICON, TAB_LABEL_KEY, type TabKey } from '@/lib/instances/instance-console-tabs'
 import type { InstanceTabPreferenceMode } from '@/lib/instances/instance-tab-preferences'
@@ -79,8 +80,20 @@ export function InstanceTabBar({
   const suppressClickRef = useRef<TabKey | null>(null)
   const ghostRef = useRef<HTMLDivElement>(null)
   const canReorder = !!onTabOrderChange
+  const phone = usePhoneScreen()
+  const trackRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const track = trackRef.current
+    const tab = tabRefs.current.get(activeTab)
+    if (!phone || !track || !tab) return
+    const left = tab.getBoundingClientRect().left - track.getBoundingClientRect().left
+    if (left < 0 || left + tab.offsetWidth > track.clientWidth) {
+      track.scrollLeft += left - (track.clientWidth - tab.offsetWidth) / 2
+    }
+  }, [activeTab, phone, orderedKey])
 
   useEffect(() => {
+    if (phone) return
     const compute = () => {
       const element = barRef.current
       if (!element || element.clientWidth <= 0 || orderedTabs.length === 0) {
@@ -134,7 +147,7 @@ export function InstanceTabBar({
       window.removeEventListener('resize', compute)
     }
     // orderedKey 覆盖页签集合与顺序变化，宽度变化由 ResizeObserver 补足；切页签不再触发重算。
-  }, [orderedKey, orderedTabs, canReorder])
+  }, [orderedKey, orderedTabs, canReorder, phone])
 
   const visibleKeys = new Set(overflow.visible)
   const fallbackVisible = orderedTabs.filter((tab) => visibleKeys.has(tab))
@@ -144,8 +157,9 @@ export function InstanceTabBar({
     const nextVisible = displayedTabs.length > 0 ? [...displayedTabs.slice(0, -1), activeTab] : [activeTab]
     displayedTabs = orderedTabs.filter((tab) => nextVisible.includes(tab))
   }
+  if (phone) displayedTabs = orderedTabs
   const displayedSet = new Set(displayedTabs)
-  const moreMenuTabs = orderedTabs.filter((tab) => !displayedSet.has(tab))
+  const moreMenuTabs = phone ? orderedTabs : orderedTabs.filter((tab) => !displayedSet.has(tab))
   const remainingDisplayed = drag ? displayedTabs.filter((tab) => tab !== drag.tab) : []
   const dropBeforeTab = drag && drag.moved && drag.dropIndex < remainingDisplayed.length
     ? remainingDisplayed[drag.dropIndex]
@@ -214,6 +228,8 @@ export function InstanceTabBar({
       }}
       className="relative flex min-w-0 flex-none flex-row items-center gap-1 overflow-hidden px-1.5 py-0 pt-1 sm:px-2 sm:pt-1.5 backdrop-blur-sm"
     >
+      <div ref={trackRef} data-testid="instance-tab-track"
+        className="flex min-w-0 flex-1 touch-pan-x items-center gap-1 overflow-x-auto overscroll-x-contain [scrollbar-width:none] sm:contents">
       {displayedTabs.map((key) => {
         const Icon = TAB_ICON[key]
         const dragging = drag?.tab === key
@@ -235,7 +251,7 @@ export function InstanceTabBar({
               aria-controls={`instance-tabpanel-${key}`}
               tabIndex={activeTab === key ? 0 : -1}
               onPointerDown={(event) => {
-                if (!canReorder || event.button !== 0 || pendingDragRef.current) return
+                if (phone || !canReorder || event.button !== 0 || pendingDragRef.current) return
                 suppressClickRef.current = null
                 const centers = displayedTabs
                   .filter((tab) => tab !== key)
@@ -302,7 +318,7 @@ export function InstanceTabBar({
                 onActiveTabChange(key)
               }}
               className={cn(
-                'inline-flex min-w-0 shrink-0 items-center gap-1 rounded-t-[var(--radius-sm)] border-b-2 px-2 py-1.5 text-xs font-medium transition-colors sm:gap-1.5 sm:px-2.5 lg:text-[13px]',
+                'inline-flex min-w-0 shrink-0 items-center gap-1 whitespace-nowrap max-sm:h-10 rounded-t-[var(--radius-sm)] border-b-2 px-2 py-1.5 text-xs font-medium transition-colors sm:gap-1.5 sm:px-2.5 lg:text-[13px]',
                 activeTab === key
                   ? 'border-primary text-primary'
                   : 'border-transparent text-muted-foreground hover:bg-accent/60 hover:text-foreground',
@@ -318,6 +334,7 @@ export function InstanceTabBar({
       {dropAtEnd && (
         <span data-testid="instance-tab-drop-marker" aria-hidden className="mx-0.5 h-5 w-0.5 shrink-0 rounded-full bg-primary" />
       )}
+      </div>
       <div className="ml-auto flex shrink-0 items-center gap-0.5 sm:gap-1">
         {moreMenuTabs.length > 0 && (
           <DropdownMenu>
@@ -329,19 +346,22 @@ export function InstanceTabBar({
                 aria-label={t('serverConsole.moreTabs', '更多页签')}
                 title={t('serverConsole.moreTabs', '更多页签')}
                 data-testid="instance-tab-more"
-                className="flex h-7 items-center gap-0.5 rounded px-1.5 text-[11px] text-muted-foreground hover:bg-accent/60 hover:text-foreground sm:gap-1 sm:px-2"
+                className="flex h-7 items-center gap-0.5 max-sm:size-9 max-sm:justify-center rounded px-1.5 text-[11px] text-muted-foreground hover:bg-accent/60 hover:text-foreground sm:gap-1 sm:px-2"
               >
                 <MoreHorizontal className="size-3.5" />
-                {t('serverConsole.more', '更多')}
-                <span className="rounded bg-muted px-1 font-mono text-[10px]">{moreMenuTabs.length}</span>
+                {!phone && <>
+                  {t('serverConsole.more', '更多')}
+                  <span className="rounded bg-muted px-1 font-mono text-[10px]">{moreMenuTabs.length}</span>
+                </>}
               </Button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-44">
+            <DropdownMenuContent align="end" className="w-44 max-sm:w-[min(90vw,320px)] max-sm:grid max-sm:grid-cols-2">
               {moreMenuTabs.map((key) => {
                 const Icon = TAB_ICON[key]
                 return (
                   <DropdownMenuItem
                     key={key}
+                    className={cn('max-sm:min-h-10', activeTab === key && 'bg-accent text-primary')}
                     data-testid={`instance-tab-more-${key}`}
                     onClick={() => onActiveTabChange(key)}
                   >

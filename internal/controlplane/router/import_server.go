@@ -64,6 +64,10 @@ func (h *ImportServerHandler) mapError(c *gin.Context, err error) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "NODE_NOT_FOUND", "message": err.Error()})
 	case errors.Is(err, service.ErrNodeOffline):
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "NODE_OFFLINE", "message": "节点未连接"})
+	case errors.Is(err, service.ErrInvalidInstancePort):
+		c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_PORT", "message": err.Error()})
+	case errors.Is(err, service.ErrInstancePortConflict):
+		c.JSON(http.StatusConflict, gin.H{"error": "PORT_CONFLICT", "message": err.Error()})
 	case errors.Is(err, service.ErrImportRejected):
 		c.JSON(http.StatusUnprocessableEntity, gin.H{"error": "IMPORT_REJECTED", "message": err.Error()})
 	default:

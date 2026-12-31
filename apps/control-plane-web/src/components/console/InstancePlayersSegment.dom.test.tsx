@@ -129,6 +129,31 @@ describe('InstancePlayersSegment（mock 假后端）', () => {
     await waitFor(() => expect(screen.queryByRole('dialog', { name: '踢出玩家' })).not.toBeInTheDocument())
   })
 
+  it.each([
+    ['治理入口未启用', { total: 1, succeeded: 0, failed: 1, results: [{ ok: false, error: '本平台未实现治理执行' }] }, /探针未提供玩家管理操作/],
+    ['没有执行目标', { total: 0, succeeded: 0, failed: 0, results: [] }, /没有可执行操作的目标/],
+    ['回执不明', { total: 1, succeeded: 0, failed: 1, results: [{ ok: false, outcomeUnknown: true }] }, /没有收到明确回执/],
+  ] as const)('踢出请求返回 200 但%s时报告原因，不误报成功', async (_, reply, hint) => {
+    loginMockAdmin()
+    const user = userEvent.setup()
+    const fail = vi.spyOn(toast, 'error')
+    const success = vi.spyOn(toast, 'success')
+    try {
+      server.use(http.post(API('/players/:name/kick'), () => HttpResponse.json(reply)))
+      renderWithProviders(<InstancePlayersSegment instanceId={1} />)
+      const online = panelByTitle('在线玩家')
+      await within(online).findByText('Alice')
+      await user.click(within(playerRow(online, 'Alice')).getByRole('button', { name: '踢出' }))
+      const dialog = await screen.findByRole('dialog', { name: '踢出玩家' })
+      await user.click(within(dialog).getByRole('button', { name: '踢出' }))
+      await waitFor(() => expect(fail).toHaveBeenCalledWith(expect.stringMatching(hint)))
+      expect(success).not.toHaveBeenCalled()
+    } finally {
+      fail.mockRestore()
+      success.mockRestore()
+    }
+  })
+
   it('封禁确认后请求携带 scope.instanceId=1（本实例作用域）', async () => {
     const user = userEvent.setup()
     loginMockAdmin()
@@ -164,12 +189,13 @@ describe('InstancePlayersSegment（mock 假后端）', () => {
     renderWithProviders(<InstancePlayersSegment instanceId={1} />)
 
     const bansPanel = panelByTitle('封禁记录')
-    // 移动端使用同一张表的紧凑卡片行，桌面端恢复完整宽表，不重复挂载记录数据。
+    // 按封禁栏自身宽度切换卡片和表格，桌面分栏和手机都不重复挂载记录。
     const bansTable = await within(bansPanel).findByRole('table')
-    expect(bansTable).toHaveClass('block', 'min-w-0', 'lg:table')
+    expect(bansPanel.parentElement).toHaveClass('@container/bans')
+    expect(bansTable).toHaveClass('block', 'min-w-0', '@3xl/bans:table')
     // 全量展示：生效中的 Griefer 与已解除的 Spammer 均在列（network/global 封禁同样影响本实例）。
     const grieferRow = (await within(bansPanel).findByText('Griefer')).closest('tr') as HTMLElement
-    expect(grieferRow).toHaveClass('block', 'rounded-lg', 'lg:table-row')
+    expect(grieferRow).toHaveClass('block', 'rounded-lg', '@3xl/bans:table-row')
     expect(within(grieferRow).getByText('玩家')).toBeInTheDocument()
     expect(within(grieferRow).getByText('生效中')).toBeInTheDocument()
     // 生效封禁带 scope 徽章（global → 全局）。
@@ -314,6 +340,9 @@ describe('InstancePlayersSegment（mock 假后端）', () => {
     // 多时撑到上限后滚动。写死 flex-1 会让 2 条封禁也撑满 800+px。
     expect(bans).toHaveClass('max-h-full', 'min-h-0', 'flex-none')
     expect((within(bans).getByText('Griefer').closest('table') as HTMLElement).parentElement?.parentElement).toHaveClass('overflow-auto')
+
+    await user.click(screen.getByRole('button', { name: /^白名单 2$/ }))
+    expect(whitelist).toHaveFocus()
 
     // 三块各自的入口动作都还在且可点：白名单删除、跨范围封禁管理、在线踢出（点开确认弹窗为止）。
     expect(within(playerRow(whitelist, 'Bob')).getByRole('button', { name: '删除' })).toBeEnabled()

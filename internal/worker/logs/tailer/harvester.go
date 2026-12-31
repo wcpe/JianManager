@@ -46,6 +46,8 @@ type Harvester struct {
 
 	// offset 是已读到的字节位置（下一个未读字节）。
 	offset int64
+	// 物理行原始起点。回调时保留换行符占用的字节，不能从已去尾的文本推算。
+	lineStart int64
 	// identitySize 是**算指纹时**的文件字节数（min(1024, 打开时的大小)）。
 	//
 	// 它必须随 identity 一起写回 registry：GetGrowing 靠它重算前缀指纹。
@@ -156,6 +158,7 @@ func (h *Harvester) ReadLines(handler LineHandler) (lines int, err error) {
 		switch {
 		case readErr == nil:
 			// 拿到完整行（含 \n）。
+			h.lineStart = h.offset - int64(len(h.pending))
 			line := h.takePendingLine()
 			if len(line) > 0 {
 				if herr := handler(line); herr != nil {
@@ -168,6 +171,7 @@ func (h *Harvester) ReadLines(handler LineHandler) (lines int, err error) {
 			// 行超过缓冲区。继续读，直到凑出换行或达到 maxLine。
 			if len(h.pending) >= h.maxLine {
 				// 截断：交出目前已有内容，后续部分丢弃到下一个换行。
+				h.lineStart = h.offset - int64(len(h.pending))
 				line := make([]byte, h.maxLine)
 				copy(line, h.pending[:h.maxLine])
 				h.pending = h.pending[:0]
@@ -238,6 +242,7 @@ func (h *Harvester) FlushPending(handler LineHandler) error {
 	if len(h.pending) == 0 {
 		return nil
 	}
+	h.lineStart = h.offset - int64(len(h.pending))
 	line := make([]byte, len(h.pending))
 	copy(line, h.pending)
 	if n := len(line); n > 0 && line[n-1] == '\r' {

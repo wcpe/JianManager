@@ -58,10 +58,10 @@ function MetricCell({
   hint?: string
 }) {
   return (
-    <div className="rounded-md border border-border/60 bg-muted/30 px-3 py-2">
+    <div className="flex min-w-0 items-baseline justify-between gap-1 rounded-md bg-muted/45 px-2 py-1.5 sm:flex-col">
       <div className="text-[11px] uppercase tracking-wide text-muted-foreground">{label}</div>
       <div
-        className={cn('mt-0.5 text-lg font-semibold tabular-nums', danger && 'text-destructive')}
+        className={cn('truncate text-sm font-semibold tabular-nums sm:text-base', danger && 'text-destructive')}
         title={hint}
       >
         {value}
@@ -115,7 +115,7 @@ export function BridgeStatusPanel({
       actions={<RefreshButton onClick={onRefresh} pending={refreshing} />}
       className={className}
     >
-      <div className="space-y-4">
+      <div className="space-y-2">
         {/* 连接态 + 版本 */}
         <div className="flex flex-wrap items-center gap-2">
           <Badge variant={status.connected ? 'default' : 'secondary'} className="gap-1">

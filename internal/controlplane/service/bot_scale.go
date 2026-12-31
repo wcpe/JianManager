@@ -277,20 +277,16 @@ func (s *BotService) refreshStatuses(bots []model.Bot) {
 		if err != nil {
 			continue
 		}
+		if resp == nil {
+			continue
+		}
 		live := make(map[string]string, len(resp.Bots))
 		for _, bi := range resp.Bots {
-			live[bi.BotUuid] = bi.Status
+			live[bi.GetBotUuid()] = bi.GetStatus()
 		}
 		for _, i := range idxs {
 			st, ok := live[bots[i].UUID]
-			if !ok {
-				continue
-			}
-			mapped := mapWorkerBotStatus(st)
-			if mapped != "" && mapped != bots[i].Status {
-				bots[i].Status = mapped
-				_ = s.db.Model(&model.Bot{}).Where("id = ?", bots[i].ID).Update("status", mapped).Error
-			}
+			s.applyBotObservation(&bots[i], st, ok)
 		}
 	}
 }

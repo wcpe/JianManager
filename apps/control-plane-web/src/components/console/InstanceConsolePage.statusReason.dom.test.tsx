@@ -133,6 +133,26 @@ describe('InstanceConsolePage 失败原因横幅', () => {
     expect(banner).toHaveTextContent('实例未绑定 JDK，启动委托失败')
   })
 
+  it('搬迁中断显示导入失败，不提供没有搭建参数的重建操作', async () => {
+    db<MockInstance>('instances').update(3, {
+      status: 'DAMAGED', importState: 'failed', statusReason: '源目录和目标目录均已保留',
+    })
+    renderWithProviders(<InstanceConsolePage instanceId={3} />, { route: '/instances/3' })
+    const banner = await screen.findByRole('alert')
+    expect(banner).toHaveTextContent('导入未完成')
+    expect(banner).not.toHaveTextContent('上次启动失败')
+    expect(screen.queryByTestId('instance-operate-rebuild')).toBeNull()
+  })
+
+  it('运行中的端口检查告警不能误报成启动失败', async () => {
+    db<MockInstance>('instances').update(3, { status: 'RUNNING', statusReason: 'TCP 响应检查连续失败' })
+    renderWithProviders(<InstanceConsolePage instanceId={3} />, { route: '/instances/3' })
+    const banner = await screen.findByRole('alert')
+    expect(banner).toHaveTextContent('运行提醒')
+    expect(banner).toHaveTextContent('TCP 响应检查连续失败')
+    expect(banner).not.toHaveTextContent('上次启动失败')
+  })
+
   it('启动中的阶段说明不显示为上次启动失败', async () => {
     db<MockInstance>('instances').update(3, { status: 'STARTING', statusReason: '正在等待上一代实例退出' })
     renderWithProviders(<InstanceConsolePage instanceId={3} />, { route: '/instances/3' })

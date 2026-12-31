@@ -141,7 +141,7 @@ export function buildInstanceTreeRows(
         })
         if (groupCollapsed) continue
         for (const instance of group.direct ?? group.instances) {
-          rows.push({ kind: 'instance', key: `instance:${instance.id}`, instance })
+          rows.push({ kind: 'instance', key: `instance:${collapseKey}:${instance.id}`, instance })
         }
         if (group.children && group.children.length > 0) walk(group.children, depth + 1)
       }

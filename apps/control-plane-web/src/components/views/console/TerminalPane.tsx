@@ -2,12 +2,12 @@ import { createPortal } from 'react-dom'
 import { useEffect, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Play } from 'lucide-react'
+import { usePhoneScreen } from '@/lib/hooks/use-narrow-workspace'
 
 import { Button } from '@jianmanager/ui/components/button'
 import { cn } from '@jianmanager/ui'
-import { ConsoleCommandBar } from '@/components/views/console/ConsoleCommandBar'
 import { InstanceConsoleView, type ConsoleToolbarHandlers } from '@/components/views/console/InstanceConsoleView'
-import { ConsoleImmersiveMode } from '@/components/views/console/ConsoleImmersiveMode'
+import { ConsoleImmersiveMode, type ImmersiveMetricsBrief } from '@/components/views/console/ConsoleImmersiveMode'
 import { terminalSessionManager } from '@/lib/console/terminal-session-manager'
 import type { FetchTerminalCreds } from '@/lib/console/terminal-session-manager'
 import type { ConsoleHistoryState } from '@/lib/console/console-history'
@@ -91,6 +91,8 @@ export interface TerminalPaneProps {
   status?: string
   /** 实例名（面包屑展示；缺省回退 `#id`）。 */
   instanceName?: string
+  /** 实例页已经取得的读数，仅用于单实例专注模式。 */
+  focusMetrics?: ImmersiveMetricsBrief
   /** 
    * 现取一次性终端凭据（应用侧 `useTerminalToken` + refetch）。
    * 每次连接前现取：一次性 token 首连即被消费失效，复用会 401。
@@ -135,6 +137,7 @@ export function TerminalPane({
   onPaneFocus,
   status = '',
   instanceName,
+  focusMetrics,
   fetchToken,
   onStartInstance,
   isStarting = false,
@@ -188,21 +191,28 @@ export function TerminalPane({
   // 仅在状态已知且非完全停机时请求 token / 挂载终端：STOPPED 与状态未知都不发起 WS
   // （enabled=false 连 token 都不取），避免对停机/加载中实例无谓拨号或闪现终端。
   // token 的取数（含每次连接前现取）在应用侧接线层，此处只消费注入的 fetchToken。
-  const canAttach = !!status && !isStopped
+  const canAttach = !!status && !isStopped && status !== 'DAMAGED' && canAccessTerminal
+
+  // 停止时关闭上一代的连接和重试，不影响热缓存的归属。新进程启动会重新获取凭据。
+  useEffect(() => {
+    if (status && !canAttach) terminalSessionManager.endProcess(instanceId)
+  }, [status, canAttach, instanceId])
 
   // 命令栏禁用时的一行原因 + 直达动作（spec §2.2）。
   // 停机/崩溃给「启动实例」；STARTING/STOPPING 是过渡态，给按钮只会诱导用户重复触发。
   // 无 terminal.access 时命令栏禁用（平台管理员 hasPerm 恒 true）。
+  const phone = usePhoneScreen()
   const canStart = isStopped || status === 'CRASHED'
   const disabledReason = !canAccessTerminal
     ? t('permissions.terminalDenied')
-    : status
-      ? t('instanceDetail.consoleInputDisabled', { status })
-      : undefined
+    : phone && isStopped
+      ? t('instanceOps.stoppedPrompt')
+      : status ? t('instanceDetail.consoleInputDisabled', { status }) : undefined
   const startAction = canStart ? (
     <Button
       size="xs"
       variant="outline"
+      className="h-8 shrink-0 border-[var(--terminal-border)] bg-[var(--terminal-panel-2)] text-[var(--terminal-fg)] hover:bg-[var(--terminal-active)] hover:text-[var(--terminal-fg-strong)]"
       data-testid="instance-operate-start-from-terminal"
       disabled={isStarting || !canAccessTerminal || !onStartInstance}
       onClick={() => {
@@ -276,42 +286,19 @@ export function TerminalPane({
 
       {/* 控制台区 */}
       <div data-testid="terminal-pane-body" className="flex min-h-0 flex-1 flex-col overflow-hidden">
-        {!status ? (
-          // 实例状态未知（加载中）：先不挂载控制台，避免拿不到状态就拨号/闪现。
-          <div className="flex min-h-[400px] items-center justify-center rounded-lg bg-[var(--terminal-bg)] p-4">
-            <p className="text-sm text-[var(--terminal-subtle)]">{t('instanceDetail.connecting')}</p>
-          </div>
-        ) : isStopped || !canAccessTerminal ? (
-          // 完全停机：不连 WS（避免死循环刷断连 FIX-B），改从 DB 回放历史日志——
-          // 令关服过程/崩溃现场在停机态仍可见。命令栏仍在位但禁用 + 带「启动实例」直达动作
-          // （spec §2.2）：让「为什么输不进去、怎么才能输」在同一处说清，而不是干脆没有输入框。
-          // 无 terminal.access 同样禁用输入，只读输出仍可看。
-          <div className="flex min-h-0 flex-1 flex-col">
-            <div className="min-h-0 flex-1 overflow-hidden">
-              {renderStoppedLogs?.({ instanceId, status })}
-            </div>
-            <ConsoleCommandBar
-              disabled
-              disabledReason={disabledReason}
-              action={startAction}
-              onSubmit={() => {}}
-              fontSize={fontSize}
-              immersive={embeddedImmersive}
-            />
-          </div>
-        ) : tokenError ? (
-          <div className="flex min-h-[400px] items-center justify-center rounded-lg bg-[var(--terminal-bg)] p-4">
-            <p className="text-sm text-[var(--terminal-muted)]">
-              {t('instanceDetail.terminalConnectFailed')}: {tokenError || t('common.error')}
-            </p>
-          </div>
-        ) : (
-          <InstanceConsoleView
-            key={String(instanceId)}
+        <InstanceConsoleView
+            key={instanceId}
             instanceId={instanceId}
-            fetchToken={fetchToken}
-            readOnly={!isRunning || !canAccessTerminal}
-            isLoading={isTokenLoading}
+            fetchToken={canAttach && !tokenError ? fetchToken : undefined}
+            readOnly={!isRunning || !canAccessTerminal || !!tokenError}
+            isLoading={!status || isTokenLoading}
+            inactiveOutput={!status ? undefined : !canAttach
+              ? <div className="min-h-0 flex-1 overflow-hidden">{renderStoppedLogs?.({ instanceId, status })}</div>
+              : tokenError ? (
+                <div role="alert" className="flex min-h-0 flex-1 items-center justify-center overflow-auto p-4 text-sm text-[var(--terminal-muted)]">
+                  {t('instanceDetail.terminalConnectFailed')}: {tokenError}
+                </div>
+              ) : undefined}
             fontSize={fontSize}
             searchOpen={terminalSearchOpen}
             onSearchOpenChange={setTerminalSearchOpen}
@@ -327,7 +314,6 @@ export function TerminalPane({
             onFontSizeChange={(size) => setFontSize(Math.min(20, Math.max(11, size)))}
             terminalTheme={themeId}
           />
-        )}
       </div>
 
       {immersive && !embeddedImmersive && (
@@ -335,7 +321,10 @@ export function TerminalPane({
           key={instanceId}
           initialInstanceId={instanceId}
           hostInstanceId={instanceId}
-          usePaneData={() => ({ instance: { id: instanceId, name: instanceName ?? '#' + instanceId, status } })}
+          usePaneData={() => ({
+            instance: { id: instanceId, name: instanceName || `#${instanceId}`, status },
+            metrics: focusMetrics,
+          })}
           terminalTheme={themeId}
           onExit={() => setImmersive(false)}
           onNotify={onNotify}

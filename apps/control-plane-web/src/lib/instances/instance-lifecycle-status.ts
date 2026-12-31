@@ -26,6 +26,14 @@ export function isProvisioningInstance(inst: Pick<LifecycleInstanceLike, 'status
   return inst.status === 'STOPPED' && /^(搭建中|导入中|克隆中)/.test(inst.statusReason ?? '')
 }
 
+/**
+ * 控制面重建期间保持 DAMAGED，通过 statusReason 的「重建中」前缀区分。
+ * 核心、二进制和代理的进度文案须与此判定同步，直到后端提供结构化状态。
+ */
+export function isRebuildingInstance(inst: Pick<LifecycleInstanceLike, 'status' | 'statusReason'>): boolean {
+  return inst.status === 'DAMAGED' && (inst.statusReason ?? '').trimStart().startsWith('重建中')
+}
+
 /** 状态栏、侧栏菜单和二次确认共用同一份进程状态，避免等待复核时重复启动。 */
 export function instanceLifecycleControls(instance: LifecycleInstanceLike | undefined, offline = false) {
   const status = instance?.status
@@ -104,7 +112,7 @@ export function instanceLifecyclePresentation(
       labelFallback: operationFailure ? '操作失败（运行状态待确认）' : '启动失败',
     }
   }
-  if (options.provisioning || (inst.status === 'DAMAGED' && detail.startsWith('重建中'))) {
+  if (options.provisioning || isRebuildingInstance(inst)) {
     return {
       kind: 'provisioning', tone: 'warning', detail, transitioning: true,
       labelKey: 'instances.lifecycle.provisioning', labelFallback: '搭建/重建进行中',

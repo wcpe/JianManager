@@ -1,12 +1,13 @@
-import { Copy, Network, Pencil, Play, RotateCw, Square, Tag, Trash2, Wrench, X } from 'lucide-react'
+import { Copy, FolderTree, Network, Pencil, SquareTerminal, Play, RotateCw, Square, Tag, Trash2, Wrench, X } from 'lucide-react'
 
 import { hasRuntimeDrift } from '@/lib/runtime-assets/runtime-drift'
+import type { InstanceActionAccess } from '@/lib/instances/instance-action-access'
 import type { InstanceInfo } from '@/api/instances'
 import { hasCapability, resolveCapabilities } from '@/lib/instances/capabilities'
-import { instanceLifecycleControls, isProvisioningInstance } from '@/lib/instances/instance-lifecycle-status'
+import { instanceLifecycleControls, isProvisioningInstance, isRebuildingInstance } from '@/lib/instances/instance-lifecycle-status'
 
 export interface ContextMenuAction {
-  key: string
+  key: keyof InstanceActionAccess
   label: string
   icon?: React.ReactNode
   onSelect: () => void
@@ -18,6 +19,9 @@ export interface ContextMenuAction {
 export interface InstanceMenuProps {
   inst: InstanceInfo
   busy?: boolean
+  access?: InstanceActionAccess
+  onTerminal?: () => void
+  onFiles?: () => void
   onRebuild?: () => void
   onStart?: () => void
   onStop?: () => void
@@ -34,7 +38,7 @@ export interface InstanceMenuProps {
 
 /** 卡片、列表的更多操作与右键菜单共用状态、能力和禁用原因。 */
 export function buildContextMenuActions({
-  inst, t, busy, onRebuild, onStart, onStop, onRestart, onKill, onAdoptRuntime,
+  inst, t, access, busy, onTerminal, onFiles, onRebuild, onStart, onStop, onRestart, onKill, onAdoptRuntime,
   onEditConfig, onTags, onLimits, onProxy, onClone, onDelete,
 }: InstanceMenuProps & {
   t: (key: string, fallback: string, opts?: Record<string, unknown>) => string
@@ -50,10 +54,16 @@ export function buildContextMenuActions({
         ? t('instances.lifecycle.requestBusy', '请等待当前操作完成')
         : undefined
   const actions: ContextMenuAction[] = []
+  if (onTerminal && hasCapability(profile, 'terminal')) {
+    actions.push({ key: 'terminal', label: t('grouping.openConsole', '打开控制台'), icon: <SquareTerminal />, onSelect: onTerminal })
+  }
+  if (onFiles && hasCapability(profile, 'files')) {
+    actions.push({ key: 'files', label: t('grouping.openFiles', '浏览文件'), icon: <FolderTree />, onSelect: onFiles })
+  }
   if (inst.status === 'DAMAGED' && !inst.importState && onRebuild) {
     actions.push({
       key: 'rebuild', label: t('serverConsole.rebuild', '重建'), icon: <RotateCw />, onSelect: onRebuild,
-      disabled: !!blocked, disabledHint: blocked,
+      disabled: !!blocked || isRebuildingInstance(inst), disabledHint: blocked,
     })
   }
   if (stopped && onStart && !hasRuntimeDrift(inst)) {
@@ -86,7 +96,7 @@ export function buildContextMenuActions({
   }
   if (onAdoptRuntime) {
     actions.push({
-      key: 'adopt-runtime', label: t('serverConsole.runtimeDriftAdopt', '接管运行态'), icon: <Wrench />,
+      key: 'adopt', label: t('serverConsole.runtimeDriftAdopt', '接管运行态'), icon: <Wrench />,
       onSelect: onAdoptRuntime, disabled: !!busy || !!inst.importState || !stopped || isProvisioningInstance(inst),
     })
   }
@@ -110,5 +120,11 @@ export function buildContextMenuActions({
       ? t('serverConsole.runtimeDriftAdoptHint', '请先核对未纳管的进程')
       : busy || isProvisioningInstance(inst) ? blocked : undefined,
   })
-  return actions
+  return actions.map((item) => {
+    if (inst.importState && !(item.key === 'delete' && inst.importState === 'failed')) {
+      return { ...item, disabled: true, disabledHint: t('importServer.notReady', '导入目录尚未就绪，请核对导入任务') }
+    }
+    if (access && !access[item.key]) return { ...item, disabled: true }
+    return item
+  })
 }

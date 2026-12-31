@@ -198,15 +198,51 @@ describe('InstanceWorktableCard 卡内在线数/TPS 可用性', () => {
     expect(screen.getAllByText('不可用')).toHaveLength(1)
   })
 
-  it('停机态保留「--」（明确的不适用），不显示「不可用」', () => {
-    renderCard()
-    expect(screen.queryByText('不可用')).not.toBeInTheDocument()
-    expect(screen.getAllByText('--').length).toBeGreaterThanOrEqual(2)
+  it('停机卡片展示完整启动配置，而不是运行态占位读数', () => {
+    renderCard({
+      inst: {
+        ...stoppedInst,
+        processType: 'daemon',
+        javaMajorVersion: 17,
+        startCommand: 'java -Xms256M -Xmx2G -jar hidden/lobby.jar nogui',
+        autoStart: true,
+        autoRestart: true,
+        serverPort: 25577,
+      },
+    })
+    const config = screen.getByTestId('instance-card-launch')
+    expect(config).toHaveTextContent('启动配置')
+    expect(config).toHaveTextContent('daemon')
+    expect(config).toHaveTextContent('Java 17')
+    expect(config).toHaveTextContent('-Xms256M')
+    expect(config).toHaveTextContent('-Xmx2G')
+    expect(config).toHaveTextContent('lobby.jar')
+    expect(config).toHaveTextContent('随节点启动')
+    expect(config).toHaveTextContent('崩溃重启')
+  })
+
+  it('停机卡片以启动参数代替无意义的实时读数，隐藏用户参数和私有路径', () => {
+    renderCard({ inst: { ...stoppedInst, processType: 'daemon', startCommand: 'java -Xms256M -Xmx2G -Dsample=opaque -jar hidden/lobby.jar' } })
+    expect(screen.getByTestId('instance-card-launch')).toHaveTextContent('-Xms256M -Xmx2G')
+    expect(screen.getByTestId('instance-card-launch')).toHaveTextContent('lobby.jar')
+    expect(screen.queryByText(/opaque|hidden\/|不可用|^--$/)).not.toBeInTheDocument()
   })
 })
 
 describe('InstanceWorktableCard 指标与连接信息', () => {
   const runningInst = { ...stoppedInst, status: 'RUNNING', serverPort: 25565 }
+
+  it('运行卡片展示实际运行配置和 PID', () => {
+    renderCard({
+      inst: { ...runningInst, pid: 4321, serverPort: 25565 },
+      metrics: { cpuPercent: 12, memoryMb: 1024, heapMaxMb: 2048, playersAvailable: true, onlinePlayers: 3, maxPlayersAvailable: true, maxPlayers: 20, probeAvailable: true, tps: 19.8 },
+    })
+    const runtime = screen.getByTestId('instance-card-runtime')
+    expect(runtime).toHaveTextContent('运行配置')
+    expect(runtime).toHaveTextContent('PID 4321')
+    expect(runtime).toHaveTextContent(':25565')
+    expect(screen.queryByTestId('instance-card-launch')).not.toBeInTheDocument()
+  })
 
   it('CPU 未取到时不冒充 0%，真实零值仍显示', () => {
     const { rerender } = renderCard({ inst: runningInst })

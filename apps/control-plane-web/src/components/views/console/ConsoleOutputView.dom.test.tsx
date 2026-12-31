@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react'
-import { describe, expect, it } from 'vitest'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { describe, expect, it, vi } from 'vitest'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import i18n from 'i18next'
 import { initReactI18next, I18nextProvider } from 'react-i18next'
@@ -163,6 +163,32 @@ describe('ConsoleOutputView 虚拟列表', () => {
 })
 
 describe('ConsoleOutputView 自动滚底与上滚暂停（spec §2.1）', () => {
+  it('没有新行时高度变化仍贴底，手动上翻后不抢滚动位置', async () => {
+    let resize = () => {}
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(cb: () => void) { resize = cb }
+      observe() {}
+      disconnect() {}
+    })
+    try {
+      renderWithProviders(<ConsoleOutputView lines={makeLines(300)} droppedCount={0} fontSize={14} />)
+      const log = screen.getByTestId('console-output')
+      stubScrollMetrics(log, 6000, 600)
+      await act(async () => resize())
+      log.scrollTop = 5400
+      Object.defineProperty(log, 'clientHeight', { configurable: true, value: 300 })
+      await act(async () => resize())
+      expect(log.scrollTop).toBe(6000)
+      log.scrollTop = 2500
+      fireEvent.scroll(log)
+      Object.defineProperty(log, 'clientHeight', { configurable: true, value: 500 })
+      await act(async () => resize())
+      expect(log.scrollTop).toBe(2500)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('跟随态：新行到来即把视口推到底', () => {
     renderWithProviders(<AppendHarness initialLines={10} />)
     const output = screen.getByTestId('console-output')

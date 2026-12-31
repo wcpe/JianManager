@@ -60,6 +60,16 @@ describe('右键菜单动作集合', () => {
     expect(k).not.toContain('start')
   })
 
+  it('导入进度不依赖显示文案，只有搬迁失败后才允许移除登记', () => {
+    const pending = actionsFor(makeInstance({ importState: 'pending', statusReason: '正在复核' }))
+    for (const key of ['start', 'editConfig', 'clone', 'delete']) {
+      expect(pending.find((action) => action.key === key)?.disabled).toBe(true)
+    }
+    const failed = actionsFor(makeInstance({ importState: 'failed', status: 'DAMAGED' }))
+    expect(failed.find((action) => action.key === 'delete')?.disabled).toBeFalsy()
+    expect(failed.find((action) => action.key === 'editConfig')?.disabled).toBe(true)
+  })
+
   it('删除恒在末尾且标红（破坏性动作不与常用动作混排）', () => {
     const actions = actionsFor(makeInstance())
     const last = actions[actions.length - 1]
@@ -98,6 +108,15 @@ describe('右键菜单动作集合', () => {
   it('管理后端只对代理角色给入口', () => {
     expect(keys(makeInstance({ role: 'proxy' }))).toContain('proxy')
     expect(keys(makeInstance({ role: 'backend' }))).not.toContain('proxy')
+  })
+
+  it('菜单与能力画像和生命周期共用相同限制', () => {
+    expect(keys(makeInstance({ role: 'proxy' }))).not.toContain('clone')
+    expect(keys(makeInstance({ status: 'STOPPING' }))).not.toContain('stop')
+    expect(keys(makeInstance({ status: 'DAMAGED' }))).not.toContain('stop')
+    const waiting = actionsFor(makeInstance({ statusReason: '搭建中：下载' }))
+    expect(waiting.find((a) => a.key === 'start')?.disabled).toBe(true)
+    expect(waiting.find((a) => a.key === 'clone')?.disabled).toBe(true)
   })
 
   it('每个动作都有 key 与文案（渲染层不用再做兜底）', () => {

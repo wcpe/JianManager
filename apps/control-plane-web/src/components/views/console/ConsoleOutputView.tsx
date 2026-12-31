@@ -37,7 +37,7 @@ import {
 import type { ConsoleColumnGrid, RectangularSelection, SeqRange } from '@/lib/console/console-selection'
 import { buildStackBlocks, stackBlockText, visibleConsoleRows } from '@/lib/console/console-stack-block'
 import type { StackBlock } from '@/lib/console/console-stack-block'
-import { estimateRowLines } from '@/lib/console/console-wrap'
+import { countTextLines, estimateRowLines } from '@/lib/console/console-wrap'
 import type { WrapWidthSpec } from '@/lib/console/console-wrap'
 import { useVirtualRows } from '@/lib/shared/virtual-list'
 
@@ -435,6 +435,7 @@ function ConsoleRow({
   line,
   height,
   wrap = false,
+  inline = false,
   matches,
   currentMatch,
   abbreviations,
@@ -451,6 +452,7 @@ function ConsoleRow({
   height: number
   /** 自动换行模式：宽度吃满容器、文本折行，高度为虚拟化分配值（估算+自校正）。 */
   wrap?: boolean
+  inline?: boolean
   matches: readonly ConsoleSearchMatch[]
   currentMatch: ConsoleSearchMatch | undefined
   /** 正文中被缩写的长类名区间（用于包裹完整类名悬停提示）。 */
@@ -489,6 +491,7 @@ function ConsoleRow({
           : 'w-max min-w-full items-center whitespace-pre',
         // 警告/报错整行底色 + 左色条：扫读长日志时一眼定位问题行（文字色保留、对齐不偏移
         // ——所有行统一 2px 透明左框，问题行只换框色）。选中高亮优先于级别底色。
+        inline && 'block [overflow-wrap:anywhere] [&>span]:align-top [&>span:not([data-console-body])]:mr-1.5',
         line.level === 'ERROR' && 'border-[var(--terminal-error)] bg-[var(--terminal-error-soft)]',
         line.level === 'WARN' && 'border-[var(--terminal-warning)] bg-[var(--terminal-warning-soft)]',
         selected ? 'bg-[var(--terminal-selection)]' : 'hover:bg-[var(--terminal-hover)]',
@@ -622,6 +625,8 @@ export function ConsoleOutputView({
   // 首帧按 0 宽退化成单行，挂载后一帧内刷新为真实宽度。
   const [heightOverrides, setHeightOverrides] = useState(() => new Map<number, number>())
   const [crossW, setCrossW] = useState(0)
+  // 窄终端把时间、级别和来源作为行内前缀，长来源不再吃光正文的可用宽度。
+  const inline = wrap && crossW > 0 && crossW < 500
   const wrapSpec = useMemo<WrapWidthSpec | null>(() => {
     if (!wrap) return null
     let charWidthPx = 0
@@ -641,27 +646,36 @@ export function ConsoleOutputView({
     return { charWidthPx, wideWidthPx, safetyPx: 2 }
   }, [fontSize, wrap])
 
-  const heights = useMemo(() => {
-    if (!wrap || !wrapSpec) return null
+  // 行缓冲中已解析的行对象不可变，连续输出时只计量新行。列宽或字号变化时重建缓存。
+  const estimateHeight = useMemo(() => {
+    if (!wrapSpec) return null
     const rowWidthPx = Math.max(0, crossW - PAD_PX_TOTAL)
+    const cache = new WeakMap<LogLine, { height: number; block: boolean }>()
+    return (line: LogLine, block: boolean) => {
+      const previous = cache.get(line)
+      if (previous && previous.block === block) return previous.height
+      const body = line.displayBody ?? line.body
+      const lines = inline
+        ? countTextLines([line.ts, line.level, line.source && '[' + line.source + ']', body].filter(Boolean).join(' '), rowWidthPx, wrapSpec)
+        : estimateRowLines({
+            ts: line.ts, level: line.level, source: line.source, body, kind: line.kind,
+            blockDecorPx: block ? STACK_DECOR_PX : undefined, rowWidthPx, spec: wrapSpec,
+          })
+      const height = Math.max(1, lines) * rowHeight
+      cache.set(line, { height, block })
+      return height
+    }
+  }, [crossW, inline, rowHeight, wrapSpec])
+  const heights = useMemo(() => {
+    if (!estimateHeight) return null
     return rows.map((line) => {
       const overridden = heightOverrides.get(line.seq)
-      if (overridden) return overridden * rowHeight
-      const est = estimateRowLines({
-        ts: line.ts,
-        level: line.level,
-        source: line.source,
-        body: line.displayBody ?? line.body,
-        kind: line.kind,
-        blockDecorPx: blocks.has(line.seq) ? STACK_DECOR_PX : undefined,
-        rowWidthPx,
-        spec: wrapSpec,
-      })
-      return Math.max(1, est) * rowHeight
+      return overridden ? overridden * rowHeight : estimateHeight(line, blocks.has(line.seq))
     })
-  }, [blocks, crossW, heightOverrides, rowHeight, rows, wrap, wrapSpec])
+  }, [blocks, heightOverrides, rowHeight, rows, estimateHeight])
 
-  const { containerRef, onScroll, range, offsets, crossSize } = useVirtualRows({
+  const { containerRef, onScroll, range, offsets, crossSize, totalSize, viewportSize } = useVirtualRows({
+    trackHeight: true,
     total: rows.length,
     itemSize: rowHeight,
     overscan: OVERSCAN,
@@ -738,7 +752,7 @@ export function ConsoleOutputView({
     if (!follow) return
     const el = containerRef.current
     if (el) el.scrollTop = el.scrollHeight
-  }, [containerRef, follow, lastSeq])
+  }, [containerRef, follow, lastSeq, totalSize, viewportSize])
 
   // 搜索定位：把当前命中行滚到视口中部（变高时含行高中点）。命中在底部时不夺回跟随态。
   const currentSeq = currentMatch?.seq
@@ -854,7 +868,8 @@ export function ConsoleOutputView({
       const seq = Number(el.dataset.consoleLineSeq)
       if (!Number.isFinite(seq)) return
       const allocated = Math.max(1, Math.round(el.clientHeight / rowHeight))
-      const needed = Math.ceil(el.scrollHeight / rowHeight)
+      // 行内级别字号不同会让文本基线超出行盒 1px，不能因此给每行多分配一整行。
+      const needed = Math.ceil((el.scrollHeight - 1) / rowHeight)
       if (needed > allocated) corrections.set(seq, needed)
     })
     if (corrections.size === 0) return
@@ -1287,7 +1302,7 @@ export function ConsoleOutputView({
           // 仅拖拽进行中禁用原生选区：常驻禁用会连单行字符级选取一起废掉。
           anchorDragging && 'select-none',
         )}
-        style={{ fontSize }}
+        style={{ fontSize, lineHeight: inline ? rowHeight + 'px' : undefined }}
       >
         {/* 回溯锚点（spec §2.1）：溢出丢弃过就必须明示，否则用户以为「日志本来就这么少」。 */}
         {droppedCount > 0 && (
@@ -1330,6 +1345,7 @@ export function ConsoleOutputView({
                 line={line}
                 height={heights ? (heights[range.start + index] ?? rowHeight) : rowHeight}
                 wrap={wrap}
+                inline={inline}
                 matches={matches}
                 currentMatch={currentMatch}
                 abbreviations={line.abbreviations}
