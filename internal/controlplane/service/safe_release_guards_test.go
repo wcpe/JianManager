@@ -70,3 +70,29 @@ func TestSafeReleaseCheckpointsFailClosed(t *testing.T) {
 	require.ErrorIs(t, s.stop(ctx, &operation, p), ErrDeliveryManifestChanged)
 	require.ErrorIs(t, s.start(ctx, &operation, p), ErrDeliveryManifestChanged)
 }
+
+// 探测可能与到期或取消同时结束。即使底层返回成功，也不能再推进发布。
+func TestSafeReleaseWaitRejectsLateProbe(t *testing.T) {
+	db := newApprovalTestDB(t)
+	require.NoError(t, db.AutoMigrate(&model.SafeRelease{}))
+	op := model.SafeRelease{ID: 1, Version: 1, State: "running"}
+	require.NoError(t, db.Create(&op).Error)
+	s := &SafeReleaseService{db: db, poll: time.Second}
+
+	t.Run("取消后的成功回执", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		err := s.wait(ctx, &op, time.Minute, func(context.Context) (bool, error) {
+			cancel()
+			return true, nil
+		})
+		require.ErrorIs(t, err, ErrSafeReleaseBlocked)
+	})
+	t.Run("探测期间到期", func(t *testing.T) {
+		err := s.wait(t.Context(), &op, 50*time.Millisecond, func(ctx context.Context) (bool, error) {
+			<-ctx.Done()
+			return false, ctx.Err()
+		})
+		require.ErrorIs(t, err, ErrSafeReleaseBlocked)
+	})
+}

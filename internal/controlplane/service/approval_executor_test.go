@@ -300,3 +300,40 @@ func TestClaimForExecution_RejectsAlreadyConsumed(t *testing.T) {
 	require.ErrorIs(t, err, ErrApprovalNotPending,
 		"同一张票在 executing 状态下被第二次认领必须失败——否则执行会发生两次")
 }
+
+// 受控发布已经执行但审批回执未落库时，任务中心不能宣告成功，也不能自动重放。
+func TestExecutor_SafeReleaseAsyncReceipt(t *testing.T) {
+	for _, failWrite := range []bool{false, true} {
+		t.Run(fmt.Sprintf("写入异常=%t", failWrite), func(t *testing.T) {
+			db, _, ex, tk := newExecutorFixture(t, safeReleaseAction, map[string]any{"instanceId": float64(7)})
+			require.NoError(t, db.AutoMigrate(&model.Task{}, &model.TaskLog{}))
+			require.NoError(t, db.Model(tk).Update("applicant_kind", model.ApprovalApplicantHuman).Error)
+			ex.tasks = NewTaskService(db)
+			if failWrite {
+				require.NoError(t, db.Exec(`CREATE TRIGGER reject_receipt BEFORE UPDATE ON approval_receipts
+					BEGIN SELECT RAISE(ABORT, 'private-db-marker'); END`).Error)
+			}
+			ex.RegisterAdapter(safeReleaseAction, func(context.Context, *model.ApprovalTicket, map[string]any) error {
+				return nil
+			})
+
+			require.NoError(t, ex.Execute(t.Context(), tk.ID))
+			var task model.Task
+			require.Eventually(t, func() bool {
+				return db.Where("kind = ?", model.TaskKindApprovalExecute).First(&task).Error == nil && task.State.IsTerminal()
+			}, 5*time.Second, 10*time.Millisecond)
+			var receipt model.ApprovalReceipt
+			require.NoError(t, db.Where("ticket_id = ?", tk.ID).First(&receipt).Error)
+			if !failWrite {
+				require.Equal(t, model.ApprovalReceiptOK, receipt.Outcome)
+				require.Equal(t, model.TaskStateSucceeded, task.State)
+				return
+			}
+			require.Equal(t, model.ApprovalReceiptInFlight, receipt.Outcome)
+			require.Equal(t, model.TaskStateFailed, task.State)
+			require.Contains(t, task.Error, "审批回执")
+			require.NotContains(t, task.Error, "private-db-marker")
+			require.ErrorIs(t, ex.Execute(t.Context(), tk.ID), ErrApprovalNotPending)
+		})
+	}
+}

@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -202,9 +203,13 @@ func (e *ApprovalExecutor) Execute(ctx context.Context, ticketID uint) error {
 			execErr := run(runCtx)
 			stage(90, "收尾")
 			// 收尾在 work 内部完成，确保任务终态与票据终态一致。
-			_ = e.finish(ticketID, receiptID, execErr)
+			finishErr := e.finish(ticketID, receiptID, execErr)
 			if execErr != nil {
 				return "", execErr
+			}
+			// 操作可能已生效。回执未落库时不能报成功，也不能向任务中心透传数据库错误。
+			if ticket.Action == safeReleaseAction && finishErr != nil {
+				return "", errors.New("受控发布审批回执写入失败，请核对发布单和实际进程，勿重复执行")
 			}
 			return "审批执行完成", nil
 		})

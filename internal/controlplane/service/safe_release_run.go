@@ -91,13 +91,18 @@ func (s *SafeReleaseService) move(db *gorm.DB, op *model.SafeRelease, phase, sta
 func (s *SafeReleaseService) wait(ctx context.Context, op *model.SafeRelease, budget time.Duration, check func(context.Context) (bool, error)) error {
 	ctx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
+	deadline, _ := ctx.Deadline()
 	ticker := time.NewTicker(s.poll)
 	defer ticker.Stop()
 	for {
-		if err := s.permitted(ctx, op); err != nil {
-			return err
+		if err := s.permitted(ctx, op); err != nil || !time.Now().Before(deadline) {
+			return ErrSafeReleaseBlocked
 		}
 		ready, err := check(ctx)
+		// 回执与取消可能同时到达，计时器也可能晚于实际截止时间触发。
+		if ctx.Err() != nil || !time.Now().Before(deadline) {
+			return ErrSafeReleaseBlocked
+		}
 		if err != nil || ready {
 			return err
 		}
