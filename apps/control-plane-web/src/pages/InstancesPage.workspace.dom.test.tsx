@@ -47,6 +47,34 @@ beforeEach(() => {
 })
 
 describe('实例工作区', () => {
+  it.each([
+    { memoryMb: 384, expected: '384M' },
+    { memoryMb: 0, expected: '—' },
+  ])('列表只补取在服代理的实时读数，内存 $memoryMb MB 显示为 $expected', async ({ memoryMb, expected }) => {
+    const requests: string[] = []
+    const items = [
+      { ...instances[0], role: 'proxy', status: 'RUNNING', pid: 3123456 },
+      { ...instances[1], role: 'proxy' },
+      { ...instances[2], status: 'RUNNING', pid: 3123457 },
+    ]
+    server.use(
+      http.get(API('/instances/search'), () => HttpResponse.json({ items, total: items.length, page: 1, pageSize: 50 })),
+      http.post(API('/metrics/series/batch'), () => HttpResponse.json({ series: {}, skipped: [] })),
+      http.get(API('/instances/:id/metrics'), ({ params }) => {
+        requests.push(String(params.id))
+        return HttpResponse.json({ cpuAvailable: true, cpuPercent: 0, memoryMb })
+      }),
+    )
+    renderWithProviders(<InstancesPage />, { route: '/instances?view=list' })
+    const row = (await screen.findByRole('checkbox', { name: 'east' })).closest('tr')!
+    const config = within(row).getByTestId('instance-row-runtime')
+    // 等实时请求完成后再核对内存，避免误把加载中的占位符当成缺测结果。
+    await waitFor(() => expect(config).toHaveTextContent('CPU 0%'))
+    expect(config).toHaveTextContent('内存 ' + expected)
+    expect(config).toHaveTextContent('PID 3123456')
+    expect(requests).toEqual(['1'])
+  })
+
   it('点卡片复选框可连续多选和取消，切换视图保留，切换筛选后不再操作上次选择', async () => {
     renderWithProviders(<InstancesPage />, { route: '/instances?groupBy=none' })
     await screen.findByText('west')

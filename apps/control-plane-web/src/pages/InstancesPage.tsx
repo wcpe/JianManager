@@ -70,6 +70,7 @@ import { useInstanceWindowMetrics } from '@/components/views/instances/useInstan
 import { useBusinessStatusBatch, type BusinessStatus } from '@/api/businessStatus'
 import type { InstanceSortKey, InstanceSortOrder } from '@/components/views/instances/InstanceTableParts'
 import { InstanceRowView } from '@/components/views/instances/InstanceRowView'
+import { ProxyRowConfiguration } from '@/components/console/ProxyRowConfiguration'
 import { BackendsInline, VirtualizedGroupedCardView } from '@/components/views/instances/InstanceCardViews'
 import { PaginatedInstanceTable } from '@/components/views/instances/PaginatedInstanceTable'
 import { InstancePaginationBar } from '@/components/views/instances/InstancePaginationBar'
@@ -937,6 +938,7 @@ export default function InstancesPage() {
       provisioning={isProvisioningInstance(inst)}
       drift={runtimeDriftOf(inst)}
       metrics={windowMetrics.get(inst.uuid)}
+      configuration={inst.status === 'RUNNING' && isProxyInstance(inst) ? ProxyRowConfiguration : undefined}
       businessStatus={businessById.get(inst.id)}
       columns={visibleColumns}
       columnOrder={columnOrder}
