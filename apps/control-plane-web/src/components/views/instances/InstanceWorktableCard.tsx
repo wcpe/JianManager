@@ -202,7 +202,7 @@ export function InstanceWorktableCard({
   const launchRuntime = launch.major ? 'Java ' + launch.major
     : inst.jdkId ? 'JDK #' + inst.jdkId : '系统 Java'
   const launchHeap = heap || (inst.memLimitMb ? fmtMem(inst.memLimitMb) : '未设置')
-   const launchEntries: Array<[string, string]> = [
+  const launchEntries: Array<[string, string]> = [
     [t('instanceOps.startMode', '启动方式'), inst.processType ?? inst.type],
   ]
   if (java && !docker) launchEntries.push([t('instanceOps.runner', '运行时'), launchRuntime])
@@ -211,10 +211,10 @@ export function InstanceWorktableCard({
     launchEntries.push([t('instanceOps.heap', '堆内存'), launchHeap], [t('instanceOps.jar', '启动文件'), launch.jar ?? '未指定'])
   }
   if (docker) launchEntries.push([t('instanceOps.memoryLimit', '内存上限'), inst.memLimitMb ? fmtMem(inst.memLimitMb) : '不限'])
-  launchEntries.push(
+  const launchPolicies = [
     [t('instanceOps.boot', '随节点启动'), inst.autoStart ? '开启' : '关闭'],
     [t('instanceOps.restart', '崩溃重启'), inst.autoRestart ? '开启' : '关闭'],
-  )
+  ] as const
   const cpuPct = running ? nonnegative(readInstanceCpu(metrics)) : null
   const memMb = running ? nonnegative(metrics?.memoryMb) : null
   const heapMax = nonnegative(metrics?.heapMaxMb)
@@ -249,6 +249,14 @@ export function InstanceWorktableCard({
   const regionZoneLabel = region && zone ? `${region} · ${zone}` : region || zone
 
   const hasDetails = Boolean(lifecycle.detail || drift)
+  const manageProxy = isProxy && onManageProxy && (
+    <Button
+      variant="link" size="sm" className="ml-auto h-6 shrink-0 gap-1 px-1 text-xs" disabled={provisioning}
+      onClick={event => { event.stopPropagation(); onManageProxy() }}
+    >
+      <Network className="size-3.5" />{t('proxy.manageBackends', '管理后端')}
+    </Button>
+  )
   const selectionClick = (event: React.MouseEvent) => {
     if (onToggleSelect && (selected || selecting || event.ctrlKey || event.metaKey || event.shiftKey)) {
       onToggleSelect({ shiftKey: event.shiftKey, ctrlKey: event.ctrlKey, metaKey: event.metaKey })
@@ -265,7 +273,7 @@ export function InstanceWorktableCard({
       draggable={draggable}
       data-selected={selected ? 'true' : undefined}
       className={cn(
-        'jm-server-card @container relative flex min-h-0 min-w-0 flex-1 cursor-pointer flex-col gap-0 rounded-lg px-3 py-2.5',
+        'jm-server-card @container relative flex min-h-0 min-w-0 flex-1 cursor-pointer flex-col gap-0 rounded-lg px-3 py-1.5',
         selected && 'border-primary bg-primary/5 ring-1 ring-primary/50 ring-inset',
       )}
       onClick={selectionClick}
@@ -353,17 +361,26 @@ export function InstanceWorktableCard({
           />
         </div>
       ) : (
-        <div className="my-auto min-h-0 overflow-hidden rounded-md bg-muted/40 px-2 py-1.5 text-xs"
+        <div className="my-auto min-h-0 rounded-md bg-muted/40 px-2 py-0.5 text-xs"
           data-testid="instance-card-launch">
-          <div className="mb-1.5 flex min-w-0 items-center gap-1.5 font-medium text-foreground">
+          <div className="mb-0.5 flex min-w-0 items-center gap-1.5 font-medium text-foreground">
             <FileCog className="size-3.5 shrink-0 text-primary" />
-            <span>{t('instanceOps.staticTitle', '启动配置')}</span>
+            <span className="truncate">{t('instanceOps.staticTitle', '启动配置')}</span>
+            {manageProxy}
           </div>
-          <div className="grid min-w-0 grid-cols-2 gap-x-3 gap-y-1.5">
+          <div className="grid min-w-0 grid-cols-2 gap-x-3 gap-y-0.5 leading-3.5">
             {launchEntries.map(([label, value]) => (
               <div key={label} className="min-w-0">
-                <div className="text-[10px] text-muted-foreground">{label}</div>
+                <div className="truncate text-[10px] text-muted-foreground" title={label}>{label}</div>
                 <div className="truncate font-mono text-[11px] text-foreground" title={value}>{value}</div>
+              </div>
+            ))}
+          </div>
+          <div className="mt-0.5 grid grid-cols-2 gap-x-3 text-[10px] leading-3.5">
+            {launchPolicies.map(([label, value]) => (
+              <div key={label} className="flex min-w-0 gap-1">
+                <span className="truncate text-muted-foreground" title={label}>{label}</span>
+                <span className="shrink-0">{value}</span>
               </div>
             ))}
           </div>
@@ -371,7 +388,7 @@ export function InstanceWorktableCard({
       )}
 
       {running && (
-        <div data-testid="instance-card-runtime" className="my-1 flex min-w-0 items-center gap-2 rounded-md bg-primary/5 px-2 py-1 text-[11px] text-muted-foreground">
+        <div data-testid="instance-card-runtime" className="my-0.5 flex min-w-0 items-center gap-2 rounded-md bg-primary/5 px-2 py-1 text-[11px] text-muted-foreground">
           <Activity className="size-3 shrink-0 text-primary" aria-hidden />
           <span className="font-medium text-primary">{t('instanceOps.runningTitle', '运行配置')}</span>
           <span className="truncate" title={inst.pid ? String(inst.pid) : undefined}>PID {inst.pid && inst.pid > 0 ? inst.pid : '—'}</span>
@@ -390,14 +407,7 @@ export function InstanceWorktableCard({
             playersAvailable && (maxPlayersAvailable && onlinePlayers != null && maxPlayers != null && onlinePlayers >= maxPlayers ? 'text-status-warning' : 'text-foreground'),
           )}>{playersLabel}</span>
         </span>}
-        {isProxy && onManageProxy && (
-          <Button
-            variant="link" size="sm" className="h-7 shrink-0 gap-1 px-1 text-xs" disabled={provisioning}
-            onClick={event => { event.stopPropagation(); onManageProxy() }}
-          >
-            <Network className="size-3.5" />{t('proxy.manageBackends', '管理后端')}
-          </Button>
-        )}
+        {(running || hasDetails) && manageProxy}
         {running && !isProxy && inst.type !== 'generic' && (
           <span
             className="inline-flex min-w-0 items-center gap-1"
@@ -412,7 +422,7 @@ export function InstanceWorktableCard({
         )}
       </div>
 
-      <div className="mt-2 flex shrink-0 items-center gap-1 border-t pt-2" onClick={event => event.stopPropagation()}>
+      <div className="mt-1 flex shrink-0 items-center gap-1 border-t pt-1" onClick={event => event.stopPropagation()}>
         {onTerminal && (
           <Button variant="ghost" size="sm" className="h-9 gap-1 px-2" aria-label={t('grouping.openConsole')} title={t('grouping.openConsole')} onClick={onTerminal}>
             <SquareTerminal className="size-4" /><span className="jm-shortcut hidden @[232px]:inline">{t('instances.openConsole')}</span>

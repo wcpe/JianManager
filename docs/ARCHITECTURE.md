@@ -1370,7 +1370,7 @@ AI 助手桌面页的对话区和摘要栏各自滚动，窄屏下的建议与�
 
 **查询与布局（FR-247、FR-622）** 服务器页面和组织目录共用分页查询。浏览器将搜索、筛选、排序、分组方式、折叠集合、视图和页码存入 URL。控制面先求用户组及令牌可见范围，再应用组织分组子树、网络群组、节点、环境和标签，最后按白名单字段及实例 ID 稳定分页。组织成员条件用子查询去重，多组归属不会增加统计数。
 
-`GET /instances/search` 返回 `{items,total,page,pageSize}`。`GET /instances/aggregate` 按状态、节点和角色计数，补齐零值。状态栏省略当前状态条件，其余条件与列表一致。卡片、平铺表格和分组表格按可视窗口渲染，滚动位置按 `pathname+search` 存入 sessionStorage。其他页面仍可使用返回完整数组的 `GET /instances`。
+`GET /instances/search` 返回 `{items,total,page,pageSize}`。`GET /instances/aggregate` 按状态、节点和角色计数，补齐零值。状态栏省略当前状态条件，其余条件与列表一致。卡片按工作区可视范围虚拟渲染，平铺和分组表格按页渲染。超过 50 台时按工作区可视范围分批读取指标与业务状态。页面滚动位置按 `pathname+search` 存入 sessionStorage。其他页面仍可使用返回完整数组的 `GET /instances`。
 
 **组织分组（FR-165、FR-133）** `instanceGroupId` 表示资源目录，`networkId` 表示网络群组，`groupId` 表示用户组。桌面目录用侧栏，窄屏使用弹层。分组树支持名称搜索、展开匹配分支、键盘选择及子树内实例去重计数。通过 `/instance-groups` 读写分组，不改变用户权限与网络拓扑。跨层移动通过 `parentId` 完成，同层排序提交目标锚点 `beforeId`。多选拖拽仅增加成员关系，直接移出不修改子组。组内排序与批量加入分别使用事务。
 

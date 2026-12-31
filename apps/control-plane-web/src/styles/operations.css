@@ -721,6 +721,7 @@
   .jm-compose textarea[data-slot="textarea"] { height: 3.25rem; padding-block: 0.25rem; line-height: 1.35; }
   .jm-flow-page { gap: 0.625rem; padding-block-start: 0.25rem; }
   .jm-result-body { gap: 0.5rem; }
+  [data-page="instances"].jm-flow-page { gap: 0.375rem; }
   @container operation-page (max-width: 44rem) {
     .jm-instance-tools { gap: 0.375rem; }
     .jm-instance-tools > div:first-child { flex-basis: 6rem; }
@@ -733,9 +734,11 @@
   }
   @container operation-page (max-width: 23rem) {
     .jm-instance-tools .jm-view-toggle button[aria-pressed="true"] { display: none; }
-    .jm-instance-tools .jm-filter-actions button.jm-clear-only-search { display: none; }
+    .jm-filter-panel .jm-clear-only-search { display: none; }
     .jm-instance-tools .jm-view-toggle { padding: 0; }
-    .jm-instance-tools > div:first-child { flex-basis: 5rem; }
+    .jm-instance-tools > div:first-child { flex-basis: 4rem; }
+    /* 短屏从“显示”菜单排序，首行留给搜索和视图切换。 */
+    .jm-instance-tools .jm-quick-sort { display: none; }
   }
 }
 @media (max-height: 34rem) {

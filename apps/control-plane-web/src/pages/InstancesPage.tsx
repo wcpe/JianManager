@@ -4,7 +4,7 @@ import { lazy, startTransition, Suspense, useCallback, useEffect, useMemo, useRe
 import { useLocation, useNavigate, useSearchParams } from 'react-router'
 import { usePageContext } from '@/lib/assistant/page-context'
 import { useTranslation } from 'react-i18next'
-import { Activity, RefreshCw, Zap, Globe, Plus, FolderTree, HardDriveDownload, Search, SlidersHorizontal, Settings2, Bookmark, Trash2, ServerCog, CircleCheck, CircleSlash, TriangleAlert, ChevronDown, ArrowDownWideNarrow, ArrowUpNarrowWide, X } from 'lucide-react'
+import { Activity, ListOrdered, RefreshCw, Zap, Globe, Plus, FolderTree, HardDriveDownload, Search, SlidersHorizontal, Settings2, Bookmark, Trash2, ServerCog, CircleCheck, CircleSlash, TriangleAlert, ChevronDown, ArrowDownWideNarrow, ArrowUpNarrowWide, X } from 'lucide-react'
 import { Popover, PopoverContent, PopoverTrigger } from '@jianmanager/ui/components/popover'
 import { useSearchInstances, useInstanceAggregate, useInstanceFilterOptions, useStartInstance, useStopInstance, useRestartInstance, useInstanceLifecyclePendingMap, useDeleteInstance, useKillInstance, useAdoptInstanceRuntime, useRebuildInstance, isRebuildingInstance, isProvisioningInstance, type InstanceInfo } from '@/api/instances'
 import type { InstanceListParams, InstanceSearchParams } from '@/api/instances'
@@ -1019,7 +1019,7 @@ export default function InstancesPage() {
   return (
     <PageShell data-page="instances" className="jm-flow-page">
       <PageHeader
-        className="jm-list-header max-[374px]:[&>div]:gap-1 max-[374px]:[&_h1]:text-lg"
+        className="jm-list-header @max-[26rem]:[&>div]:gap-1 @max-[26rem]:[&_h1]:text-lg @max-[26rem]:[&>div>div:last-child]:gap-1"
         title={t('instances.title')}
         help={(
           <PageHelp
@@ -1039,7 +1039,7 @@ export default function InstancesPage() {
             <section aria-label={t('instances.overview.title')}>
               <Popover>
                 <PopoverTrigger asChild>
-                  <Button variant="outline" aria-label={t('instances.overview.title')} title={t('instances.overview.title')} className="h-9 gap-1.5 px-2.5">
+                  <Button variant="outline" aria-label={t('instances.overview.title')} title={t('instances.overview.title')} className="h-9 gap-1.5 px-2.5 @max-[26rem]:size-9 @max-[26rem]:p-0">
                     <Activity className="size-4" />
                     <span className="jm-extra-label hidden md:inline">{t('instances.runtimeSummary')}</span>
                   </Button>
@@ -1060,7 +1060,7 @@ export default function InstancesPage() {
               <RefreshCw className={cn('size-4', isFetching && 'animate-spin motion-reduce:animate-none')} />
             </Button>
             <Button
-              className="h-9 gap-1.5 px-2.5"
+              className="h-9 gap-1.5 px-2.5 @max-[26rem]:size-9 @max-[26rem]:p-0"
               variant={groupManagerOpen ? 'secondary' : 'outline'}
               aria-label={t('instanceGroups.manage')}
               title={t('instanceGroups.manage')}
@@ -1074,12 +1074,12 @@ export default function InstancesPage() {
               <Button
                 disabled={!access.create}
                 onClick={() => navigate('/instances/new', { state: { fromInstances: location.search } })}
-                className="rounded-r-none max-sm:px-2.5"
+                className="rounded-r-none max-sm:px-2.5 @max-[26rem]:size-9 @max-[26rem]:p-0"
                 aria-label={t('instances.createInstance')}
                 title={t('instances.createInstance')}
               >
                 <Plus className="size-4" />
-                <span className="jm-create-label max-[374px]:hidden">{t('instances.createInstance')}</span>
+                <span className="jm-create-label @max-[26rem]:hidden">{t('instances.createInstance')}</span>
               </Button>
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
@@ -1087,7 +1087,7 @@ export default function InstancesPage() {
                     disabled={!access.create}
                     aria-label={t('instances.moreCreateWays')}
                     title={t('instances.moreCreateWays')}
-                    className="gap-1 rounded-l-none border-l border-primary-foreground/25 px-2.5"
+                    className="gap-1 rounded-l-none border-l border-primary-foreground/25 px-2.5 @max-[26rem]:size-9 @max-[26rem]:p-0"
                   >
                     <span className="jm-extra-label hidden md:inline">{t('instances.moreWays')}</span>
                     <ChevronDown className="size-4" />
@@ -1115,6 +1115,7 @@ export default function InstancesPage() {
           <button
             key={key}
             type="button"
+            aria-label={label + ' ' + value}
             aria-pressed={active}
             onClick={onClick}
             className={cn(
@@ -1135,7 +1136,7 @@ export default function InstancesPage() {
 
       <div className="jm-filter-panel" role="search" aria-label={t('operations.instanceSearchTools')}>
         <div className="jm-filter-row jm-instance-tools flex flex-wrap items-center gap-2">
-          <div className="relative min-w-0 flex-1 basis-40 lg:max-w-sm">
+          <div className="relative min-w-0 flex-1 basis-28 lg:max-w-sm">
             <Search className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
             <Input
               type="search"
@@ -1151,13 +1152,14 @@ export default function InstancesPage() {
               </Button>
             )}
           </div>
-          <div className="flex min-w-0 flex-1 items-center gap-1 @3xl:flex-none">
+          <div className="jm-quick-sort flex min-w-0 shrink-0 items-center gap-1">
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
-                <Button size="sm" variant="outline" className="h-9 min-w-0 shrink gap-1 max-sm:px-1.5"
-                  aria-label={t('grouping.quickSort')} title={t('grouping.sortBy')}>
-                  <span className="truncate">{t(`grouping.sort_${sortKey}`)}</span>
-                  <ChevronDown className="size-3.5" />
+                <Button size="sm" variant="outline" className="h-9 min-w-0 gap-1 @max-[26rem]:size-9 @max-[26rem]:p-0"
+                  aria-label={t('grouping.quickSort')} title={t('grouping.sortBy') + ' · ' + t(`grouping.sort_${sortKey}`)}>
+                  <span className="truncate @max-[26rem]:sr-only">{t(`grouping.sort_${sortKey}`)}</span>
+                  <ListOrdered className="size-4 @min-[26rem]:hidden" />
+                  <ChevronDown className="size-3.5 @max-[26rem]:hidden" />
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="start">
@@ -1383,7 +1385,7 @@ export default function InstancesPage() {
           </Dialog>
         )}
         {(selectedGroupId != null || (!filtersOpen && hasActiveFilter)) && (
-          <div className="flex min-w-0 items-center gap-2 text-xs">
+          <div className={cn('flex min-w-0 items-center gap-2 text-xs', !activeFilterCount && 'jm-clear-only-search')}>
             {selectedGroupId != null && (
               <Button variant="secondary" size="sm" className="h-7 min-w-0 gap-1 text-xs text-primary"
                 aria-label={t('grouping.clearGroup')} onClick={() => selectGroup(null)}>

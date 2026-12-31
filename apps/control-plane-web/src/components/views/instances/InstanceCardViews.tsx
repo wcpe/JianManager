@@ -202,7 +202,7 @@ export function VirtualizedGroupedCardView({
                 <div
                   key={inst.id}
                   data-testid="instances-card-virtual-item"
-                  className="flex min-w-0 flex-col"
+                  className="flex min-h-0 min-w-0 flex-col"
                 >
                   {renderCard({
                     inst,
