@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"path/filepath"
 	"runtime"
 
 	"github.com/wcpe/JianManager/internal/platform/memguard"
@@ -42,6 +43,7 @@ type launchProbe func(context.Context, string, float64, int64) error
 type memoryClaim struct {
 	inFlight int64
 	running  int64
+	legacy   *daemonStrategy
 }
 
 // 为读内存文件短暂释放 Manager 锁。预留在解锁前对其它启动可见，读完后
@@ -56,6 +58,7 @@ type memoryPlan struct {
 	host        readSysMem
 	groups      func(bool, []string) (daemon.MemoryBudget, error)
 	peers       map[string]memoryClaim
+	legacyLimit func(daemon.PIDRecord) int64
 	replacing   bool
 	isolated    bool
 }
@@ -88,6 +91,7 @@ func (m *Manager) memoryPlanLocked(inst *Instance, final bool) (memoryPlan, erro
 		return p, err
 	}
 	p.peers = make(map[string]memoryClaim)
+	p.legacyLimit = daemon.LegacyMemoryMaxMB
 	for id, other := range m.instances {
 		if other == inst {
 			continue
@@ -103,13 +107,16 @@ func (m *Manager) memoryPlanLocked(inst *Instance, final bool) (memoryPlan, erro
 		} else if p.kind == ProcessTypeDaemon && other.processType == ProcessTypeDaemon && mayOwnLiveProcess(other.State) {
 			budget := other.activeMemoryMB
 			if budget == 0 {
-				// 旧版 PID 记录没有预算时只按已同步的 daemon 规格估算。
+				// 仍优先按完整的已同步规格估算，非法声明不得降级。锁内只保留待复核策略。
 				old, readErr := other.launchLimits()
 				if runtime.GOOS == "linux" && (readErr != nil || other.launchSpecPending ||
 					(old.MemoryMB == 0 && memguard.ParseXmxMB(other.StartCommand) <= 0)) {
-					return p, fmt.Errorf("%w: 无法确定在服实例 %s 的内存预算，保留原进程，请先核实其启动规格", errDaemonAdmission, id)
-				}
-				if !other.launchSpecPending {
+					d, ok := other.strategy.(*daemonStrategy)
+					if readErr != nil || !ok || d == nil || other.State != StateRunning || d.spec.UUID != id || d.spec.WorkDir != other.WorkDir {
+						return p, unknownPeerBudget(id)
+					}
+					claim.legacy = d
+				} else if !other.launchSpecPending {
 					budget, err = memguard.LaunchMB(other.StartCommand, old.MemoryMB, true)
 					if err != nil {
 						return p, err
@@ -118,11 +125,45 @@ func (m *Manager) memoryPlanLocked(inst *Instance, final bool) (memoryPlan, erro
 			}
 			claim.running = budget
 		}
-		if claim.inFlight > 0 || claim.running > 0 {
+		if claim.inFlight > 0 || claim.running > 0 || claim.legacy != nil {
 			p.peers[id] = claim
 		}
 	}
 	return p, nil
+}
+
+func unknownPeerBudget(id string) error {
+	return fmt.Errorf("%w: 无法确定在服实例 %s 的内存预算，保留原进程，请先核实其启动规格", errDaemonAdmission, id)
+}
+
+// 只补在服旧代的增长预留。不改变 PID 文件、启动配置、存量硬限或下一代的准入规则。
+// 调用者不持有 Manager 锁；进程归属、文件、cgroup 的核验均在锁外完成。
+func (d *daemonStrategy) legacyPeerBudgetMB(read func(daemon.PIDRecord) int64) int64 {
+	id := d.spec.UUID
+	if read == nil || id == "" || filepath.Base(id) != id || id == "." || id == ".." || !filepath.IsAbs(d.spec.WorkDir) {
+		return 0
+	}
+	file := daemon.NewPIDFile(daemon.PIDFileName(d.pidDir, id))
+	rec, err := file.ReadRecord()
+	if err != nil || rec.InstanceUUID != id || rec.Generation == "" || rec.BudgetMB != 0 || rec.JavaRunID != "" ||
+		rec.SafeStopID != "" || !samePath(rec.WorkDir, d.spec.WorkDir) {
+		return 0
+	}
+	facts := d.observeProcesses()
+	if !facts.Connected || facts.Wrapper != processRunning || facts.Business != processRunning {
+		return 0
+	}
+	budget := read(*rec)
+	after, err := file.ReadRecord()
+	if err != nil || *after != *rec {
+		return 0
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if !d.recovered || d.closed || d.conn == nil || d.state != StateRunning || d.wrapperPID != rec.WrapperPID || d.generation != rec.Generation {
+		return 0
+	}
+	return budget
 }
 
 func (p *memoryPlan) check() error {
@@ -165,6 +206,13 @@ func (p *memoryPlan) check() error {
 	}
 	var pending int64
 	for id, claim := range p.peers {
+		if claim.legacy != nil {
+			charged, ok := cg.ChargedMB[id]
+			claim.running = claim.legacy.legacyPeerBudgetMB(p.legacyLimit)
+			if !cg.Isolated || !ok || claim.running <= 0 || charged < 0 || charged > claim.running {
+				return unknownPeerBudget(id)
+			}
+		}
 		mb := claim.inFlight
 		// 在没有独立 cgroup 记账的平台只保留在途额度。主机可用量已经扣除了
 		// 运行中的进程，不能在它的整个生命周期内再扣一遍完整预算。
