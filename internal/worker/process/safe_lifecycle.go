@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"time"
 
@@ -44,6 +45,7 @@ func (m *Manager) safeReceipt(inst *Instance, target *workerpb.SafeLifecycleTarg
 	} else if state != StateRunning || strategy == nil {
 		return nil, ErrSafeStopBlocked
 	}
+	readAt := time.Now().UnixMilli()
 	record, err := file.ReadRecord()
 	if err != nil || record.InstanceUUID != id || record.Generation == "" || !samePath(record.WorkDir, dir) ||
 		len(record.JavaRunID) != 36 || uuid.Validate(record.JavaRunID) != nil || record.JavaRunID == uuid.Nil.String() {
@@ -56,10 +58,38 @@ func (m *Manager) safeReceipt(inst *Instance, target *workerpb.SafeLifecycleTarg
 	if err != nil || *after != *record || (!running && !stopped) {
 		return nil, ErrSafeStopBlocked
 	}
+	if running && !strategy.confirmRunning(record.JavaRunID, readAt) {
+		return nil, ErrSafeStopBlocked
+	}
 	return &workerpb.SafeLifecycleReceipt{
 		InstanceUuid: id, ProcessId: record.JavaRunID, State: string(state),
 		StoppedOperationId: record.SafeStopID, CheckedAtMs: time.Now().UnixMilli(),
 	}, nil
+}
+
+type safeStopDispatch struct {
+	conn  net.Conn
+	runID string
+	until int64
+}
+
+// 写完控制帧不代表 wrapper 已接受。只有在帧过期后才开始读取、同代进程仍在运行、
+// 两次记录一致且都没有停服操作号，才能撤销本连接上的受控停止标记。此处不重发命令。
+func (d *daemonStrategy) confirmRunning(runID string, readAt int64) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.closed || d.conn == nil {
+		return false
+	}
+	if d.state == StateRunning {
+		return true
+	}
+	pending := d.safeStop
+	if d.state != StateStopping || pending == nil || pending.conn != d.conn || pending.runID != runID || readAt <= pending.until {
+		return false
+	}
+	d.state, d.safeStop = StateRunning, nil
+	return true
 }
 
 // StopSafelyContext 复用单实例操作门，探测只发往该实例在 Worker 登记的端口。
@@ -138,12 +168,13 @@ func (d *daemonStrategy) issueSafeStop(ctx context.Context, req *workerpb.SafeSt
 		return ErrSafeStopBlocked
 	}
 	d.state = StateStopping
+	d.safeStop = &safeStopDispatch{conn: conn, runID: req.ExpectedProcessId, until: until}
 	d.mu.Unlock()
 	if err := frame.Encode(conn); err != nil {
 		// 只复位本连接的本地过渡状态。上层仍按退出凭据核对，不能自动重发。
 		d.mu.Lock()
 		if d.conn == conn && d.state == StateStopping {
-			d.state = StateRunning
+			d.state, d.safeStop = StateRunning, nil
 		}
 		d.mu.Unlock()
 		_ = conn.Close()
