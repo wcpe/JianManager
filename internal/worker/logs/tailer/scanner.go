@@ -97,7 +97,7 @@ func (c CollectorConfig) ScanGzip() ([]DiscoveredFile, error) {
 				if statErr != nil || info.IsDir() {
 					continue
 				}
-				identity, idErr := IdentifyFile(path)
+				identity, idErr := identifyFileWithInfo(path, info)
 				if idErr != nil && identity.Fingerprint == "" && identity.Inode == 0 {
 					continue
 				}
@@ -152,7 +152,7 @@ func (c CollectorConfig) Scan() ([]DiscoveredFile, error) {
 			if statErr != nil || info.IsDir() {
 				continue // 轮转瞬间可能已消失；目录不是日志文件
 			}
-			identity, idErr := IdentifyFile(path)
+			identity, idErr := identifyFileWithInfo(path, info)
 			if idErr != nil && identity.Fingerprint == "" && identity.Inode == 0 {
 				// 连 inode 都拿不到 ⇒ 文件真的不可读，跳过。
 				continue

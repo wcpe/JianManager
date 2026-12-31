@@ -86,3 +86,39 @@ func TestFingerprintUsesOnlyPrefix(t *testing.T) {
 			FingerprintLength, ia.Fingerprint[:12], ib.Fingerprint[:12])
 	}
 }
+
+// 固定扫描时序，模拟 Scan 在取得文件大小后、读取前缀前遇到追加。
+func TestFingerprintUsesScannedSizeDuringAppend(t *testing.T) {
+	for _, tc := range []struct{ name, initial string }{
+		{"empty", ""},
+		{"short", "[18:00:01] [Server thread/INFO]: live\n"},
+		{"crosses-limit", strings.Repeat("a", FingerprintLength-1)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "latest.log")
+			if err := os.WriteFile(path, []byte(tc.initial), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			before, err := IdentifyFile(path)
+			if err != nil || before.Fingerprint == "" {
+				t.Fatalf("初次识别文件失败: %v", err)
+			}
+			info, err := os.Stat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			appendTo(t, path, "[18:00:03] [Server thread/INFO]: tick\n")
+			got, err := identifyFileWithInfo(path, info)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != before {
+				t.Fatalf("按旧长度 %d 计算的指纹包含了扫描后追加的内容", info.Size())
+			}
+			after, err := IdentifyFile(path)
+			if err != nil || after.Fingerprint == got.Fingerprint {
+				t.Fatalf("下一轮扫描未识别追加内容: %v", err)
+			}
+		})
+	}
+}

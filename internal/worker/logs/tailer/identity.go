@@ -125,6 +125,11 @@ func IdentifyFile(path string) (FileIdentity, error) {
 	if err != nil {
 		return FileIdentity{}, err
 	}
+	return identifyFileWithInfo(path, fi)
+}
+
+// 扫描器传入本轮登记 Size 所用的同一份文件信息，避免二次 Stat 混入追加后的长度。
+func identifyFileWithInfo(path string, fi os.FileInfo) (FileIdentity, error) {
 	id := FileIdentity{}
 	if ino, dev, ok := inodeOf(fi); ok {
 		id.Inode, id.Dev = ino, dev
@@ -138,47 +143,10 @@ func IdentifyFile(path string) (FileIdentity, error) {
 	return id, nil
 }
 
-// fingerprintOf 读文件前 FingerprintLength 字节并哈希。
-//
-// # 稳定性边界（必读，2026-11-06 实测踩到）
-//
-// 指纹只对**前 FingerprintLength 字节**取哈希，所以：
-//
-//	文件 < 1024 字节：追加内容 ⇒ 参与哈希的字节变多 ⇒ **指纹会变**
-//	文件 ≥ 1024 字节：追加内容 ⇒ 前 1024 字节不变 ⇒ **指纹不变**
-//
-// 这是 Filebeat 文档明确写的语义：
-//
-//	By default, the hashed part of the file is the first 1024 bytes
-//	(offset: 0, length: 1024). ... This makes sure that a produced
-//	fingerprint is a stable unique identifier for each file.
-//
-// 而小文件的问题由它的 `growing fingerprint` 机制处理（见下）。
-//
-// # 为什么不直接“对全部内容哈希”
-//
-// 那样每次追加都会得到新指纹 ⇒ registry 永远命中不到 ⇒ **每次重启都从头重读**。
-// 这正是本文件最初写错的地方（把 buf[:read] 但 read 随文件长度变）。
-// 正确做法是**固定读 1024 字节**，不足则有多少读多少——
-// 关键是：文件长度不变时指纹稳定；长度超过 1024 后长度再变指纹也不变。
-//
-// # growing 行为（对齐 Filebeat `file_identity.fingerprint.growing`）
-//
-// Filebeat 9.5+ 默认开启 growing：文件不足指纹长度时用“现有字节”算指纹，
-// 文件长大到指纹长度后，身份会迁移到正式指纹上（文档：
-// "its identity becomes the regular SHA-256 fingerprint ... and its registry
-// entry is migrated automatically. No data is re-ingested"）。
-//
-// 我们的取舍：**不做身份迁移**（那需要额外的迁移逻辑与原子性保证），
-// 而是接受一个前提：**小于 1024 字节的文件在被追加时会重读**。
-// 这在实际场景里代价极小：
-//
-//   - 生产 MC 日志文件都是 MB 级，远超 1KB；
-//   - 就算重读，也只是重读一个不足 1KB 的文件，代价微秒级。
-//
-// 如果将来要支持小文件的高频写入场景，再补迁移逻辑。
-func fingerprintOf(path string, _ int64) (string, error) {
-	return fingerprintOfFixed(path, FingerprintLength)
+// 指纹只能覆盖扫描时已经存在的前缀。若把刚追加的行算入旧长度的指纹，
+// GetGrowing 会将同一路径误判为新文件，从头读出已经投递过的行。
+func fingerprintOf(path string, size int64) (string, error) {
+	return fingerprintOfFixed(path, FingerprintPrefixLen(FileState{Size: size}))
 }
 
 // fingerprintOfFixed 对文件前 n 字节算指纹（n 固定时，指纹只与那 n 字节有关）。
@@ -186,12 +154,13 @@ func fingerprintOf(path string, _ int64) (string, error) {
 // # 为何把长度参数化
 //
 // 判定「同一文件的延长」时（见 growing.go），必须对**记录当时**的字节数重算；
-// 而默认身份用固定 1024。两者必须走同一算法（仅长度不同），否则不可比。
+// 默认身份和续读校验必须使用同一长度规则和算法。
 //
 // 为什么不是“哈希全部内容”：那样每次追加都会得到新指纹 ⇒ registry 永远命中不到
 // ⇒ **每次重启都从头重读**。这正是本文件最初写错的地方（把 buf[:read] 而 read 随长度变）。
 func fingerprintOfFixed(path string, n int) (string, error) {
-	if n <= 0 {
+	// 空文件仍使用空前缀的指纹，保持既有位点兼容。
+	if n < 0 {
 		return "", nil
 	}
 	f, err := os.Open(path)
