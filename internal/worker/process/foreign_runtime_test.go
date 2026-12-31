@@ -283,7 +283,8 @@ func TestManager_AdoptForeignRuntime_WithDrift(t *testing.T) {
 	m.SetMemGuard(MemGuardConfig{Disabled: true})
 	workDir := t.TempDir()
 	uuid := "adopt-with-drift"
-	require.NoError(t, m.Create(uuid, "农场服", "sleep 60", "stop", workDir, nil, false, ProcessTypeDirect, "", "", 0, 0))
+	// 用命令解释器内建的阻塞读，避免 Windows 上额外的 sleep 进程继承输出管道。
+	require.NoError(t, m.Create(uuid, "农场服", stopAwareCommand(), "stop", workDir, nil, false, ProcessTypeDirect, "", "", 0, 0))
 
 	m.SetForeignRuntimes(map[string]ForeignRuntime{uuid: {PID: 9601, Cmdline: "java -jar server.jar"}})
 
@@ -310,8 +311,10 @@ func TestManager_AdoptForeignRuntime_WithDrift(t *testing.T) {
 	assert.Zero(t, states[0].ForeignPID, "接管后漂移缓存须清空")
 	assert.Greater(t, states[0].PID, 0, "受管进程应有 PID")
 
-	// 清理真实子进程。
 	require.NoError(t, m.Kill(uuid))
+	state, err = m.GetState(uuid)
+	require.NoError(t, err)
+	assert.Equal(t, StateStopped, state)
 }
 
 // TestManager_AdoptForeignRuntime_NoDriftStartsIdempotently：无漂移时直接走正常启动
@@ -321,7 +324,7 @@ func TestManager_AdoptForeignRuntime_NoDriftStartsIdempotently(t *testing.T) {
 	m.SetMemGuard(MemGuardConfig{Disabled: true})
 	workDir := t.TempDir()
 	uuid := "adopt-no-drift"
-	require.NoError(t, m.Create(uuid, "实例", "sleep 60", "stop", workDir, nil, false, ProcessTypeDirect, "", "", 0, 0))
+	require.NoError(t, m.Create(uuid, "实例", stopAwareCommand(), "stop", workDir, nil, false, ProcessTypeDirect, "", "", 0, 0))
 
 	signalCalled := false
 	m.recoverTermTree = func(int) error { signalCalled = true; return nil }
@@ -335,6 +338,9 @@ func TestManager_AdoptForeignRuntime_NoDriftStartsIdempotently(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, StateRunning, state)
 	require.NoError(t, m.Kill(uuid))
+	state, err = m.GetState(uuid)
+	require.NoError(t, err)
+	assert.Equal(t, StateStopped, state)
 }
 
 // TestManager_AdoptForeignRuntime_Unregistered 未注册实例直接报错，不做任何事。
