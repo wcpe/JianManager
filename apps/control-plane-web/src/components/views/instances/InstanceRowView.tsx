@@ -14,7 +14,7 @@
  *行内主操作与「⋯」次要菜单就地导入徽章运行中删除搭建中禁启、
  *代理能力画像分组树表运行态漂移）
  */
-import { Fragment, memo, type ReactNode } from 'react'
+import { Fragment, memo, type ComponentType, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ChevronDown, ChevronRight, Play, Square, TriangleAlert, X } from 'lucide-react'
 
@@ -38,7 +38,7 @@ import { sameBusinessStatus, summarizeBusiness } from '@/lib/instances/business-
 import { InstanceLifecycleStatus } from '@/lib/instances/InstanceLifecycleStatus'
 import type { InstanceActionAccess } from '@/lib/instances/instance-action-access'
 import { launchSummary } from '@/lib/instances/launch-summary'
-import { fmtBytes } from '@/lib/metrics/metrics-format'
+import { RowConfiguration, type RowConfigurationProps } from './RowConfiguration'
 import { instanceLifecycleControls, instanceLifecyclePresentation } from '@/lib/instances/instance-lifecycle-status'
 
 /** 列设置的缺省可见集（常用三列，与 `readStoredColumns` 的缺省一致）。 */
@@ -66,23 +66,7 @@ const KIND_CHIP_CLASS: Record<InstanceKind, string> = {
   binary: 'bg-muted text-muted-foreground',
 }
 
-/**
- * 实例行高（px）：**声明值 = 真实值，由构造保证**。
- *
- * 数值依据（Chromium 1280 宽实测）：行内最高内容 = 操作列的 `Button size="xs"`（`h-6` = 24）
- * 加上 `TableCell` 的 `py-1.5`（12）= 36；表格行的指定高度对**行盒**是「最小值」语义，
- * 内容不超出时行盒恰为 36（实测把行盒写成 100 即得 100，写成 44 即得 44，无 ±1 边框误差）。
- *
- * 为什么写成行内 style 而不是靠类名反推：虚拟窗口按「1 项 = 本常量」定位整棵树，
- * 行内 style 与常量是同一个数字（先例：`views/logs/LogsPageView` 的 `ROW_HEIGHT`），
- * 类名（`py-1.5` / `h-6`）一旦被改动，声明值与真实行盒就会静默分叉——滚动条长度与
- * 滚动位置映射随之失真，且没有任何断言会红。
- *
- * 【2026-10-24 调整】列表已改为**服务端分页**（每页 50 条，不再虚拟滚动），
- * 行高不再需要与虚拟窗口的固定像素严格对齐，故从 36 放宽到 44：
- * 36px 下 13px 文字贴着上下边框，状态点与徽章几乎挤在一起，扫读吃力。
- * 单元格内容仍保持单行（标签列改为「2 个 + N」计数，不再折行或硬裁）。
- */
+/** 分页表格以此为最小行高，名称下的配置随实际列宽换行。 */
 export const INSTANCE_ROW_HEIGHT = 64
 
 /**
@@ -138,6 +122,8 @@ export interface InstanceRowViewProps {
    * 缺省或全缺测时，指标列与心跳列以 `--` 呈现（不隐藏列）。
    */
   metrics?: InstanceMetricSnapshot
+  /** 有独立数据来源的实例由应用层注入相同布局的配置摘要。 */
+  configuration?: ComponentType<RowConfigurationProps>
   /**
    * 业务域状态（容器**批量**取回后按实例注入）。
    *
@@ -201,6 +187,7 @@ function InstanceRowViewImpl({
   provisioning = false,
   drift,
   metrics,
+  configuration: Configuration = RowConfiguration,
   columns = ALL_OPTIONAL_COLUMNS,
   proxyExpanded = false,
   onToggleProxy,
@@ -262,81 +249,95 @@ function InstanceRowViewImpl({
         )}
       </TableCell>
   )
-  const cell_name = (
-      <TableCell key="name" className="font-medium max-md:px-0">
-        <div className="flex min-w-0 items-center gap-1.5">
-          {/*
-            展开箭头占一个**固定宽度的槽位**（w-4），代理与后端行都保留它：
-            原来只有代理行插入箭头，导致同一列里代理名比后端名右移约 18px——
-            整列名字对不齐，扫读时像「代理是子级」。槽位共用后名称一律从同一 x 起排。
-          */}
-          <span className={cn('flex w-4 shrink-0 items-center justify-center', compact && !isProxy && 'hidden')}>
-          {isProxy && (
-            // 纯图标：展开该代理已注册的后端列表。
-            // 原样式无固定盒模型（宽度即图标本身），故 invisible + auto 保住紧凑占位；
-            // 用 icon-xs 会插入 24px 方块，撑宽「实例名」列的排版。
-            <Button
-              type="button"
-              variant="invisible"
-              size="auto"
-              onClick={onToggleProxy}
-              aria-label={t('proxy.manageBackends')}
-              className="text-muted-foreground hover:text-foreground"
-            >
-              {proxyExpanded ? <ChevronDown className="size-3.5" /> : <ChevronRight className="size-3.5" />}
-            </Button>
-          )}
-          </span>
-          {/*
-            状态色点：让「这台是活的还是死的」在扫名称列时就成立。
-            原来状态只在最右侧那一列，视觉动线要从左扫到右才能判断；
-            色点用与状态徽章同一判据（instanceStatusLevel），不会出现两处不一致。
-          */}
-          <span
-            className={cn('size-1.5 shrink-0 rounded-full', compact && 'hidden', STATUS_DOT_CLASS[lifecycle.tone], lifecycle.transitioning && 'animate-pulse motion-reduce:animate-none')}
-            title={statusLabel}
-            aria-hidden="true"
-          />
-          {/* 实例名：表格单元格里的行内跳转，外观是文本链接，取 invisible + auto。
-              显式写 text-[13px]（= 全局正文基准）：Button 基础类带 text-sm(14px)，
-              不覆盖会让表格里的实例名比同列其它文字大一号。 */}
+  const status = <InstanceLifecycleStatus inst={inst} provisioning={provisioning} pendingAction={pendingAction} compact />
+  const nameAndNode = (
+    <div className="min-w-0">
+      <div className="flex min-w-0 items-center gap-1.5">
+        {/*
+          展开箭头占一个**固定宽度的槽位**（w-4），代理与后端行都保留它：
+          原来只有代理行插入箭头，导致同一列里代理名比后端名右移约 18px——
+          整列名字对不齐，扫读时像「代理是子级」。槽位共用后名称一律从同一 x 起排。
+        */}
+        <span className={cn('flex w-4 shrink-0 items-center justify-center', compact && !isProxy && 'hidden')}>
+        {isProxy && (
+          // 纯图标：展开该代理已注册的后端列表。
+          // 原样式无固定盒模型（宽度即图标本身），故 invisible + auto 保住紧凑占位；
+          // 用 icon-xs 会插入 24px 方块，撑宽「实例名」列的排版。
           <Button
             type="button"
             variant="invisible"
             size="auto"
-            className="block min-w-0 truncate text-left text-[13px] text-primary hover:underline max-md:py-1"
-            title={inst.name}
-            onClick={() => onOpenInstance?.(inst.id)}
+            onClick={onToggleProxy}
+            aria-label={t('proxy.manageBackends')}
+            className="text-muted-foreground hover:text-foreground"
           >
-            {inst.name}
+            {proxyExpanded ? <ChevronDown className="size-3.5" /> : <ChevronRight className="size-3.5" />}
           </Button>
-          {/* 就地导入徽章：工作目录在托管区外，删除实例不删原目录。 */}
-          {inst.workDirInPlace && !compact && (
-            <Badge variant="outline" className="shrink-0 border-amber-500/50 text-amber-600 dark:text-amber-400">
-              {t('importServer.inPlaceBadge')}
-            </Badge>
-          )}
-          {/* 标记不撑高行盒，悬停只给出 PID 与入口名。 */}
-          {drift && (
-            <span
-              className="shrink-0 text-status-warning"
-              title={driftTitle}
-              aria-label={driftTitle}
-              role="img"
-              data-testid="runtime-drift-badge"
-            >
-              <TriangleAlert className="size-3.5" />
-            </span>
-          )}
-        </div>
-        {compact && (
-          <div className="mt-0.5 flex min-w-0 items-baseline gap-1 text-[11px] font-normal text-muted-foreground">
-            <span className="truncate">{nodeName}</span>
-            {inst.workDirInPlace && <span className="shrink-0">{t('importServer.inPlaceBadge')}</span>}
-            {inst.serverPort > 0 && <span className="shrink-0 font-mono">:{inst.serverPort}</span>}
-          </div>
         )}
-      </TableCell>
+        </span>
+        {/*
+          状态色点：让「这台是活的还是死的」在扫名称列时就成立。
+          原来状态只在最右侧那一列，视觉动线要从左扫到右才能判断；
+          色点用与状态徽章同一判据（instanceStatusLevel），不会出现两处不一致。
+        */}
+        <span
+          className={cn('size-1.5 shrink-0 rounded-full', compact && 'hidden', STATUS_DOT_CLASS[lifecycle.tone], lifecycle.transitioning && 'animate-pulse motion-reduce:animate-none')}
+          title={statusLabel}
+          aria-hidden="true"
+        />
+        {/* 实例名：表格单元格里的行内跳转，外观是文本链接，取 invisible + auto。
+            显式写 text-[13px]（= 全局正文基准）：Button 基础类带 text-sm(14px)，
+            不覆盖会让表格里的实例名比同列其它文字大一号。 */}
+        <Button
+          type="button"
+          variant="invisible"
+          size="auto"
+          className="block min-w-0 truncate text-left text-[13px] text-primary hover:underline max-md:py-1"
+          title={inst.name}
+          onClick={() => onOpenInstance?.(inst.id)}
+        >
+          {inst.name}
+        </Button>
+        {/* 就地导入徽章：工作目录在托管区外，删除实例不删原目录。 */}
+        {inst.workDirInPlace && !compact && (
+          <Badge variant="outline" className="shrink-0 border-amber-500/50 text-amber-600 dark:text-amber-400">
+            {t('importServer.inPlaceBadge')}
+          </Badge>
+        )}
+        {/* 标记不撑高行盒，悬停只给出 PID 与入口名。 */}
+        {drift && (
+          <span
+            className="shrink-0 text-status-warning"
+            title={driftTitle}
+            aria-label={driftTitle}
+            role="img"
+            data-testid="runtime-drift-badge"
+          >
+            <TriangleAlert className="size-3.5" />
+          </span>
+        )}
+      </div>
+      {compact && (
+        <div className="mt-0.5 flex min-w-0 items-baseline gap-1 text-[11px] font-normal text-muted-foreground">
+          <span className="truncate">{nodeName}</span>
+          {inst.workDirInPlace && <span className="shrink-0">{t('importServer.inPlaceBadge')}</span>}
+          {inst.status !== 'RUNNING' && inst.serverPort > 0 && <span className="shrink-0 font-mono">:{inst.serverPort}</span>}
+        </div>
+      )}
+    </div>
+  )
+  // 窄屏的名称和状态两列固定相邻。合并单元格，让第二行配置使用两列的宽度，
+  // 不额外生成表格行，选择、分组、拖拽与行内操作仍然对应同一个实例。
+  const cell_name = (
+    <TableCell key="name" colSpan={compact ? 2 : undefined} className="font-medium max-md:px-0">
+      {compact ? (
+        <div className="grid grid-cols-[minmax(0,1fr)_70px] items-center">
+          {nameAndNode}
+          <div className="min-w-0 pl-1">{status}</div>
+        </div>
+      ) : nameAndNode}
+      <Configuration inst={inst} metrics={metrics} />
+    </TableCell>
   )
   const cell_identity = (
         <TableCell key="identity" className="overflow-hidden">
@@ -396,34 +397,7 @@ function InstanceRowViewImpl({
         )}
       </TableCell>
   )
-  const cell_status = (
-      <TableCell key="status">
-        <div className="min-w-0">
-          <InstanceLifecycleStatus inst={inst} provisioning={provisioning} pendingAction={pendingAction} compact />
-          {inst.status === 'RUNNING' ? (
-            <div data-testid="instance-row-runtime" className="mt-0.5 truncate text-[10px] tabular-nums text-muted-foreground"
-              title={t('instanceOps.runningTitle', '运行配置')}>
-              {[
-                inst.pid && inst.pid > 0 ? 'PID ' + inst.pid : 'PID —',
-                '端口 ' + (inst.serverPort || '—'),
-                metrics?.cpuPct != null ? 'CPU ' + Math.round(metrics.cpuPct) + '%' : 'CPU —',
-                metrics?.memUsedBytes != null ? '内存 ' + fmtBytes(metrics.memUsedBytes) : '内存 —',
-              ].join(' · ')}
-            </div>
-          ) : (
-            <div data-testid="instance-row-config" className="mt-0.5 truncate text-[10px] tabular-nums text-muted-foreground"
-              title={t('instanceOps.staticTitle', '启动配置')}>
-              {[
-                inst.processType ?? inst.type,
-                launchSummary(inst).major ? 'Java ' + launchSummary(inst).major : null,
-                [launchSummary(inst).minHeap && '-Xms' + launchSummary(inst).minHeap, launchSummary(inst).maxHeap && '-Xmx' + launchSummary(inst).maxHeap].filter(Boolean).join(' '),
-                launchSummary(inst).jar,
-              ].filter(Boolean).join(' · ') || t('instanceOps.unknown', '未指定')}
-            </div>
-          )}
-        </div>
-      </TableCell>
-  )
+  const cell_status = compact ? null : <TableCell key="status">{status}</TableCell>
   const cell_health = (
         <TableCell key="health">
           <InstanceHealthCell
@@ -583,13 +557,11 @@ function InstanceRowViewImpl({
           height: INSTANCE_ROW_HEIGHT,
           boxShadow: attention ? 'inset 3px 0 0 0 var(--status-danger)' : undefined,
         }}
-        className={
-          // 每行都有明确分隔线（用户要求「每一行要有分割」）：默认 border-b，
-          // 异常行叠淡红底，但仍保留下边框，否则红底行会看起来「粘连」。
-          attention
-            ? 'border-b border-border/60 bg-status-danger/5 hover:bg-status-danger/10'
-            : 'border-b border-border/60'
-        }
+        className={cn(
+          // 表格使用分离边框，将分隔线画在单元格上，避免多行配置与下一台实例混在一起。
+          '[&:not(:last-child)>td]:border-b [&:not(:last-child)>td]:border-border/60',
+          attention && 'bg-status-danger/5 hover:bg-status-danger/10',
+        )}
       >
       {/*
         列顺序驱动（用户提出的表头拖拽换位）：8 个单元格先各自算好，再按 `columnOrder` 输出。
@@ -622,6 +594,7 @@ function InstanceRowViewImpl({
 
 /** 表头、权限、可见选择范围及操作状态变化时更新行。菜单和行内动作从同一份实例派生。 */
 export const InstanceRowView = memo(InstanceRowViewImpl, (prev, next) => {
+  if (prev.configuration !== next.configuration) return false
   if (prev.access !== next.access || prev.inst !== next.inst || prev.compact !== next.compact) return false
   if (prev.selected !== next.selected || prev.draggable !== next.draggable) return false
   if (prev.onToggleSelect !== next.onToggleSelect) return false

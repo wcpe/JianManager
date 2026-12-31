@@ -65,6 +65,34 @@ describe('InstanceRowView 生命周期状态', () => {
     expect(runtime).toHaveTextContent('内存')
   })
 
+  it('紧凑表格在同一行显示完整 PID，缺测和有效零值分别显示', () => {
+    renderRow({
+      compact: true,
+      inst: { ...instance, status: 'RUNNING', pid: 2147483647, serverPort: 65535 },
+      metrics: { tps: null, cpuPct: 0, memUsedBytes: null, players: null, playersMax: null, heartbeat: [] },
+    })
+    const summary = screen.getByRole('group', { name: '运行配置' })
+    expect(summary).toHaveTextContent('PID 2147483647')
+    expect(summary).toHaveTextContent('端口 65535')
+    expect(summary).toHaveTextContent('CPU 0%')
+    expect(summary).toHaveTextContent('内存 —')
+    expect(summary.closest('tr')).toContainElement(screen.getByRole('checkbox'))
+    expect(summary.closest('tr')).toContainElement(screen.getByTestId('instance-lifecycle-status'))
+    expect(screen.queryByTestId('instance-row-config')).toBeNull()
+  })
+
+  it('未确认的 PID 和未登记端口不显示为零，低 CPU 读数保留小数', () => {
+    renderRow({
+      inst: { ...instance, status: 'RUNNING', pid: 0, serverPort: 0 },
+      metrics: { tps: null, cpuPct: 0.32, memUsedBytes: 0, players: null, playersMax: null, heartbeat: [] },
+    })
+    const summary = screen.getByTestId('instance-row-runtime')
+    expect(summary).toHaveTextContent('PID —')
+    expect(summary).toHaveTextContent('端口 —')
+    expect(summary).toHaveTextContent('CPU 0.3%')
+    expect(summary).toHaveTextContent('内存 0')
+  })
+
   it('确定失败提供红色原因；状态列裁剪不丢完整原文', () => {
     const statusReason = '启动失败：上一代进程未在预算内退出'
     renderRow({ inst: { ...instance, status: 'CRASHED', statusReason } })

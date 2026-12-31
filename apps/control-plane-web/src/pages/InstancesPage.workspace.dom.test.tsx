@@ -47,6 +47,30 @@ beforeEach(() => {
 })
 
 describe('实例工作区', () => {
+  it('列表只给缺少时序读数的在服代理补取实时运行配置', async () => {
+    const requests: string[] = []
+    const items = [
+      { ...instances[0], role: 'proxy', status: 'RUNNING', pid: 3123456 },
+      { ...instances[1], role: 'proxy' },
+      { ...instances[2], status: 'RUNNING', pid: 3123457 },
+    ]
+    server.use(
+      http.get(API('/instances/search'), () => HttpResponse.json({ items, total: items.length, page: 1, pageSize: 50 })),
+      http.post(API('/metrics/series/batch'), () => HttpResponse.json({ series: {}, skipped: [] })),
+      http.get(API('/instances/:id/metrics'), ({ params }) => {
+        requests.push(String(params.id))
+        return HttpResponse.json({ cpuAvailable: true, cpuPercent: 0.4, memoryMb: 384 })
+      }),
+    )
+    renderWithProviders(<InstancesPage />, { route: '/instances?view=list' })
+    const row = (await screen.findByRole('checkbox', { name: 'east' })).closest('tr')!
+    const config = within(row).getByTestId('instance-row-runtime')
+    await waitFor(() => expect(config).toHaveTextContent('内存 384M'))
+    expect(config).toHaveTextContent('CPU 0.4%')
+    expect(config).toHaveTextContent('PID 3123456')
+    expect(requests).toEqual(['1'])
+  })
+
   it('点卡片复选框可连续多选和取消，切换视图保留，切换筛选后不再操作上次选择', async () => {
     renderWithProviders(<InstancesPage />, { route: '/instances?groupBy=none' })
     await screen.findByText('west')
