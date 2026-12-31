@@ -426,7 +426,7 @@ Worker 在启动前同时检查主机可用内存和目标路径上每层有限�
 
 - Linux daemon 显式设置 `JM_DAEMON_MEMORY_MB` 时，Worker 给堆外内存额外留四分之一，向上取整到 MiB。例如两个实例各填 4096 MiB，实际硬上限合计 10 GiB。8 GiB 的用户组装不下这两个预算。若命令中的 `-Xmx` 大于实例显式配置值，需先核对两者。额外的四分之一要留给堆外和管理开销。
 - 没有显式限额时，Worker 从启动命令的 `-Xmx` 计算上限，取堆大小的 125% 和堆大小的 115% 加 256 MiB 中较大值。即使上层没有配置内存限制，新启动的 Linux daemon 默认也要有自己的硬限。脚本隐藏堆参数、无法确定预算时，先在启动命令中明确 `-Xmx` 或配置 `JM_DAEMON_MEMORY_MB`。
-- Worker 重连时先恢复在服实例本代的预算。旧记录没有预算、也没有可核实的启动规格时，暂缓同一 Worker 上其他 Linux daemon 的新启动和替换，已运行的实例保持原状。
+- Worker 重连时优先恢复本代预算或按已同步的启动规格估算。Linux 旧守护进程缺少两者时，仅对仍运行且归属可核实的实例读取专属 cgroup v2 的有限 `memory.max`。该值已含堆外余量，按 MiB 向上取整后扣除已计费部分。硬限缺失、无限或归属不明时仍暂缓同节点的新启动和替换。此核验不修改在服进程或 PID 文件。新启动的脚本仍需明确预算。
 - Linux 提供内存压力指标时，主机或目标组任一可见祖先的 `memory.pressure` 中 `full avg10` 达到 10% 就暂缓启动和重启。这是 JM 的保护阈值。压力下降后可重新发起请求。没有 PSI 接口时仍会核对容量和独立硬限。CPU 限流次数和 swap 已用量均不会单独触发这项拒绝。
 - 默认保护需要 Linux cgroup v2、memory 控制器、可用的 `clone3` 及 `CLONE_INTO_CGROUP` 支持（Linux 5.7 起）。Worker 必须有权在其 systemd 服务同级建立实例组。仅给 Worker 单元设置 `Delegate=` 不能证明同级目录可写。
 - 用户组的 `CPUQuota` 和 `CPUWeight` 无需在 JM 重复设置。共享 CPU 限流可能使业务和终端变慢。需要单独限制实例 CPU 时，检查 Worker 服务父级的 `cgroup.subtree_control` 是否包含 `cpu`，实例根的 `cgroup.controllers` 能否看到 `cpu`。在 Debian 12 用户服务对照中，为 Worker 配置 `Delegate=cpu memory` 后该层级具备 CPU 委托。应核实实际路径和权限，不能只看用户管理器的 `DelegateControllers`。
