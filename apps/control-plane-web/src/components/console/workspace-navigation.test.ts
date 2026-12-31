@@ -48,6 +48,9 @@ const OLD_ENTRY_BY_PATH = new Map(OLD_ENTRIES.map((e) => [e.to, e]))
  */
 const OLD_ALL_PATHS = OLD_ENTRIES.map((e) => e.to)
 const NAV_PATH_SET = new Set(OLD_ALL_PATHS)
+// 旧许可路径仍受路由守卫保护，现从「关于」进入。快照继续校验全部 41 条路径的工作区归属。
+const remainsInNavigation = (path: string) => path !== '/licenses'
+const CARRIED_NAV_PATHS = OLD_ALL_PATHS.filter(remainsInNavigation)
 
 /** 
  * 快照冻结**之后**新增的导航目的地（必须逐条登记在这里）。
@@ -55,7 +58,7 @@ const NAV_PATH_SET = new Set(OLD_ALL_PATHS)
  * 【为什么需要这份清单】`__fixtures_nav-snapshot.json` 是「旧六域当年登记了什么」的历史事实，
  * 不得手改；但产品会继续加页面。若不允许登记新入口，要么只能改快照（等于篡改历史、
  * 「零遗漏」这条主张随之失效），要么新页面永远进不了导航。所以新入口另立一份显式清单：
- * 加页面必须同时改这里，快照保持只读，等价性断言仍然只对旧 41 条生效。
+ * 快照保持只读，逐条对照仍在导航中的旧入口。
  *
  * 登记项需自带 perm 与 labelKey，供下方「不得凭空发明权限节点」与「i18n 键必须存在」两条断言消费。
  */
@@ -78,7 +81,7 @@ const POST_FREEZE_NAV_PATHS = new Set(POST_FREEZE_NAV_ENTRIES.map((e) => e.to))
 const WORKSPACE_GROUP_LIST = WORKSPACES.flatMap((w) => w.groups)
 const NEW_ENTRIES = collectEntries(WORKSPACE_GROUP_LIST)
 const NEW_ENTRY_BY_PATH = new Map(NEW_ENTRIES.map((e) => [e.to, e]))
-/** 新工作区层（管理员全开）的全部 `to`：41 条导航目的地 + 5 条子路由深链。 */
+/** 新工作区层（管理员全开）的全部导航和子路由深链。 */
 const NEW_ALL_PATHS = flatWorkspaceItems(new Set<string>(), true).map((i) => i.to)
 
 const SUB_ROUTE_SET = new Set<string>(SUB_ROUTE_PATTERNS)
@@ -99,7 +102,7 @@ const SUB_ROUTE_PARENT: Record<string, string> = {
  */
 // 顺序即扁平化展开顺序：/assistant 在 ops 工作区（靠前），/my-tokens 在 platform 工作区（靠后）。
 // 凡断言里写 `['/', ...ADDED_NAV_PATHS]` 都依赖这个迭代顺序与真实扁平化结果一致。
-const ADDED_NAV_PATHS = new Set<string>(['/assistant', '/my-tokens', '/oauth-grants'])
+const ADDED_NAV_PATHS = new Set<string>(['/assistant', '/my-tokens', '/oauth-grants', '/about'])
 
 /** 
  * 新层里「非旧快照、也非子路由」的合法新增项。
@@ -202,7 +205,7 @@ const ZH_KEYS = flattenKeys(zh)
 
 /**
  * 等价性主断言（权限口径）：
- * 1) 旧可见的每条导航目的地，新层必须同样可见（零遗漏）；
+ * 1) 仍在导航中的旧入口必须保持同样的可见性；
  * 2) 新层里属于旧全集的条目集合，必须与旧结果**完全相等**（零越权：不能多给一条）；
  * 3) 多出来的只能是「登记过的子路由」或「冻结后登记的新导航目的地」（两者都显式清单化）。
  *
@@ -211,7 +214,7 @@ const ZH_KEYS = flattenKeys(zh)
  * 快照本身保持只读——否则「零遗漏」的参照物就被改动了。
  */
 function assertPermissionEquivalence(nodes: Set<string>, admin: boolean, label: string) {
-  const oldPaths = oldFlatPaths(nodes, admin)
+  const oldPaths = oldFlatPaths(nodes, admin).filter(remainsInNavigation)
   const newPaths = flatWorkspaceItems(nodes, admin).map((i) => i.to)
   const oldSet = new Set(oldPaths)
   const newSet = new Set(newPaths)
@@ -343,7 +346,7 @@ describe('workspace-navigation：四工作区 × 组 × 页面（阶段 5）', (
           {
             key: 'platformSystemMaintenance',
             labelKey: 'nav.systemMaintenance',
-            pages: ['/approvals', '/audit', '/settings', '/database', '/system-update', '/licenses'],
+            pages: ['/approvals', '/audit', '/settings', '/database', '/system-update', '/about'],
           },
         ],
       },
@@ -395,7 +398,7 @@ describe('workspace-navigation：四工作区 × 组 × 页面（阶段 5）', (
     const addedNavPaths = allPaths.filter((p) => ADDED_NAV_PATHS.has(p))
     const postFreezePaths = allPaths.filter((p) => POST_FREEZE_NAV_PATHS.has(p))
     const subPaths = allPaths.filter((p) => SUB_ROUTE_SET.has(p))
-    expect(carriedNavPaths.length, '41 个旧导航目的地').toBe(41)
+    expect(carriedNavPaths.length, '保留 40 个旧导航入口，许可改为详情页').toBe(40)
     expect(new Set(addedNavPaths), '无 perm 自助入口全部登记').toEqual(ADDED_NAV_PATHS)
     expect(new Set(postFreezePaths), '冻结后新增项全部登记').toEqual(POST_FREEZE_NAV_PATHS)
     expect(new Set(subPaths), '5 条子路由全部登记').toEqual(SUB_ROUTE_SET)
@@ -404,7 +407,7 @@ describe('workspace-navigation：四工作区 × 组 × 页面（阶段 5）', (
       '四类路径互不相交且覆盖全部登记项',
     ).toBe(allPaths.length)
 
-    // 57 = 49 导航（41 旧 + 3 自助入口 + 5 冻结后新增） + 5 子路由 + 3 认证页
+    // 57 = 49 导航（40 旧 + 4 自助入口 + 5 冻结后新增） + 5 子路由 + 3 认证页
     expect(allPaths.length + AUTH_ROUTE_PATHS.length).toBe(57)
 
     // 组 key 全局唯一（折叠态 / 图标映射按 key 记账）
@@ -428,7 +431,7 @@ describe('workspace-navigation：四工作区 × 组 × 页面（阶段 5）', (
     // 交叉核对参照物口径：管理员全开 = 登记全集（顺序也一致）
     expect(oldFlatPaths(adminNodes, true)).toEqual(OLD_ALL_PATHS)
 
-    for (const to of OLD_ALL_PATHS) {
+    for (const to of CARRIED_NAV_PATHS) {
       const oldEntry = OLD_ENTRY_BY_PATH.get(to)
       const newEntry = NEW_ENTRY_BY_PATH.get(to)
       expect(newEntry, `${to} 未在工作区层登记`).toBeDefined()
@@ -466,27 +469,37 @@ describe('workspace-navigation：四工作区 × 组 × 页面（阶段 5）', (
     }
   })
 
-  it('管理员可访问全部旧导航、子路由和已登记的新增导航', () => {
+  it('关于对所有登录用户可见，许可详情保留工作区归属且不再单列入口', () => {
+    for (const admin of [false, true]) {
+      const items = flatWorkspaceItems(new Set(['license.read']), admin)
+      expect(items).toContainEqual({ to: '/about', labelKey: 'nav.about' })
+      expect(items.map((item) => item.to)).not.toContain('/licenses')
+    }
+    for (const path of ['/about', '/licenses']) {
+      expect(resolveWorkspacePath(path)).toEqual({ key: 'platform', groupKey: 'platformSystemMaintenance', pattern: path })
+    }
+  })
+
+  it('管理员可访问保留的旧导航、子路由和已登记的新增导航', () => {
     const oldAdminPaths = oldFlatPaths(adminNodes, true)
     expect(oldAdminPaths, '旧层管理员口径应为 41 条').toEqual(OLD_ALL_PATHS)
     expect(flatWorkspaceItems(adminNodes, true).map((i) => i.to)).toEqual(NEW_ALL_PATHS)
 
     const newSet = new Set(NEW_ALL_PATHS)
-    for (const to of OLD_ALL_PATHS) expect(newSet.has(to), `新层丢失了 ${to}`).toBe(true)
+    for (const to of CARRIED_NAV_PATHS) expect(newSet.has(to), `新层丢失了 ${to}`).toBe(true)
 
     // 「非旧快照」的部分 = 子路由 ∪ 无 perm 自助入口 ∪ 冻结后新增
     //（三份显式清单，不得有第四种来路）。
     expect(new Set(NEW_ALL_PATHS.filter((p) => !NAV_PATH_SET.has(p)))).toEqual(
       new Set([...SUB_ROUTE_SET, ...ADDED_NAV_PATHS, ...POST_FREEZE_NAV_PATHS]),
     )
-    // 旧导航目的地必须一条不落地被新层承接
-    expect([...new Set(NEW_ALL_PATHS.filter((p) => NAV_PATH_SET.has(p)))].sort()).toEqual([...OLD_ALL_PATHS].sort())
+    expect(NEW_ALL_PATHS.filter((p) => NAV_PATH_SET.has(p)).sort()).toEqual([...CARRIED_NAV_PATHS].sort())
     // 新增目的地确实落在新层里（两类分别断言，避免一类掩盖另一类）
     for (const to of ADDED_NAV_PATHS) expect(newSet.has(to), `新层缺自助入口 ${to}`).toBe(true)
     for (const to of POST_FREEZE_NAV_PATHS) expect(newSet.has(to), `新层缺冻结后新增 ${to}`).toBe(true)
     expect(newSet.size).toBe(NEW_ALL_PATHS.length)
 
-    // 角色包装下平台管理员是全开（43 导航 + 5 子路由）；null 走角色种子（未知角色保守清零），
+    // 角色包装下平台管理员是全开；null 走角色种子（未知角色保守清零），
     // 与旧 `flatNavItems(null, true)` 的老行为一致——null 不等于「管理员全开」。
     // 旧层 null 只剩首页；新层另有与角色无关的自助入口
     expect(oldFlatPaths(null, true)).toEqual(['/'])
@@ -540,6 +553,7 @@ describe('workspace-navigation：四工作区 × 组 × 页面（阶段 5）', (
       // 顺序按工作区排列：operation 工作区在 platform 之前。
       '/my-tokens',
       '/oauth-grants',
+      '/about',
     ])
   })
 
@@ -729,7 +743,7 @@ describe('workspace-navigation：四工作区 × 组 × 页面（阶段 5）', (
     ]
 
     for (const role of roles) {
-      const oldPaths = oldFlatPaths(role)
+      const oldPaths = oldFlatPaths(role).filter(remainsInNavigation)
       const newPaths = flatWorkspaceItems(role).map((i) => i.to)
       const oldSet = new Set(oldPaths)
       const newSet = new Set(newPaths)

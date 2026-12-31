@@ -79,6 +79,18 @@ describe('breadcrumbTrail（六域）', () => {
     ])
   })
 
+  it('开源许可详情可以从面包屑回到关于页', () => {
+    expect(breadcrumbTrail('/about')).toEqual([
+      { labelKey: 'nav.systemMaintenance' },
+      { labelKey: 'nav.about' },
+    ])
+    expect(breadcrumbTrail('/licenses')).toEqual([
+      { labelKey: 'nav.systemMaintenance' },
+      { labelKey: 'nav.about', to: '/about' },
+      { labelKey: 'licenses.title' },
+    ])
+  })
+
   it('子路由 → 页面节点可点回列表', () => {
     expect(breadcrumbTrail('/instances/42')).toEqual([
       { labelKey: 'nav.servers' },

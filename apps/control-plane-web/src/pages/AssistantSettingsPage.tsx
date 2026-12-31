@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { useAuthStore } from '@/stores/auth'
+import { usePermissionsStore } from '@/stores/permissions'
 import { isPlatformAdmin } from '@/lib/shared/roles'
 import {
   useAssistantAdminModels,
@@ -76,10 +77,10 @@ function probeHint(code: string | undefined, t: (key: string, fallback: string) 
  * 管理面的真实门禁在服务端（IsPlatformAdmin），此处的角色判定只用来决定
  * 是否发起请求与展示提示——非管理员不该看到一堆 403。
  */
-export default function AssistantSettingsPage() {
+export default function AssistantSettingsPage({ embedded = false }: { embedded?: boolean } = {}) {
   const { t } = useTranslation()
   const role = useAuthStore((s) => s.role)
-  const admin = isPlatformAdmin(role)
+  const admin = usePermissionsStore(s => s.loaded ? s.isPlatformAdmin : isPlatformAdmin(role))
 
   const providersQuery = useAssistantProviders(admin)
   const modelsQuery = useAssistantAdminModels(admin)
@@ -183,6 +184,7 @@ export default function AssistantSettingsPage() {
 
   return (
     <AssistantSettingsView
+      embedded={embedded}
       isPlatformAdmin={admin}
       providers={providersQuery.data}
       models={modelsQuery.data}

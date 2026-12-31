@@ -102,6 +102,7 @@ export const ROUTE_CHUNKS = {
   '/approvals': () => import('@/pages/ApprovalsPage'),
   '/mcp-activity': () => import('@/pages/McpActivityPage'),
   '/agent-call-logs': () => import('@/pages/AgentCallLogsPage'),
+  '/about': () => import('@/pages/AboutPage'),
   '/licenses': () => import('@/pages/LicensesPage'),
   // 全幅工具页（Workspace 里走独立的整屏分支，不在带内边距的工作区壳内）。
   '/super': () => import('@/components/console/SuperWorkbenchPage'),

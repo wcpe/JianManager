@@ -1,19 +1,20 @@
 import { test, expect } from '@playwright/test'
 import { login } from './helpers'
 
-/** 
- *开源许可与依赖清单页 · 单机（Playwright + mock 模式）验收。
- * 覆盖：从侧栏底部「开源许可」入口进 /licenses（带返回）；照参考图布局——搜索框（按包名过滤）+
- * 运行时/开发分区计数 + 表格[包名·版本·许可证·作者] + 行内展开许可证全文；发行来源完整覆盖。
- * 证据落 .tmp/acceptance。
- */
-
-test('侧栏入口进开源许可页 + 依赖清单渲染 + 搜索过滤 + 行内展开全文', async ({ page }) => {
+test('从设置进入关于页，查看项目协议和第三方许可清单', async ({ page }) => {
   await login(page)
-
-  // 从侧栏底部「开源许可」入口进入（验入口连通性）
-  // 侧栏另有一处 licenses 导航项（jm-nav-link），此处点底部页脚入口（右下）。
-  await page.locator('aside a[href="/licenses"]:not(.jm-nav-link)').first().click()
+  await page.goto('/settings')
+  const settings = page.locator('[data-page="settings"]')
+  const tab = settings.getByRole('button', { name: '关于', exact: true })
+  await tab.click()
+  await expect(page).toHaveURL(/\/settings\?tab=about$/)
+  await expect(tab).toHaveAttribute('aria-current', 'true')
+  const about = settings.locator('[data-slot="about-content"]')
+  await expect(about.getByRole('button', { name: '复制面板版本' })).toBeVisible()
+  await expect(about.getByRole('button', { name: '复制前端版本' })).toBeVisible()
+  await about.getByText('MIT License', { exact: true }).click()
+  await expect(about.getByText(/Permission is hereby granted/)).toBeVisible()
+  await about.getByRole('link', { name: /第三方开源许可/ }).click()
   await expect(page).toHaveURL(/\/licenses$/)
 
   // 页头 + 返回按钮（带返回）
@@ -46,4 +47,7 @@ test('侧栏入口进开源许可页 + 依赖清单渲染 + 搜索过滤 + 行�
   await expect(page.getByText('github.com/gin-gonic/gin').first()).toBeVisible()
   await expect(page.getByText('vitest', { exact: true })).toHaveCount(0)
   await page.screenshot({ path: '../.tmp/acceptancesingle-machine-licenses-filtered.png', fullPage: false })
+  await page.getByRole('button', { name: '返回', exact: true }).click()
+  await expect(about).toBeVisible()
+  await expect(tab).toHaveAttribute('aria-current', 'true')
 })

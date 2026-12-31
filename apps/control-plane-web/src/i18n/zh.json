@@ -703,6 +703,7 @@
     "expand": "展开"
   },
   "nav": {
+    "about": "关于",
     "platformHome": "首页",
     "aiAssistant": "AI 助手",
     "servers": "服务器",
@@ -6267,6 +6268,16 @@
     "pinFolder": "置顶文件夹",
     "unpinFolder": "取消置顶文件夹",
     "dissolveFolder": "解散文件夹"
+  },
+  "about": {
+    "subtitle": "游戏服务器管理平台",
+    "panelVersion": "面板版本",
+    "webVersion": "前端版本",
+    "copyVersion": "复制{{label}}",
+    "unavailable": "暂时无法获取",
+    "projectLicense": "查看 JianManager 的许可全文",
+    "thirdParty": "第三方开源许可",
+    "dependencies": "查找依赖包、版本、作者和许可证全文"
   },
   "licenses": {
     "entry": "开源协议",

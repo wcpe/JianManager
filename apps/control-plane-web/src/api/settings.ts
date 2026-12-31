@@ -32,8 +32,9 @@ export interface UpdateSettingsBody {
 }
 
 /** 读取平台配置全量视图（仅平台管理员可访问）。 */
-export function useSettings() {
+export function useSettings(enabled = true) {
   return useQuery({
+    enabled,
     queryKey: ['settings'],
     queryFn: async () => {
       const { data } = await api.get<SettingsView>('/settings')

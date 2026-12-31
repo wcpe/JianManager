@@ -42,6 +42,7 @@ import {
   GitCompareArrows,
   GitPullRequest,
   HardDrive,
+  Info,
   KeyRound,
   LayoutDashboard,
   LayoutGrid,
@@ -51,7 +52,6 @@ import {
   MessageSquare,
   Network,
   RefreshCw,
-  Scale,
   ScrollText,
   Server,
   Settings2,
@@ -297,7 +297,7 @@ export const WORKSPACES: WorkspaceDef[] = [
           { to: '/settings', labelKey: 'nav.systemSettings', icon: Settings2, perm: 'settings.read' },
           { to: '/database', labelKey: 'nav.database', icon: Database, perm: 'system.db.browse' },
           { to: '/system-update', labelKey: 'nav.systemUpdate', icon: RefreshCw, perm: 'system.update' },
-          { to: '/licenses', labelKey: 'licenses.entry', icon: Scale, perm: 'license.read' },
+          { to: '/about', labelKey: 'nav.about', icon: Info },
         ],
       },
     ],
@@ -434,7 +434,10 @@ interface PathRegistration {
 }
 
 const PATH_REGISTRATIONS: PathRegistration[] = (() => {
-  const out: PathRegistration[] = []
+  // 许可清单从「关于」进入。旧深链保留工作区归属，不再出现在侧栏和命令面板。
+  const out: PathRegistration[] = [
+    { pattern: '/licenses', workspace: 'platform', groupKey: 'platformSystemMaintenance' },
+  ]
   for (const ws of WORKSPACES) {
     for (const g of ws.groups) {
       if (g.to) out.push({ pattern: g.to, workspace: ws.key, groupKey: g.key })

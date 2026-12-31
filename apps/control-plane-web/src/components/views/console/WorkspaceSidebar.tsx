@@ -8,7 +8,7 @@ import {
   useState,
 } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Check, Languages, PanelLeftClose, PanelLeftOpen, Scale } from 'lucide-react'
+import { Check, Languages, PanelLeftClose, PanelLeftOpen } from 'lucide-react'
 
 import type { NodeInfo } from '@/lib/nodes/node-types'
 import { cn } from '@jianmanager/ui'
@@ -112,8 +112,6 @@ export interface WorkspaceSidebarProps {
   onNavigate: (to: string) => void
   /** 应用侧接线层组件：资源面板（搜索 + 筛选 + 分组方式 + 服务器列表）。 */
   renderResourcePanel: () => ReactNode
-  /** 版本号（Vite 注入常量由外壳提供）。 */
-  appVersion: string
   /** 语言切换（与主题/「更多」并排在同一行）。 */
   language: { current: string; onChange: (lng: string) => void }
   /** 
@@ -179,7 +177,6 @@ export function WorkspaceSidebar({
   pathname,
   renderLink,
   renderResourcePanel,
-  appVersion,
   themeSwitcher,
   language,
   onToggleSidebar,
@@ -385,7 +382,7 @@ export function WorkspaceSidebar({
                   两段：
                   1. **显示在侧边栏**的工具行（用户从「更多」里拖回来的，`SidebarPinnedTools`）——
                      这里是它们唯一的落脚点。一个都没放时整段不渲染，底部分隔线也随之消失。
-                  2. 偏好块：主题 / 明暗 / 语言 / 更多 同一行 + 版本号与开源协议。
+                  2. 偏好块将主题、语言、更多与折叠按钮排在同一行。
                 */}
                 <SidebarPinnedTools
                   entries={toolEntries}
@@ -395,8 +392,6 @@ export function WorkspaceSidebar({
                 />
                 <SidebarPreferences
                   collapsed={collapsed}
-                  appVersion={appVersion}
-                  renderLink={renderLink}
                   themeSwitcher={themeSwitcher}
                   language={language}
                   onToggleSidebar={onToggleSidebar}
@@ -549,26 +544,15 @@ function WorkspaceEntrySections({
   )
 }
 
-/** 
- * 底部偏好块（版本号与许可主题色与明暗）。
- *
- * 为什么在「照原型换侧栏」时还留着它：这三项当前**只有侧栏这一个入口**——
- * `/settings` 的「外观」分组明说不重复主题色（见 `SettingsPage` 注释），
- * 版本号也只在旧侧栏页脚渲染。在 `/settings` 真正接住主题色与版本之前删掉本块，
- * 等于把已交付的入口抹掉。
- */
+/** 底部偏好只占一行。折叠后保留展开按钮。 */
 function SidebarPreferences({
   collapsed,
-  appVersion,
-  renderLink,
   themeSwitcher,
   language,
   moreMenu,
   onToggleSidebar,
 }: {
   collapsed: boolean
-  appVersion: string
-  renderLink: (args: WorkspaceLinkArgs) => ReactNode
   themeSwitcher: Pick<ThemeSwitcherProps, 'colorTheme' | 'theme' | 'onColorThemeChange' | 'onThemeChange'>
   language: { current: string; onChange: (lng: string) => void }
   /** 三个点「更多」入口：与主题/语言并排在同一行（用户指定）。 */
@@ -578,23 +562,7 @@ function SidebarPreferences({
   const { t } = useTranslation()
 
   return (
-    <div
-      data-slot="console-sidebar-preferences"
-      className={cn(
-        /* 
-          【间距收敛】此前是 `mt-[6px] pt-[7px]`，叠加 `SideNavBottom` 自身的 `p-[10px]`
-          与版本行 `pt-1.5`，在没有工具行时底部区高达 85px（其中 33px 全是留白）——
-          用户反馈「没有放入按钮的时候过于高」。这里把外边距与上内边距压到 2/4，
-          总留白 20px → 低于一行按钮高度，视觉上紧贴边界线。
-        */
-        'mt-[2px] shrink-0 pt-[4px]',
-      )}
-    >
-      {/*
-        一行放齐：主题色 / 明暗（`ThemeSwitcher` 自带两个按钮）+ 语言 + 三个点「更多」。
-        此前它们是两行，在 246px 宽的侧栏里白白吃掉两行视觉重量（用户要求并排）。
-        行排布（并排、等距、不换行）交给 ui 包的 `SidebarFooter`，这里只剩折叠态的居中分支。
-      */}
+    <div data-slot="console-sidebar-preferences" className="shrink-0">
       <SidebarFooter className={cn(collapsed && 'justify-center')}>
         {/*
           【折叠态整块不渲染】用户指定：缩放（折叠）后底部只保留折叠按钮——主题色/明暗/语言
@@ -624,36 +592,6 @@ function SidebarPreferences({
           </Button>
         </div>
       </SidebarFooter>
-
-      {/* 版本号 + 开源协议：仍在最下，与上面一行之间不留额外间距（视觉上是一块）。 */}
-      <div
-        inert={collapsed ? true : undefined}
-        className={cn(
-          'grid transition-[grid-template-rows,opacity] duration-[var(--motion-duration-slow)] ease-ios',
-          collapsed ? 'grid-rows-[0fr] opacity-0' : 'grid-rows-[1fr] opacity-100',
-        )}
-      >
-        <div className="overflow-hidden">
-          {/* 版本行与上面一行按钮之间只留 2px：两行本是同一块，多余留白只会把底部区撑高。 */}
-          <div className="flex items-center justify-between gap-2 px-1 pt-[2px]">
-            <span className="inline-flex min-w-0 items-center gap-1.5 text-[11px] text-muted-foreground/80">
-              <span className="size-1.5 shrink-0 rounded-full bg-status-success" />
-              <span className="truncate" title={`v${appVersion}`}>v{appVersion}</span>
-            </span>
-            {renderLink({
-              to: '/licenses',
-              className:
-                'flex shrink-0 items-center gap-1 whitespace-nowrap rounded text-[11px] text-muted-foreground/70 transition-colors hover:text-foreground hover:underline',
-              children: (
-                <>
-                  <Scale className="size-3 shrink-0" />
-                  {t('licenses.entry')}
-                </>
-              ),
-            })}
-          </div>
-        </div>
-      </div>
     </div>
   )
 }

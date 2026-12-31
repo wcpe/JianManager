@@ -48,7 +48,6 @@ void testI18n.use(initReactI18next).init({
           moveUp: '上移',
           moveDown: '下移',
         },
-        licenses: { entry: '开源协议' },
         theme: { toggle: '明暗', light: '浅色', dark: '深色', system: '跟随系统' },
         colorTheme: { label: '主题色', indigo: '墨绿' },
         sidebarResource: { resizeSidebar: '调整侧栏宽度', resizeHint: '拖动调整侧栏宽度' },
@@ -133,7 +132,6 @@ function renderSidebar(props: Partial<ComponentProps<typeof WorkspaceSidebar>> =
     renderLink,
     onNavigate,
     renderResourcePanel,
-    appVersion: '1.2.3',
     themeSwitcher: {
       colorTheme: 'indigo' as const,
       theme: 'system' as const,
@@ -204,7 +202,7 @@ describe('WorkspaceSidebar（工作区侧栏受控视图·重构件）', () => {
     const bottom = container.querySelector('[data-slot="side-nav-bottom"]') as HTMLElement
 
     // 【契约变更】工具不再以图标形式常驻底部：已收纳的工具在底部不占位，
-    // 底部只剩「更多」入口（主题/语言/开源协议在其下方）。
+    // 已收纳的工具只能从「更多」菜单打开。
     for (const name of ['网络拓扑', '分组管理', '超级工作台', '导播台']) {
       expect(within(bottom).queryByRole('link', { name })).toBeNull()
     }
@@ -237,7 +235,7 @@ describe('WorkspaceSidebar（工作区侧栏受控视图·重构件）', () => {
     expect(screen.getByTestId('sidebar-tool-row-shown-/super')).toBeInTheDocument()
   })
 
-  it('「更多」是纯三个点图标，且位于版本号/开源协议一行的上方', () => {
+  it('「更多」保留三个点图标，与语言切换和收起按钮同排', () => {
     const { container } = renderSidebar()
     const more = screen.getByTestId('sidebar-tools-more')
     // 可访问名必须落在真 button 上（护栏要求），文字不显示。
@@ -245,11 +243,10 @@ describe('WorkspaceSidebar（工作区侧栏受控视图·重构件）', () => {
     expect(more).toHaveAttribute('aria-label', '更多')
     expect(more.textContent?.trim()).toBe('')
 
-    // 位置：在偏好块内、且在「开源协议」链接之前（DOM 顺序即视觉上方的上下关系）。
-    const prefs = container.querySelector('[data-slot="console-sidebar-preferences"]') as HTMLElement
-    expect(prefs.contains(more)).toBe(true)
-    const licenses = within(prefs).getByRole('link', { name: /开源协议/ })
-    expect(more.compareDocumentPosition(licenses) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    const footer = container.querySelector('[data-slot="sidebar-footer"]') as HTMLElement
+    expect(footer).toContainElement(more)
+    expect(footer).toContainElement(screen.getByTestId('sidebar-language'))
+    expect(footer).toContainElement(screen.getByTestId('sidebar-collapse-toggle'))
   })
 
   it('折叠开关常驻底部：折叠态仍可展开（顶栏按钮在折叠时会被卸载）', async () => {
@@ -323,18 +320,14 @@ describe('WorkspaceSidebar（工作区侧栏受控视图·重构件）', () => {
     expect(screen.getByRole('link', { name: '用户管理' })).toBeInTheDocument()
   })
 
-  it('长开发版本保留完整提示，许可入口始终单行显示', () => {
-    const appVersion = '1.2.3-dev+g123456789.integration.2'
-    renderSidebar({ appVersion })
-    expect(screen.getByTitle(`v${appVersion}`)).toHaveClass('truncate')
-    expect(screen.getByRole('link', { name: /开源协议/ })).toHaveClass('shrink-0', 'whitespace-nowrap')
-  })
-
-  it('底部偏好块：版本号、许可入口与注入的主题切换。', () => {
-    renderSidebar()
-    expect(screen.getByText('v1.2.3')).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: /开源协议/ })).toHaveAttribute('href', '/licenses')
-    expect(screen.getByRole('button', { name: '主题色' })).toBeInTheDocument()
+  it.each([false, true])('底部偏好只保留一行操作按钮，不为版本或协议预留空间（折叠 %s）', (collapsed) => {
+    const { container } = renderSidebar({ collapsed })
+    const prefs = container.querySelector('[data-slot="console-sidebar-preferences"]') as HTMLElement
+    expect(prefs.children).toHaveLength(1)
+    expect(prefs.firstElementChild).toHaveAttribute('data-slot', 'sidebar-footer')
+    expect(prefs.querySelector('a')).toBeNull()
+    expect(within(prefs).queryByText(/^v\d/)).toBeNull()
+    if (!collapsed) expect(within(prefs).getByRole('button', { name: '主题色' })).toBeInTheDocument()
   })
 })
 

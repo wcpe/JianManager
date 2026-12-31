@@ -125,7 +125,6 @@ function DesktopWorkspaceSidebar() {
       renderLink={renderLink}
       onNavigate={onNavigate}
       renderResourcePanel={renderResourcePanel}
-      appVersion={__APP_VERSION__}
       themeSwitcher={{
         colorTheme,
         theme: themeMode,

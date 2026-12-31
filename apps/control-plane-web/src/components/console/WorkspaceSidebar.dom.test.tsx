@@ -476,7 +476,7 @@ describe('WorkspaceSidebar 工作区侧栏（重构件）', () => {
     expect(screen.queryByRole('link', { name: /网络拓扑/ })).toBeNull()
   })
 
-  it('底部偏好块（所有工作区常驻）：主题切换 / 版本号 / 开源协议——旧侧栏的唯一入口不能丢', () => {
+  it('平台设置工作区的底栏保留主题和语言切换', () => {
     const { container } = renderWithProviders(<WorkspaceSidebar />, { route: '/users' })
 
     const bottom = container.querySelector('[data-slot="side-nav-bottom"]') as HTMLElement
@@ -484,9 +484,9 @@ describe('WorkspaceSidebar 工作区侧栏（重构件）', () => {
     expect(preferences).toBeInTheDocument()
     // 主题色与明暗切换当前只在侧栏底部（/settings 的「外观」明说不重复主题色）。
     expect(within(preferences).getByRole('button', { name: '切换主题' })).toBeInTheDocument()
-    // 版本号 + 开源许可入口。
-    expect(within(preferences).getByText(/^v\d/)).toBeInTheDocument()
-    expect(within(preferences).getByRole('link', { name: '开源协议' })).toHaveAttribute('href', '/licenses')
+    expect(within(preferences).getByTestId('sidebar-language')).toBeEnabled()
+    expect(within(preferences).queryByText(/^v\d/)).toBeNull()
+    expect(preferences.querySelector('a')).toBeNull()
   })
 
   it('非服务器运维工作区：扁平列出全部入口（无分组小标题），不渲染工具轨', () => {
@@ -499,7 +499,8 @@ describe('WorkspaceSidebar 工作区侧栏（重构件）', () => {
     expect(within(groups).queryByText('系统维护')).toBeNull()
     // 导航行是 link；`aria-current` 落在 `<a>` 上才被读屏当作「当前页」。
     expect(within(groups).getByRole('link', { name: '用户' })).toHaveAttribute('aria-current', 'page')
-    expect(within(groups).getByRole('link', { name: '开源协议' })).toBeInTheDocument()
+    expect(within(groups).getByRole('link', { name: '关于' })).toHaveAttribute('href', '/about')
+    expect(groups.querySelector('a[href="/licenses"]')).toBeNull()
     expect(container.querySelector('[data-slot="sidebar-tool-rail"]')).toBeNull()
   })
 
@@ -510,8 +511,8 @@ describe('WorkspaceSidebar 工作区侧栏（重构件）', () => {
     expect(container.querySelector('[data-slot="console-sidebar-groups"]')).toBeNull()
     const rail = container.querySelector('[data-slot="side-nav-shortcuts"]') as HTMLElement
     expect(within(rail).getByRole('link', { name: '用户' })).toBeInTheDocument()
-    // 「开源许可」有两处：图标轨一条，底部偏好块一条（后者折叠后仍在 DOM、靠 inert 不可交互）。
-    expect(within(rail).getByRole('link', { name: '开源协议' })).toBeInTheDocument()
+    expect(within(rail).getByRole('link', { name: '关于' })).toHaveAttribute('href', '/about')
+    expect(rail.querySelector('a[href="/licenses"]')).toBeNull()
   })
 
   it('侧栏宽度：挂载时把持久化宽度写入外壳 CSS 变量，拖动松手后提交并持久化', () => {

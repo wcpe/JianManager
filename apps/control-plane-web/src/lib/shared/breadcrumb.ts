@@ -48,7 +48,8 @@ const SEGMENT_DOMAIN: Record<string, string> = {
   templates: 'nav.platformSettings',
   audit: 'nav.auditSettings',
   settings: 'nav.auditSettings',
-  licenses: 'nav.auditSettings',
+  about: 'nav.systemMaintenance',
+  licenses: 'nav.systemMaintenance',
   'agent-tokens': 'nav.agentAccess',
   'mcp-activity': 'nav.agentAccess',
   // 我的令牌归入身份与访问分组。
@@ -93,6 +94,7 @@ const SEGMENT_PAGE: Record<string, string> = {
   permissions: 'nav.permissions',
   settings: 'nav.systemSettings',
   audit: 'nav.audit',
+  about: 'nav.about',
   licenses: 'licenses.title',
   'agent-tokens': 'nav.agentTokens',
   'mcp-activity': 'nav.mcpActivity',
@@ -127,6 +129,7 @@ export function breadcrumbTrail(pathname: string): Crumb[] {
   const pageTo = '/' + first
   const trail: Crumb[] = []
   if (domainKey) trail.push({ labelKey: domainKey })
+  if (first === 'licenses') trail.push({ labelKey: 'nav.about', to: '/about' })
   // 有更深子段时，页面节点可点回列表；否则为当前页（无 to）。
   // /client-dist-security 无独立列表页，crumb 仅保留页面节点（与旧行为一致）。
   if (first === 'client-dist-security') return [{ labelKey: pageKey }]

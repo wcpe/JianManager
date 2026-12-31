@@ -703,6 +703,7 @@
     "expand": "Expand"
   },
   "nav": {
+    "about": "About",
     "platformHome": "Home",
     "aiAssistant": "AI Assistant",
     "servers": "Servers",
@@ -6231,6 +6232,16 @@
     "pinFolder": "Pin folder",
     "unpinFolder": "Unpin folder",
     "dissolveFolder": "Dissolve folder"
+  },
+  "about": {
+    "subtitle": "Game server management platform",
+    "panelVersion": "Control plane version",
+    "webVersion": "Web version",
+    "copyVersion": "Copy {{label}}",
+    "unavailable": "Unavailable",
+    "projectLicense": "Read the JianManager license",
+    "thirdParty": "Third-party licenses",
+    "dependencies": "Find packages, versions, authors and license texts"
   },
   "licenses": {
     "entry": "Licenses",

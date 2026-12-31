@@ -8,7 +8,7 @@
  * @since（组件受控化迁包；原页系统设置平台配置覆盖层未保存拦截与生效时机标注 +
  *调试模式开关出站连通性测试入口GitHub 令牌快捷创建）
  */
-import { useState, type Dispatch, type ReactNode, type SetStateAction } from 'react'
+import { useLayoutEffect, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { TFunction } from 'i18next'
 import {
@@ -17,6 +17,8 @@ import {
   ExternalLink,
   FileCog,
   HeartPulse,
+  Info,
+  Sparkles,
   Lock,
   Mail,
   Network,
@@ -57,7 +59,7 @@ import {
   type SettingItem as DraftSettingItem,
   type SettingsDraft,
 } from '@/lib/settings/settings-draft'
-import type { SettingCategory } from '@/lib/settings/settings-form'
+import type { SettingCategory, SettingsTab } from '@/lib/settings/settings-form'
 
 /** 明暗偏好三态（与主题 store 的 ThemeMode 同形；组件库不 import 应用 store，故此处自持同名常量类型）。 */
 export type SettingsThemeMode = 'light' | 'dark' | 'system'
@@ -72,7 +74,9 @@ const GITHUB_TOKEN_NEW_URL = `https://github.com/settings/personal-access-tokens
   'JianManager 控制台专用：读取公开仓库 Releases 提升 GitHub API 限额（零权限即可）',
 )}&expires_in=none`
 
-const CATEGORY_ICON: Record<SettingCategory, LucideIcon> = {
+const CATEGORY_ICON: Record<SettingsTab, LucideIcon> = {
+  ai: Sparkles,
+  about: Info,
   appearance: Palette,
   logging: ScrollText,
   logAcquisition: FileCog,
@@ -172,13 +176,10 @@ export interface SettingsOutboundTestArgs {
  * - 出站连通性测试按钮走 `renderOutboundTest` 插槽（自带取数与 mutation，包内不得 import）。
  */
 export interface SettingsPageViewProps {
-  /** 是否平台管理员：决定分类导航是否含平台配置分类（组件库不持鉴权状态，由外壳读角色后注入）。 */
-  isPlatformAdmin?: boolean
-  /** 当前分类（筛选语义，归容器持有）。 */
-  category: SettingCategory
-  /** 分类切换上报；当前分类有未保存草稿时本视图先拦截确认，确认放弃后才上报。 */
-  onCategoryChange: (category: SettingCategory) => void
-  /** 平台配置数据；未取到（加载中/出错）时为 undefined。 */
+  categories: readonly SettingsTab[]
+  category: SettingsTab
+  onCategoryChange: (category: SettingsTab) => void
+  /** 平台设置的服务端快照。 */
   data?: SettingsDataView
   /** 平台配置加载态。 */
   isLoading?: boolean
@@ -204,13 +205,9 @@ export interface SettingsPageViewProps {
   renderOutboundTest?: (args: SettingsOutboundTestArgs) => ReactNode
   /** 取数失败时的重试（外壳注入）。 */
   onRetry?: () => void
-  /** 
-   * AI 助手配置入口插槽。
-   *
-   * 走插槽而非在此处 import 路由：视图不认识 react-router，
-   * 且该入口只有平台管理员可见——角色与路由都由外壳决定。
-   */
-  assistantEntry?: ReactNode
+  /** 额外面板复用独立页的主体，只在内容区内展示。 */
+  assistantPanel?: ReactNode
+  aboutPanel: ReactNode
   /** 实例工作区指标卡偏好入口；由外壳注入受控面板，保持设置视图无全局 store 依赖。 */
   instanceMetricsEntry?: ReactNode
 }
@@ -222,7 +219,7 @@ export interface SettingsPageViewProps {
  * 草稿状态留在本组件（按键全局唯一），使切分类拦截可跨分类工作；平台配置分类仅平台管理员可见。
  */
 export function SettingsPageView({
-  isPlatformAdmin = false,
+  categories,
   category,
   onCategoryChange,
   data,
@@ -237,7 +234,8 @@ export function SettingsPageView({
   motionLevel,
   onMotionLevelChange,
   renderOutboundTest,
-  assistantEntry,
+  assistantPanel,
+  aboutPanel,
   instanceMetricsEntry,
   onRetry,
 }: SettingsPageViewProps) {
@@ -253,18 +251,30 @@ export function SettingsPageView({
   */
   const [draft, setDraft] = useState<SettingsDraft>(emptyDraft())
   // 待确认切换的目标分类（非空时弹未保存拦截对话框）。
-  const [pendingCat, setPendingCat] = useState<SettingCategory | null>(null)
+  const [pendingCat, setPendingCat] = useState<SettingsTab | null>(null)
+  const navigation = useRef<HTMLElement>(null)
+  const content = useRef<HTMLDivElement>(null)
 
-  const categories: SettingCategory[] = isPlatformAdmin
-    ? ['appearance', 'logging', 'logAcquisition', 'runtime', 'policy', 'network', 'traffic', 'backup', 'email', 'security']
-    : ['appearance']
+  useLayoutEffect(() => {
+    if (content.current) content.current.scrollTop = 0
+    // 只移动分类栏，避免切换标签时将整个页面或外层工作区卷走。
+    const nav = navigation.current
+    const active = nav?.querySelector<HTMLElement>('[aria-current="true"]')
+    if (!nav || !active) return
+    const tab = active.getBoundingClientRect()
+    const box = nav.getBoundingClientRect()
+    if (tab.left < box.left) nav.scrollLeft += tab.left - box.left
+    else if (tab.right > box.right) nav.scrollLeft += tab.right - box.right
+    if (tab.top < box.top) nav.scrollTop += tab.top - box.top
+    else if (tab.bottom > box.bottom) nav.scrollTop += tab.bottom - box.bottom
+  }, [category])
 
   // 当前分类的可编辑项（appearance 无平台项）。
   const currentEditable = (data?.editable ?? []).filter((it) => keyCategory(it.key, 'editable') === category)
   const currentDirty = hasChanges(currentEditable.map(toDraftItem), draft, defaultSerializeKv)
 
   /** 切分类：当前分类有未保存草稿时先拦截，否则直接上报外壳。 */
-  const requestSwitch = (next: SettingCategory) => {
+  const requestSwitch = (next: SettingsTab) => {
     if (next === category) return
     if (currentDirty) {
       setPendingCat(next)
@@ -297,15 +307,20 @@ export function SettingsPageView({
     <PageShell variant="fixed" data-page="settings">
       <PageHeader title={t('settings.title')} description={t('settings.subtitle')} />
 
-      <SettingsLayout>
+      <SettingsLayout className="min-w-0 grid-rows-[minmax(0,1fr)] max-lg:grid-rows-[auto_minmax(0,1fr)] max-lg:gap-2">
         {/* 内部侧边栏：分类导航。
             该元素是导航陆标（<aside> → complementary），换成 Card 渲染的 div 会丢掉语义，
             故保留元素、改取 Card 同源的表面常量：圆角/描边/底色/阴影由 packages/ui 一处决定
             （原 bg-card/80 → subtle 档，嵌套在设置页壳内的次级容器）。 */}
-        <aside className={cn(cardSurface, cardSurfaceTone.subtle, 'p-2')}>
-          <nav className="space-y-0.5">
+        <aside className={cn(cardSurface, cardSurfaceTone.subtle, 'min-h-0 min-w-0 p-2 max-lg:p-1')}>
+          <nav
+            ref={navigation}
+            aria-label={t('settings.title')}
+            className="flex max-h-full min-w-0 flex-col gap-0.5 overflow-y-auto overscroll-contain max-lg:flex-row max-lg:overflow-x-auto max-lg:overflow-y-hidden"
+          >
             {categories.map((c) => {
               const Icon = CATEGORY_ICON[c]
+              const label = c === 'about' ? t('nav.about') : c === 'ai' ? t('assistant.title') : t(`settings.cat.${c}`)
               const dirtyHere = c === category && currentDirty
               return (
                 // 分类导航项：整行可点、选中态靠淡染底色，视觉自绘，故取 invisible + auto。
@@ -314,16 +329,18 @@ export function SettingsPageView({
                   type="button"
                   variant="invisible"
                   size="auto"
+                  aria-current={category === c ? 'true' : undefined}
+                  aria-controls="settings-content"
                   onClick={() => requestSwitch(c)}
                   className={cn(
-                    'flex w-full items-center justify-start gap-2 rounded-md px-2.5 py-1.5 text-[13px] font-normal transition-colors',
+                    'flex w-full shrink-0 items-center justify-start gap-2 rounded-md px-2.5 py-1.5 text-[13px] font-normal transition-colors max-lg:h-10 max-lg:w-auto',
                     category === c
-                      ? 'bg-primary/10 font-medium text-primary'
+                      ? 'bg-primary/10 font-medium text-primary hover:bg-primary/10 active:bg-primary/15'
                       : 'text-foreground/80 hover:bg-accent/60',
                   )}
                 >
                   <Icon className="size-4 shrink-0" />
-                  <span className="truncate">{t(`settings.cat.${c}`)}</span>
+                  <span className="truncate">{label}</span>
                   {/* 未保存指示点：当前分类有草稿时显示 */}
                   {dirtyHere && (
                     <span
@@ -335,15 +352,17 @@ export function SettingsPageView({
               )
             })}
           </nav>
-          {/* AI 助手配置单独成页（它管的是多实体 CRUD，不是键值设置），
-              故在分类导航之外单列一个入口，避免把两种形态混进同一套表单。 */}
-          {assistantEntry && <div className="mt-2 border-t border-border/60 pt-2">{assistantEntry}</div>}
         </aside>
 
-        {/* 右侧：当前分类面板。fixed 壳态下外壳不再滚动，故内容区自行溢出滚动
-            （安全/系统等分类的表单比一屏高）。 */}
-        <div className="min-w-0 max-w-3xl flex-1 overflow-auto">
-          {category === 'appearance' ? (
+        <div
+          id="settings-content"
+          ref={content}
+          data-settings-tab={category}
+          className="min-h-0 min-w-0 max-w-3xl flex-1 overflow-auto overscroll-contain"
+        >
+          {assistantPanel}
+          {category === 'about' && aboutPanel}
+          {category === 'appearance' && (
             <AppearanceSettings
               theme={theme}
               onThemeChange={onThemeChange}
@@ -353,7 +372,8 @@ export function SettingsPageView({
               onMotionLevelChange={onMotionLevelChange}
               instanceMetricsEntry={instanceMetricsEntry}
             />
-          ) : (
+          )}
+          {category !== 'ai' && category !== 'about' && category !== 'appearance' && (
             <PlatformCategory
               category={category}
               data={data}
