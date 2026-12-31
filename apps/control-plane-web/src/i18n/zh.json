@@ -703,6 +703,7 @@
     "expand": "展开"
   },
   "nav": {
+    "about": "关于",
     "platformHome": "首页",
     "aiAssistant": "AI 助手",
     "servers": "服务器",
@@ -2194,6 +2195,7 @@
     "bootstrapBridgeUnavailable": "插件桥不可用，探针将无法接入控制面。"
   },
   "instances": {
+    "unknownStatus": "状态未知",
     "dockerPermissionDenied": "Worker 无权连接 Docker，请检查运行账号的访问权限，或返回选择其他启动方式。",
     "diagnosticDetails": "查看诊断详情",
     "migrationSubmitted": "已提交「{{name}}」的迁移任务，请在任务中心查看进度。",
@@ -5606,6 +5608,7 @@
     "en": "English"
   },
   "header": {
+    "mobileNavigation": "导航",
     "mobileMenu": "打开导航",
     "console": "控制台",
     "searchPlaceholder": "搜索服务器 / 节点 / 操作",
@@ -6087,6 +6090,51 @@
     "dragHint": "拖动条目可排序，也可在两个分区之间移动"
   },
   "sidebarResource": {
+    "states": {
+      "running": "运行中",
+      "stopped": "已关机",
+      "starting": "开机中",
+      "stopping": "关机中",
+      "crashed": "已崩溃",
+      "damaged": "已损毁",
+      "unknown": "状态未知",
+      "offline": "节点离线",
+      "unmanaged": "未纳管",
+      "pending": "待确认",
+      "failed": "操作失败",
+      "startFailed": "启动失败",
+      "importing": "导入中",
+      "importFailed": "导入失败",
+      "provisioning": "搭建中",
+      "rebuilding": "重建中",
+      "processing": "处理中"
+    },
+    "filterTransition": "处理中",
+    "lastRecord": "上次记录",
+    "savedStatus": "上次状态 · {{status}}",
+    "searchFailed": "暂时无法加载服务器，请重试",
+    "pinnedElsewhere": "成员已显示在置顶区或其他分组中",
+    "modeAll": "全部服务器",
+    "modeAllHint": "平铺显示，跨组排序",
+    "modeGroupTreeHint": "共享目录，支持多层文件夹",
+    "modeFreeHint": "个人文件夹，拖动调整顺序",
+    "modeNodeHint": "按所在机器查看",
+    "modeNetworkHint": "按代理和后端关系查看",
+    "modeTagHint": "按环境或标签查看",
+    "sortNameShort": "名称",
+    "sortPort": "按端口",
+    "sortPortShort": "端口",
+    "sortCreatedShort": "最新",
+    "sortStatusShort": "异常优先",
+    "sortManual": "手动",
+    "sortManualHint": "在个人文件夹中拖动排序。切到“全部服务器”可换用自动排序。",
+    "clearFilters": "清除状态筛选",
+    "goUp": "返回上级",
+    "rootFolder": "根目录",
+    "folderPath": "切换目录",
+    "enterFolder": "进入文件夹 {{name}}",
+    "emptyFolder": "此文件夹暂无服务器",
+    "globalResults": "全部目录的搜索结果",
     "searchPlaceholder": "搜索服务器",
     "searchLabel": "搜索服务器",
     "filter": "筛选",
@@ -6220,6 +6268,16 @@
     "pinFolder": "置顶文件夹",
     "unpinFolder": "取消置顶文件夹",
     "dissolveFolder": "解散文件夹"
+  },
+  "about": {
+    "subtitle": "游戏服务器管理平台",
+    "panelVersion": "面板版本",
+    "webVersion": "前端版本",
+    "copyVersion": "复制{{label}}",
+    "unavailable": "暂时无法获取",
+    "projectLicense": "查看 JianManager 的许可全文",
+    "thirdParty": "第三方开源许可",
+    "dependencies": "查找依赖包、版本、作者和许可证全文"
   },
   "licenses": {
     "entry": "开源协议",

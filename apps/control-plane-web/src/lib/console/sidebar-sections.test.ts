@@ -9,6 +9,7 @@
 import { describe, expect, it } from 'vitest'
 
 import {
+  DEFAULT_GROUP_MODE,
   FOLDER_PIN_HEAD_HEIGHT,
   FREE_FOLDER_HEIGHT,
   GROUP_HEAD_HEIGHT,
@@ -16,8 +17,10 @@ import {
   buildFreeLayoutLines,
   buildGroupTreeLines,
   buildSections,
+  buildUngroupedLines,
   canMergeGroupInto,
   canReparentGroup,
+  comparatorOf,
   firstNetworkByInstance,
   flattenSidebarLines,
   freeFolderBranchKey,
@@ -66,14 +69,14 @@ function makeGroup(id: number, name: string, parentId: number | null, members: n
 }
 
 describe('侧栏虚拟化行高常量', () => {
-  it('服务器行 56px、组头 26px、文件夹置顶分隔线 10px、自由模式文件夹头 28px', () => {
+  it('服务器行 56px、组头和自由文件夹头 32px、文件夹置顶分隔线 10px', () => {
     // 这些数字直接决定 `useVirtualRows` 的窗口计算：改动 CSS 行高时必须同步改这里，
     // 否则千行列表滚到底部会看到空白带（漂移累积）。
     // 56 = 名称行 14px + 信息行 12px + 指标行 12px + 上下内边距（实例卡片加高显示更多信息）。
     expect(SERVER_ROW_HEIGHT).toBe(56)
-    expect(GROUP_HEAD_HEIGHT).toBe(26)
+    expect(GROUP_HEAD_HEIGHT).toBe(32)
     expect(FOLDER_PIN_HEAD_HEIGHT).toBe(10)
-    expect(FREE_FOLDER_HEIGHT).toBe(28)
+    expect(FREE_FOLDER_HEIGHT).toBe(32)
   })
 })
 
@@ -83,6 +86,41 @@ describe('flattenSidebarLines', () => {
   const labels = { ungrouped: '未分组', pinned: '置顶' }
   const nodes = new Map([[1, 'node-main'], [2, 'node-east']])
   const nodeOrder = new Map([[1, 0], [2, 1]])
+
+  it('全部实例不分段，名称按数字自然排序，同名按编号决定顺序，不改动输入', () => {
+    const input = [
+      row(makeInstance(1, 'game-10', 2)),
+      row(makeInstance(3, 'game-2')),
+      row(makeInstance(2, 'game-2')),
+    ]
+    expect(DEFAULT_GROUP_MODE).toBe('node')
+    const sections = buildSections({
+      rows: input, mode: 'all', nodeLabelOf: nodes, nodeOrder, networkOf: new Map(), labels,
+    })
+    expect(sections).toMatchObject([{ key: 'all', label: '' }])
+    const lines = flattenSidebarLines({
+      mode: 'all', sections, treeLines: [], collapsedSections: { 'section:all': true },
+    })
+    expect(lines.map((line) => line.kind === 'server' && rowId(line.row))).toEqual([2, 3, 1])
+    expect(input.map(rowId)).toEqual([1, 3, 2])
+    for (const sort of ['created', 'status'] as const) {
+      expect([...input].sort(comparatorOf(sort)).map(rowId)).toEqual([2, 3, 1])
+    }
+  })
+
+  it('端口按数值升序，同端口按自然名称，未配置端口和收藏快照排最后', () => {
+    const input: PanelRow[] = [
+      row({ ...makeInstance(1, 'game-10'), serverPort: 25565 }),
+      row({ ...makeInstance(2, 'game-2'), serverPort: 25565 }),
+      row({ ...makeInstance(3, 'game-20'), serverPort: 8080 }),
+      row({ ...makeInstance(4, 'game-1'), serverPort: 0 }),
+      { kind: 'snapshot', snap: { id: 5, uuid: 'u-5', name: 'game-0', status: 'RUNNING', nodeId: 1 } },
+    ]
+    const sections = buildSections({
+      rows: input, mode: 'node', sort: 'port', nodeLabelOf: nodes, nodeOrder, networkOf: new Map(), labels,
+    })
+    expect(sections[0]?.rows.map(rowId)).toEqual([3, 2, 1, 5, 4])
+  })
 
   it('分段模式：每段先出组头再出该段的服务器行（不丢行、顺序一致）', () => {
     const sections = buildSections({
@@ -286,6 +324,86 @@ describe('flattenSidebarLines', () => {
     const instanceLines = treeLines.filter((line) => line.kind === 'instance')
     expect(instanceLines.map((line) => rowId(line.row))).toEqual([2, 1])
     expect(instanceLines.find((line) => rowId(line.row) === 1)?.node.id).toBe(12)
+  })
+
+  it('分组内只排序普通成员，置顶和组头顺序不变，只有成员的组也能折叠', () => {
+    const input = [
+      row({ ...makeInstance(1, 'game-10'), serverPort: 25564 }),
+      row(makeInstance(2, 'game-2')),
+      row(makeInstance(3, 'game-3')),
+      row(makeInstance(4, 'game-4')),
+    ]
+    const args = {
+      rows: input,
+      groupTree: [makeGroup(1, '乙', null, [2, 1, 3, 4]), makeGroup(2, '甲', null, [])],
+      folderPins: { '1': [4, 3] },
+    }
+    const tree = buildGroupTreeLines(args)
+    expect(tree.map((line) => line.key)).toEqual(['g:1', 'gpi:1:4', 'gpi:1:3', 'gph:1', 'gi:1:2', 'gi:1:1', 'g:2'])
+    expect(tree[0]).toMatchObject({ hasChildren: true, count: 4 })
+    expect(buildGroupTreeLines({ ...args, sort: 'port' }).map((line) => line.key))
+      .toEqual(['g:1', 'gpi:1:4', 'gpi:1:3', 'gph:1', 'gi:1:1', 'gi:1:2', 'g:2'])
+    expect(buildGroupTreeLines({ ...args, collapsedGroups: { 'igroup:1': true }, hideEmpty: true }))
+      .toMatchObject([{ key: 'g:1', count: 4, collapsed: true }])
+  })
+
+  it('多组成员进入指定目录后只在该子树内去重，保留其他目录的置顶关系', () => {
+    const groupTree = [
+      makeGroup(1, '甲', null, [1]),
+      makeGroup(2, '乙', null, [1]),
+      makeGroup(3, '乙的子目录', 2, [1]),
+    ]
+    const args = { rows, groupTree, folderPins: { '1': [1] } }
+    expect(buildGroupTreeLines({ ...args, focusId: 2 }).map(line => line.key)).toEqual(['g:3', 'gi:3:1'])
+    expect(buildGroupTreeLines(args).filter(line => line.kind === 'instance').map(line => line.key))
+      .toEqual(['gpi:1:1'])
+  })
+
+  it('聚焦组忽略祖先和自身折叠，直接成员不缩进，子组从根深度重新计算', () => {
+    const groupTree = [
+      makeGroup(1, '根', null, []),
+      makeGroup(2, '目标', 1, [1, 2]),
+      makeGroup(3, '下级', 2, []),
+      makeGroup(4, '末级', 3, [3]),
+      makeGroup(5, '无关', null, []),
+    ]
+    const args = { rows, groupTree, focusId: 2, folderPins: { '2': [2] }, hideEmpty: true }
+    const collapsedGroups = { 'igroup:1': true, 'igroup:2': true, 'igroup:3': true }
+    const treeLines = buildGroupTreeLines({ ...args, collapsedGroups })
+    expect(treeLines.map((line) => [line.key, line.depth])).toEqual([
+      ['gpi:2:2', -1], ['gph:2', -1], ['gi:2:1', -1], ['g:3', 0],
+    ])
+    const flat = flattenSidebarLines({ mode: 'groupTree', sections: [], treeLines })
+    expect(flat).toMatchObject([
+      { groupId: 2, indent: 0, pinScope: 'folder' },
+      { kind: 'folder-pin-head', depth: -1 },
+      { groupId: 2, indent: 0 },
+      { kind: 'group-branch', depth: 0, collapsed: true, count: 1 },
+    ])
+    expect(buildGroupTreeLines(args).slice(-2).map((line) => [line.key, line.depth]))
+      .toEqual([['g:4', 1], ['gi:4:3', 1]])
+    expect(buildGroupTreeLines({ ...args, focusId: 99 })).toEqual(buildGroupTreeLines({ ...args, focusId: null }))
+  })
+
+  it('未分组独立排序折叠，折叠组的成员不回流，孤立环中的实例仍可见', () => {
+    const groupTree = [
+      makeGroup(1, '父', null, []),
+      makeGroup(2, '子', 1, [1]),
+      makeGroup(3, '环', 3, [2]),
+    ]
+    const input = [rows[0]!, rows[1]!, row({ ...instances[2]!, serverPort: 8080 })]
+    const args = { rows: input, groupTree, sort: 'port' as const, label: labels.ungrouped }
+    const visible = buildUngroupedLines({ ...args, collapsedGroups: { 'igroup:1': true } })
+    expect(visible).toMatchObject([
+      { kind: 'section-head', branchKey: 'section:ungrouped:groupTree', label: '未分组', count: 2 },
+      { kind: 'server', row: input[2], indent: 0 },
+      { kind: 'server', row: input[1], indent: 0 },
+    ])
+    const collapsedGroups = { 'section:ungrouped:groupTree': true }
+    expect(buildUngroupedLines({ ...args, label: 'Ungrouped', collapsedGroups }))
+      .toMatchObject([{ kind: 'section-head', label: 'Ungrouped', count: 2, collapsed: true }])
+    expect(buildUngroupedLines({ ...args, rows: [rows[0]!] })).toEqual([])
+    expect(buildUngroupedLines({ ...args, groupTree: [] })[0]).toMatchObject({ count: 3 })
   })
 
   it('文件树的重复成员只显示一次，置顶与普通行共用相同的归属和计数', () => {

@@ -220,7 +220,7 @@ function ToolMoreMenu({ entries }: { entries: NavEntry[] }) {
       <DropdownMenuTrigger asChild>
         {/*
           用户指定：**纯三个点小图标**，不写字。位置由 `SidebarPreferences.moreMenu` 决定——
-          在「版本号 / 开源协议」那一行的正上方。`aria-label` 落在真按钮上（护栏要求）。
+          与主题、语言控件同行。`aria-label` 落在真按钮上（护栏要求）。
           22px 的小图标位由 className 定尺寸，故取 invisible+auto 不叠按钮盒。
         */}
         <Button

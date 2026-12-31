@@ -1,15 +1,16 @@
 // 视图已回迁应用侧（迁包已撤销）；本层只做平台配置取数/保存、客户端偏好（主题/语言）落盘与出站测试按钮接线。
-import { useState } from 'react'
+import { Activity, lazy, Suspense, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Link } from 'react-router'
-import { Sparkles } from 'lucide-react'
+import { useSearchParams } from 'react-router'
 import { toast } from 'sonner'
 import { useAuthStore } from '@/stores/auth'
+import { usePermissionsStore } from '@/stores/permissions'
 import { useThemeStore } from '@/stores/theme'
 import { changeLanguage } from '@/i18n'
 import { isPlatformAdmin } from '@/lib/shared/roles'
 import { useSettings, useUpdateSettings } from '@/api/settings'
-import type { SettingCategory } from '@/lib/settings/settings-form'
+import { settingsTabs, type SettingsTab } from '@/lib/settings/settings-form'
+import { ROUTE_CHUNKS } from '@/lib/shared/route-chunks'
 import { OutboundTestButton } from '@/components/nodes/OutboundTestButton'
 import { SettingsPageView } from '@/components/views/settings/SettingsPageView'
 import { InstanceMetricSettingsPanel } from '@/components/views/instances/InstanceMetricSettingsPanel'
@@ -18,6 +19,9 @@ import {
   writeInstanceMetricPreferences,
   type InstanceMetricPreferences,
 } from '@/lib/instances/instance-metric-prefs'
+
+const About = lazy(ROUTE_CHUNKS['/about'])
+const AssistantSettings = lazy(ROUTE_CHUNKS['/settings/ai'])
 
 /** 从 mutation 错误里取后端消息，缺省回落到兜底文案。 */
 function errMessage(err: unknown, fallback: string): string {
@@ -52,17 +56,32 @@ export default function SettingsPage() {
   const setTheme = useThemeStore((s) => s.setTheme)
   const motionLevel = useThemeStore((s) => s.motionLevel)
   const setMotionLevel = useThemeStore((s) => s.setMotionLevel)
-  const { data, isLoading, isError, refetch } = useSettings()
+  const admin = usePermissionsStore(s => s.loaded ? s.isPlatformAdmin : isPlatformAdmin(role))
+  const { data, isLoading, isError, refetch } = useSettings(admin)
   const update = useUpdateSettings()
 
-  /** 分类筛选：appearance 为客户端偏好，其余为平台配置分类。 */
-  const [category, setCategory] = useState<SettingCategory>('appearance')
+  const tabs = settingsTabs(admin)
+  const [params, setParams] = useSearchParams()
+  const requestedTab = params.get('tab')
+  const category = tabs.find(tab => tab === requestedTab) ?? 'appearance'
+  const [visitedAssistant, setVisitedAssistant] = useState(category === 'ai')
 
+  // 路由宿主按 pathname 重建。只记录当前标签，许可详情返回时也能回到原面板。
+  function selectTab(next: SettingsTab) {
+    // 深链进入时权限可能晚于首屏到达，离开助手时也记住已挂载的草稿。
+    if (category === 'ai' || next === 'ai') setVisitedAssistant(true)
+    const updated = new URLSearchParams(params)
+    if (next === 'appearance') updated.delete('tab')
+    else updated.set('tab', next)
+    setParams(updated, { replace: true, preventScrollReset: true })
+  }
+
+  const loading = <div role="status" className="p-4 text-sm text-muted-foreground">{t('common.loading')}</div>
   return (
     <SettingsPageView
-      isPlatformAdmin={isPlatformAdmin(role)}
+      categories={tabs}
       category={category}
-      onCategoryChange={setCategory}
+      onCategoryChange={selectTab}
       data={data}
       isLoading={isLoading}
       isError={isError}
@@ -108,18 +127,19 @@ export default function SettingsPage() {
           />
         )
       }
-      assistantEntry={
-        isPlatformAdmin(role) ? (
-          // AI 助手配置：多实体 CRUD，单独成页，不并入键值设置分类。
-          <Link
-            to="/settings/ai"
-            className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-sm text-muted-foreground transition-colors duration-hover ease-ios hover:bg-accent/70 hover:text-foreground"
-          >
-            <Sparkles className="size-4 shrink-0" />
-            {t('assistant.title', 'AI 助手')}
-          </Link>
-        ) : undefined
+      aboutPanel={
+        <Suspense fallback={loading}>
+          <About embedded />
+        </Suspense>
       }
+      assistantPanel={admin && (visitedAssistant || category === 'ai') && (
+        // 首次选择后保留提示词等独立草稿，切走时暂停隐藏面板的订阅。
+        <Activity mode={category === 'ai' ? 'visible' : 'hidden'}>
+          <Suspense fallback={loading}>
+            <AssistantSettings embedded />
+          </Suspense>
+        </Activity>
+      )}
     />
   )
 }

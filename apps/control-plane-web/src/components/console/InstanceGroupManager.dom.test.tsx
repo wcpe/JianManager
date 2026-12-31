@@ -9,6 +9,33 @@ import { server } from '@jianmanager/devmock/server'
 import { API } from '@jianmanager/devmock/api'
 
 describe('InstanceGroupManager', () => {
+  it('分组卡片识别未纳管进程与搭建、重建中的实例，保留实际原因并防止重复启动', async () => {
+    const base = { nodeId: 1, type: 'minecraft_java', role: 'backend', processType: 'daemon', status: 'STOPPED' }
+    server.use(
+      http.get(API('/instances'), () => HttpResponse.json([
+        { ...base, id: 1, name: 'external', runtimeDriftPid: 1234567 },
+        { ...base, id: 2, name: 'building', statusReason: '搭建中：下载核心' },
+        { ...base, id: 3, name: 'repairing', status: 'DAMAGED', statusReason: '重建中：恢复配置' },
+      ])),
+      http.get(API('/nodes'), () => HttpResponse.json([{ id: 1, name: 'host-1' }])),
+      http.get(API('/instance-groups'), () => HttpResponse.json([])),
+    )
+    loginMockUser()
+    renderWithProviders(<InstanceGroupManager />)
+
+    const grid = await screen.findByTestId('instance-group-grid')
+    const [external, building, repairing] = within(grid).getAllByTestId('instance-worktable-card')
+    expect(external).toHaveTextContent('未纳管进程')
+    expect(external).toHaveTextContent('PID 1234567')
+    expect(within(external!).queryByRole('button', { name: '启动' })).toBeNull()
+    expect(building).toHaveTextContent('搭建/重建进行中')
+    expect(building).toHaveTextContent('搭建中：下载核心')
+    expect(within(building!).getByRole('button', { name: '启动' })).toBeDisabled()
+    expect(repairing).toHaveTextContent('搭建/重建进行中')
+    expect(repairing).toHaveTextContent('重建中：恢复配置')
+    expect(within(grid).queryByTestId('instance-card-runtime')).toBeNull()
+  })
+
   it('允许把选中实例从当前分组移出', async () => {
     const user = userEvent.setup()
     let removed: { groupId: number; instanceIds: number[] } | null = null

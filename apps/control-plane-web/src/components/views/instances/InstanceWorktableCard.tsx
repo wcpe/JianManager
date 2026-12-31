@@ -74,7 +74,7 @@ export const CARD_IDENTITY_HEIGHT = 24
 /** 
  * 实例工作台卡（§4.5 运行实体范式）。
  * 内嵌资源（CPU/内存条 + 玩家/TPS）+ 呼吸灯（运行时脉动）+ 启停/重启按钮；点名进控制台工作区。
- * 仅运行态拉实时指标（原先在卡内惰性 enable），停机卡不轮询、资源显「--」。
+ * 仅运行态展示实时指标，停机卡展示启动配置或状态原因。
  *
  * 受控视图：不取数、不碰路由——三处「谁来做判断」的边界在此划清：
  * - **能力画像**（是否代理）由外壳判定后以 `isProxy` 注入，卡内不写死 `role === 'proxy'`；
@@ -344,8 +344,12 @@ export function InstanceWorktableCard({
         <div className="my-1 flex min-h-0 flex-1 flex-col justify-center overflow-hidden">
           <InstanceLifecycleStatus inst={inst} provisioning={provisioning} pendingAction={pendingAction} compact={Boolean(drift)} />
           {drift && (
-            <p className="line-clamp-2 text-xs leading-4 text-status-warning" data-testid="instance-card-extra">
-              {t('serverConsole.runtimeDriftDesc', { pid: drift.pid })}
+            <p
+              className="line-clamp-2 text-xs leading-4 text-status-warning"
+              data-testid="instance-card-extra"
+              title={t('serverConsole.runtimeDriftDesc', { pid: drift.pid })}
+            >
+              {t('serverConsole.runtimeDriftTitle')} · <span className="whitespace-nowrap tabular-nums">PID {drift.pid}</span>
             </p>
           )}
         </div>

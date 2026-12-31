@@ -14,6 +14,8 @@ describe('consoleTitleKey', () => {
     expect(consoleTitleKey('/agent-tokens')).toBe('nav.agentTokens')
     expect(consoleTitleKey('/mcp-activity')).toBe('nav.mcpActivity')
     expect(consoleTitleKey('/agent-call-logs')).toBe('nav.agentCallLogs')
+    expect(consoleTitleKey('/about')).toBe('nav.about')
+    expect(consoleTitleKey('/licenses')).toBe('licenses.title')
     expect(consoleTitleKey('/client-channels')).toBe('nav.clientChannels')
   })
 

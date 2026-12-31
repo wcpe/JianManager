@@ -23,11 +23,13 @@ void testI18n.use(initReactI18next).init({
   resources: {
     'zh-CN': {
       translation: {
+        header: { mobileNavigation: '导航' },
         nav: {
           overview: '总览',
           cluster: '服务器运维',
           monitoring: '监控',
           system: '系统',
+          servers: '服务器',
           instances: '全部服务器',
           nodes: '节点',
           auditSettings: '账户与审计',
@@ -118,11 +120,45 @@ describe('MobileConsoleNav（移动端底部导航受控视图）', () => {
     expect(nav.querySelector('[data-slot="mobile-nav-panel"]')).toBeNull()
   })
 
+  it('许可详情不在菜单中，仍激活平台管理并打开对应导航', async () => {
+    renderNav({ pathname: '/licenses', openRequest: 1 })
+    const panel = await screen.findByRole('dialog', { name: '系统' })
+    expect(within(panel).getByRole('link', { name: '平台设置' })).toBeVisible()
+    expect(screen.getByRole('button', { name: '系统' })).toHaveAttribute('aria-current', 'page')
+  })
+
   it('顶栏请求打开当前工作区面板。', async () => {
     renderNav({ openRequest: 1 })
     await waitFor(() => expect(screen.getByRole('dialog', { name: '总览' })).toBeInTheDocument())
     expect(screen.getByText('全部服务器')).toBeInTheDocument()
     expect(screen.getByText('节点')).toBeInTheDocument()
+  })
+
+  it('服务器页签仅在运维抽屉展示，重新打开后回到导航', async () => {
+    const user = userEvent.setup()
+    const view = (pathname: string, openRequest: number) => (
+      <I18nextProvider i18n={testI18n}>
+        <MobileConsoleNav
+          workspaces={workspaces}
+          pathname={pathname}
+          renderLink={renderLink}
+          openRequest={openRequest}
+          renderResourcePanel={(close) => <button onClick={close}>打开测试服</button>}
+        />
+      </I18nextProvider>
+    )
+    const { rerender } = render(view('/instances', 1))
+    await user.click(await screen.findByRole('tab', { name: '服务器' }))
+    expect(screen.queryByRole('link', { name: '全部服务器' })).toBeNull()
+    await user.click(screen.getByRole('button', { name: '打开测试服' }))
+    expect(screen.getByRole('dialog')).toHaveAttribute('data-state', 'closed')
+    rerender(view('/instances', 2))
+    await waitFor(() => expect(screen.getByRole('dialog')).toHaveAttribute('data-state', 'open'))
+    expect(screen.getByRole('tab', { name: '导航' })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByRole('link', { name: '全部服务器' })).toBeVisible()
+    rerender(view('/settings', 2))
+    expect(screen.queryByRole('tab', { name: '服务器' })).toBeNull()
+    expect(screen.getByRole('link', { name: '平台设置' })).toBeVisible()
   })
 
   it('路由切换晚于打开请求时，已打开的面板随当前工作区切换且不会重新弹出', async () => {

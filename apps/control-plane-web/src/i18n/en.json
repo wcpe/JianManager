@@ -703,6 +703,7 @@
     "expand": "Expand"
   },
   "nav": {
+    "about": "About",
     "platformHome": "Home",
     "aiAssistant": "AI Assistant",
     "servers": "Servers",
@@ -2262,6 +2263,7 @@
     "bootstrapBridgeUnavailable": "The plugin bridge is unavailable, so the probe cannot join the control plane."
   },
   "instances": {
+    "unknownStatus": "Unknown status",
     "dockerPermissionDenied": "The Worker cannot access Docker. Check the service account permissions or choose another launch mode.",
     "diagnosticDetails": "View diagnostic details",
     "migrationSubmitted": "Migration submitted for {{name}}. Follow the progress in Tasks.",
@@ -5571,6 +5573,7 @@
     "en": "English"
   },
   "header": {
+    "mobileNavigation": "Navigation",
     "mobileMenu": "Open navigation",
     "console": "Console",
     "searchPlaceholder": "Search servers / nodes / actions",
@@ -6051,6 +6054,51 @@
     "dragHint": "Drag to reorder, or move items between the two sections"
   },
   "sidebarResource": {
+    "states": {
+      "running": "Running",
+      "stopped": "Stopped",
+      "starting": "Starting",
+      "stopping": "Stopping",
+      "crashed": "Crashed",
+      "damaged": "Damaged",
+      "unknown": "Unknown",
+      "offline": "Node offline",
+      "unmanaged": "Unmanaged",
+      "pending": "Unconfirmed",
+      "failed": "Failed",
+      "startFailed": "Start failed",
+      "importing": "Importing",
+      "importFailed": "Import failed",
+      "provisioning": "Building",
+      "rebuilding": "Rebuilding",
+      "processing": "Pending"
+    },
+    "filterTransition": "In progress",
+    "lastRecord": "Last known",
+    "savedStatus": "Last known · {{status}}",
+    "searchFailed": "Could not load servers. Please try again.",
+    "pinnedElsewhere": "Members are shown in pins or another group.",
+    "modeAll": "All servers",
+    "modeAllHint": "One list across folders",
+    "modeGroupTreeHint": "Shared, nested folders",
+    "modeFreeHint": "Personal folders, manual order",
+    "modeNodeHint": "Group by host machine",
+    "modeNetworkHint": "Group by proxy network",
+    "modeTagHint": "Group by environment or tag",
+    "sortNameShort": "Name",
+    "sortPort": "By port",
+    "sortPortShort": "Port",
+    "sortCreatedShort": "Newest",
+    "sortStatusShort": "Issues first",
+    "sortManual": "Manual",
+    "sortManualHint": "Drag to reorder personal folders. Switch to All servers for automatic sorting.",
+    "clearFilters": "Clear status filters",
+    "goUp": "Up one level",
+    "rootFolder": "Root folder",
+    "folderPath": "Browse folder path",
+    "enterFolder": "Open folder {{name}}",
+    "emptyFolder": "No servers in this folder",
+    "globalResults": "Results from all folders",
     "searchPlaceholder": "Search servers",
     "searchLabel": "Search servers",
     "filter": "Filter",
@@ -6184,6 +6232,16 @@
     "pinFolder": "Pin folder",
     "unpinFolder": "Unpin folder",
     "dissolveFolder": "Dissolve folder"
+  },
+  "about": {
+    "subtitle": "Game server management platform",
+    "panelVersion": "Control plane version",
+    "webVersion": "Web version",
+    "copyVersion": "Copy {{label}}",
+    "unavailable": "Unavailable",
+    "projectLicense": "Read the JianManager license",
+    "thirdParty": "Third-party licenses",
+    "dependencies": "Find packages, versions, authors and license texts"
   },
   "licenses": {
     "entry": "Licenses",

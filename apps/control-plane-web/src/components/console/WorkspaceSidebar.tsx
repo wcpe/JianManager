@@ -24,7 +24,7 @@ import {
   useRemoveInstanceGroupMembers,
   useUpdateInstanceGroup,
 } from '@/api/instanceGroups'
-import { useNodes } from '@/api/nodes'
+import { useNodes, type NodeInfo } from '@/api/nodes'
 import { useSaveSidebarFreeLayout, useSidebarFreeLayout } from '@/api/sidebarFreeLayout'
 import { useTopology } from '@/api/topology'
 import { useConsoleStore } from '@/stores/console'
@@ -32,6 +32,7 @@ import { clampSidebarWidth } from '@/lib/console/sidebar-layout'
 import { usePermissionsStore } from '@/stores/permissions'
 import { useThemeStore } from '@/stores/theme'
 import { useDebounced } from '@/lib/hooks/use-debounced'
+import { usePhoneScreen } from '@/lib/hooks/use-narrow-workspace'
 import { recordRecentServer, type StorableInstance } from '@/lib/console/server-selection'
 import { firstNetworkByInstance } from '@/lib/console/sidebar-sections'
 import { buildInstanceConsolePath } from '@/lib/instances/instance-tab-preferences'
@@ -57,6 +58,11 @@ const RESOURCE_SEARCH_DEBOUNCE_MS = 300
  * 保留同路径的默认导出与零 props，调用点无需改动。
  */
 export default function WorkspaceSidebar() {
+  // 手机只在运维抽屉切到服务器时挂载资源面板，避免隐藏侧栏重复请求与监听快捷键。
+  return usePhoneScreen() ? null : <DesktopWorkspaceSidebar />
+}
+
+function DesktopWorkspaceSidebar() {
   const { activeWorkspace } = useWorkspaceNavigation()
   const collapsed = useConsoleStore((s) => s.sidebarCollapsed)
   const toggleSidebar = useConsoleStore((s) => s.toggleSidebar)
@@ -68,54 +74,110 @@ export default function WorkspaceSidebar() {
     const shell = document.querySelector('[data-slot="console-shell"]') as HTMLElement | null
     shell?.style.setProperty('--sidebar-expanded-width', `${clampSidebarWidth(sidebarWidth)}px`)
   }, [sidebarWidth])
-  const { pathname, search: locationSearch } = useLocation()
+  const { pathname } = useLocation()
   const navigate = useNavigate()
 
   const permNodes = usePermissionsStore((s) => s.nodes)
   const permAdmin = usePermissionsStore((s) => s.isPlatformAdmin)
   const permLoaded = usePermissionsStore((s) => s.loaded)
-  const canReadInstances = !permLoaded || permAdmin || permNodes.has('instance.read')
-  // 写操作门禁：分组维护 / 标签编辑走 instance.write；启停重启走 instance.operate。
-  const canWrite = usePermissionsStore((s) => s.hasPerm('instance.write'))
-  const canOperate = usePermissionsStore((s) => s.hasPerm('instance.operate'))
-  const collapsedGroups = useConsoleStore((s) => s.collapsedGroups)
-  const toggleGroup = useConsoleStore((s) => s.toggleGroup)
-
   // 底部偏好块的主题切换：与 ThemeSwitcher 接线层同一数据源。
   const colorTheme = useThemeStore((s) => s.colorTheme)
   const setColorTheme = useThemeStore((s) => s.setColorTheme)
   const themeMode = useThemeStore((s) => s.theme)
   const setThemeMode = useThemeStore((s) => s.setTheme)
 
+  const { data: aggregate } = useInstanceAggregate()
+  const { data: nodes } = useNodes()
+  const renderResourcePanel = useCallback(() => <WorkspaceSidebarResources nodes={nodes} />, [nodes])
+
+  // 注入面保持引用稳定，避免视图每次渲染都重建元素树。
+  // 链接激活态：`end` 为真时精确匹配（根路径等），否则前缀匹配——与视图的 end 判定一致。
+  const renderLink = useCallback<WorkspaceSidebarProps['renderLink']>(
+    ({ to, end, className, ariaCurrent, ariaLabel, title, children }) => {
+      const active = end ? pathname === to : pathname === to || pathname.startsWith(to + '/')
+      return (
+        <Link
+          to={to}
+          className={typeof className === 'function' ? className(active) : className}
+          aria-current={ariaCurrent}
+          aria-label={ariaLabel}
+          title={title}
+        >
+          {children}
+        </Link>
+      )
+    },
+    // 路径变化时重建，保证回调式 class 拿到最新激活态。
+    [pathname],
+  )
+  const onNavigate = useCallback((to: string) => navigate(to), [navigate])
+
+  return (
+    <WorkspaceSidebarView
+      collapsed={collapsed}
+      activeWorkspace={activeWorkspace}
+      data={{
+        instanceTotal: aggregate?.total,
+        nodes,
+      }}
+      permissions={{ nodes: permNodes, isPlatformAdmin: permAdmin, loaded: permLoaded }}
+      pathname={pathname}
+      renderLink={renderLink}
+      onNavigate={onNavigate}
+      renderResourcePanel={renderResourcePanel}
+      themeSwitcher={{
+        colorTheme,
+        theme: themeMode,
+        onColorThemeChange: setColorTheme,
+        onThemeChange: setThemeMode,
+      }}
+      // 语言切换：与 `/settings` 的「外观」共用同一个 `changeLanguage`（写 localStorage +
+      // 改 `<html lang>` + 切 i18n），不另造一份状态。
+      language={{ current: i18n.language, onChange: (lng) => changeLanguage(lng as 'zh' | 'en') }}
+      // 底部折叠/展开开关：顶栏那个在折叠态会卸载，这里必须是常驻出口。
+      onToggleSidebar={toggleSidebar}
+      // 侧栏宽度受控：store 持久化，拖动结束/键盘调整时提交。
+      sidebarWidth={sidebarWidth}
+      onSidebarWidthChange={setSidebarWidth}
+    />
+  )
+}
+
+/** 桌面侧栏和手机抽屉共用查询、权限与实例跳转逻辑。 */
+export function WorkspaceSidebarResources({ nodes, onOpened }: { nodes?: NodeInfo[]; onOpened?: () => void }) {
+  const { pathname, search: locationSearch } = useLocation()
+  const navigate = useNavigate()
+  const canReadInstances = usePermissionsStore(s => s.hasPerm('instance.read'))
+  // 写操作门禁：分组维护 / 标签编辑走 instance.write；启停重启走 instance.operate。
+  const canWrite = usePermissionsStore((s) => s.hasPerm('instance.write'))
+  const canOperate = usePermissionsStore((s) => s.hasPerm('instance.operate'))
+  const collapsedGroups = useConsoleStore((s) => s.collapsedGroups)
+  const toggleGroup = useConsoleStore((s) => s.toggleGroup)
+
   // 资源面板的搜索：输入态即时反馈，落定值经防抖后才进服务端 q（护栏：千级走服务端搜索）。
   const [resourceQuery, setResourceQuery] = useState('')
   const debouncedQuery = useDebounced(resourceQuery, RESOURCE_SEARCH_DEBOUNCE_MS)
 
-  const { data: aggregate } = useInstanceAggregate()
-  const { data: nodes } = useNodes()
   const { data: topology } = useTopology()
 
-  /** 
-   * 侧栏实例窗口：**服务端搜索**（有界前 N 台 + 截断提示），不做本地全量列举。
-   *
-   * 分组维度不再走 `groupId` 参数：侧栏的「分组方式」是在**已加载窗口内**按维度分段展示
-   * （与列表分组同口径），而不是把窗口替换成某个分组的子集。
-   */
-  const { data: search } = useInstanceSearch(
+  const [folderId, setFolderId] = useState<number | null>(null)
+  const groups = useInstanceGroups({ enabled: canReadInstances })
+  const groupTree = groups.data
+  const folder = groupTree?.find(group => group.id === folderId)
+  // 进入文件夹才按子树取一页。全局搜索不受当前文件夹限制，清空后重新使用该子树的缓存。
+  const keyword = debouncedQuery.trim()
+  const { data: search, isPlaceholderData, isLoading, isError } = useInstanceSearch(
     {
       page: 1,
       pageSize: RESOURCE_PANEL_INSTANCE_LIMIT,
       sort: 'name',
       order: 'asc',
-      ...(debouncedQuery ? { q: debouncedQuery } : {}),
+      ...(keyword ? { q: keyword } : folder ? { instanceGroupId: folder.id } : {}),
     },
     canReadInstances,
   )
 
   const networkOf = useMemo(() => firstNetworkByInstance(topology?.networks ?? []), [topology])
-
-  // 按分组的方式：后端组织分组树（`GET /instance-groups`，一次请求、无 per-group N+1）。
-  const { data: groupTree } = useInstanceGroups({ enabled: canReadInstances })
 
   // 自由模式个人布局（`GET /sidebar/free-layout`）；无记录时视为空布局。
   const { data: freeLayout, isError: layoutError, refetch: refetchLayout } = useSidebarFreeLayout(canReadInstances)
@@ -188,96 +250,35 @@ export default function WorkspaceSidebar() {
       // 从侧栏进入同样计入「最近打开」（与选择器/直接路由同一入口）。
       recordRecentServer(inst)
       navigate(buildInstanceConsolePath(inst.id, pathname, locationSearch))
+      onOpened?.()
     },
-    [navigate, pathname, locationSearch],
+    [navigate, pathname, locationSearch, onOpened],
   )
   const activeInstanceId = useMemo(() => activeInstanceIdFromPath(pathname), [pathname])
 
-  // 注入面保持引用稳定，避免视图每次渲染都重建元素树。
-  // 链接激活态：`end` 为真时精确匹配（根路径等），否则前缀匹配——与视图的 end 判定一致。
-  const renderLink = useCallback<WorkspaceSidebarProps['renderLink']>(
-    ({ to, end, className, ariaCurrent, ariaLabel, title, children }) => {
-      const active = end ? pathname === to : pathname === to || pathname.startsWith(to + '/')
-      return (
-        <Link
-          to={to}
-          className={typeof className === 'function' ? className(active) : className}
-          aria-current={ariaCurrent}
-          aria-label={ariaLabel}
-          title={title}
-        >
-          {children}
-        </Link>
-      )
-    },
-    // 路径变化时重建，保证回调式 class 拿到最新激活态。
-    [pathname],
-  )
-  const onNavigate = useCallback((to: string) => navigate(to), [navigate])
-  const renderResourcePanel = useCallback(
-    () => (
-      <SidebarResourcePanel
-        instances={canReadInstances ? (search?.items ?? []) : []}
-        nodes={nodes ?? []}
-        query={resourceQuery}
-        onQueryChange={setResourceQuery}
-        loadedCount={search?.items?.length ?? 0}
-        totalCount={search?.total}
-        onOpen={openFromPanel}
-        networkOf={networkOf}
-        groupTree={groupTree ?? []}
-        freeLayout={canReadInstances && !layoutError ? freeLayout : undefined}
-        onRetryFreeLayout={canReadInstances && layoutError ? retryLayout : undefined}
-        onSaveFreeLayout={saveFreeLayout}
-        activeInstanceId={activeInstanceId}
-        actions={resourceActions}
-      />
-    ),
-    [
-      canReadInstances,
-      search,
-      nodes,
-      resourceQuery,
-      openFromPanel,
-      networkOf,
-      groupTree,
-      freeLayout,
-      layoutError,
-      retryLayout,
-      saveFreeLayout,
-      activeInstanceId,
-      resourceActions,
-    ],
-  )
+  // 收藏快照保存在本机，失去读取权限后也不能渲染旧名称和上次状态。
+  if (!canReadInstances) return null
 
   return (
-    <WorkspaceSidebarView
-      collapsed={collapsed}
-      activeWorkspace={activeWorkspace}
-      data={{
-        instanceTotal: aggregate?.total,
-        nodes,
-      }}
-      permissions={{ nodes: permNodes, isPlatformAdmin: permAdmin, loaded: permLoaded }}
-      pathname={pathname}
-      renderLink={renderLink}
-      onNavigate={onNavigate}
-      renderResourcePanel={renderResourcePanel}
-      appVersion={__APP_VERSION__}
-      themeSwitcher={{
-        colorTheme,
-        theme: themeMode,
-        onColorThemeChange: setColorTheme,
-        onThemeChange: setThemeMode,
-      }}
-      // 语言切换：与 `/settings` 的「外观」共用同一个 `changeLanguage`（写 localStorage +
-      // 改 `<html lang>` + 切 i18n），不另造一份状态。
-      language={{ current: i18n.language, onChange: (lng) => changeLanguage(lng as 'zh' | 'en') }}
-      // 底部折叠/展开开关：顶栏那个在折叠态会卸载，这里必须是常驻出口。
-      onToggleSidebar={toggleSidebar}
-      // 侧栏宽度受控：store 持久化，拖动结束/键盘调整时提交。
-      sidebarWidth={sidebarWidth}
-      onSidebarWidthChange={setSidebarWidth}
+    <SidebarResourcePanel
+      instances={search?.items ?? []}
+      nodes={nodes ?? []}
+      query={resourceQuery}
+      onQueryChange={setResourceQuery}
+      folderFocus={{ id: folder?.id ?? null, onChange: setFolderId }}
+      pending={isLoading || isPlaceholderData || resourceQuery.trim() !== keyword}
+      searchFailed={isError && !search}
+      loadedCount={search?.items?.length ?? 0}
+      totalCount={search?.total}
+      onOpen={openFromPanel}
+      networkOf={networkOf}
+      groupTree={groupTree ?? []}
+      groupState={!groupTree && groups.isError ? 'failed' : groups.isLoading ? 'pending' : 'ready'}
+      freeLayout={layoutError ? undefined : freeLayout}
+      onRetryFreeLayout={layoutError ? retryLayout : undefined}
+      onSaveFreeLayout={saveFreeLayout}
+      activeInstanceId={activeInstanceId}
+      actions={resourceActions}
     />
   )
 }

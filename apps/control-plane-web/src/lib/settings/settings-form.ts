@@ -10,17 +10,17 @@ export interface DraftDiffItem {
 }
 
 /** 设置分类：appearance 为客户端偏好，其余为平台配置。 */
-export type SettingCategory =
-  | 'appearance'
-  | 'logging'
-  | 'logAcquisition'
-  | 'runtime'
-  | 'policy'
-  | 'network'
-  | 'traffic'
-  | 'backup'
-  | 'email'
-  | 'security'
+const SETTING_CATEGORIES = [
+  'appearance', 'logging', 'logAcquisition', 'runtime', 'policy', 'network', 'traffic', 'backup', 'email', 'security',
+] as const
+export type SettingCategory = typeof SETTING_CATEGORIES[number]
+
+// 独立面板参与标签导航，不参与平台配置键的归类和保存。
+export type SettingsTab = SettingCategory | 'ai' | 'about'
+
+export function settingsTabs(admin: boolean): SettingsTab[] {
+  return admin ? [...SETTING_CATEGORIES, 'ai', 'about'] : ['appearance', 'about']
+}
 
 /** 
  * MC 直探（SLP/Query）超时上界，毫秒。

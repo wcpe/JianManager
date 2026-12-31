@@ -14,6 +14,8 @@ describe('matchRouteKey：具体路径 → 路由表键', () => {
   it('静态路径精确命中', () => {
     expect(matchRouteKey('/instances')).toBe('/instances')
     expect(matchRouteKey('/audit')).toBe('/audit')
+    expect(matchRouteKey('/about')).toBe('/about')
+    expect(matchRouteKey('/licenses')).toBe('/licenses')
     expect(matchRouteKey('/')).toBe('/')
   })
 

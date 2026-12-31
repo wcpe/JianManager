@@ -418,6 +418,19 @@ describe('SidebarResourcePanel 实例右键菜单', () => {
     if (status === 'RUNNING') expect(menu.getByTestId('sidebar-row-menu-stop')).not.toHaveAttribute('data-disabled')
   })
 
+  it.each([
+    ['STOPPED', 'start'],
+    ['RUNNING', 'restart'],
+  ])('旧实例没有生命周期记录时，离线节点仍禁用侧栏 %s 对应的 %s 操作', async (status, action) => {
+    renderPanel({
+      nodes: nodes.map(node => ({ ...node, status: 0 })),
+      instances: [makeInstance(7, 'offline-legacy', { status })],
+    })
+    fireEvent.contextMenu(screen.getByTestId('sidebar-resource-row'))
+    const menu = await waitForMenu()
+    expect(within(menu).getByTestId('sidebar-row-menu-' + action)).toHaveAttribute('data-disabled')
+  })
+
   it('侧栏重启确认期间收到待核对状态，不再发出重启', async () => {
     const user = userEvent.setup()
     const { actions, props } = panelProps()
@@ -992,6 +1005,7 @@ describe('SidebarResourcePanel 实例卡片与置顶增强', () => {
     fireEvent.dragStart(pinRow, { dataTransfer: startDt })
     expect(startDt.getData(SERVER_DRAG_MIME)).toBe('7')
     expect(startDt.getData(PIN_SCOPE_DRAG_MIME)).toBe('folder:102')
+    expect(startDt.effectAllowed).toBe('copyMove')
     const list = screen
       .getByTestId('sidebar-resource-panel')
       .querySelector('[data-slot="sidebar-resource-list"]') as HTMLElement
@@ -1051,6 +1065,17 @@ describe('SidebarResourcePanel 实例卡片与置顶增强', () => {
     expect(screen.getByTestId('sidebar-folder-pin-head-103')).toBeInTheDocument()
     expect(within(screen.getByTestId('sidebar-group-row-102')).getByText('0')).toBeInTheDocument()
     expect(within(screen.getByTestId('sidebar-group-row-103')).getByText('1')).toBeInTheDocument()
+  })
+
+  it('拖动分组落在实例上不应误移到根目录', () => {
+    localStorage.setItem('jm.sidebar.groupMode', 'groupTree')
+    const groupTree = [makeGroup(100, '集群', null, [7]), makeGroup(101, '大区', 100, [])]
+    const { actions } = renderPanel({ groupTree })
+    const dt = makeDataTransfer({ [GROUP_DRAG_MIME]: '101' })
+    const row = screen.getByTestId('sidebar-resource-row')
+    fireEvent.dragOver(row, { dataTransfer: dt })
+    fireEvent.drop(row, { dataTransfer: dt })
+    expect(actions.onUpdateGroup).not.toHaveBeenCalled()
   })
 
   it('拖分组到列表空白根区域：仍按 GROUP_DRAG_MIME 移回根分组', async () => {
@@ -1281,7 +1306,7 @@ describe('SidebarResourcePanel 自由模式', () => {
       expect.stringContaining('survival-01'),
     ])
     const folder = screen.getByTestId('sidebar-free-folder-row-f1')
-    expect(folder.className).toContain('h-[28px]')
+    expect(folder.className).toContain('h-8')
     expect(folder).toHaveTextContent('常用')
     expect(screen.getByTestId('sidebar-free-folder-count-f1')).toHaveTextContent('1')
   })
@@ -1363,6 +1388,22 @@ describe('SidebarResourcePanel 自由模式', () => {
       { type: 'instance', instanceId: 7 },
       { type: 'instance', instanceId: 8 },
     ])
+  })
+
+  it('文件夹成员中间落点仅调整顺序，不从原目录移出或另建文件夹', async () => {
+    const layout: SidebarFreeLayout = {
+      version: 1,
+      root: [{ type: 'folder', id: 'f1', name: '常用', items: [7, 8, 9], pinned: [] }],
+    }
+    const { onSaveFreeLayout } = renderFreePanel({ layout })
+    const [target, , source] = screen.getAllByTestId('sidebar-resource-row')
+    mockRect(target!, 0, 56)
+    fireEvent.dragStart(source!, { dataTransfer: makeDataTransfer() })
+    firePointerDragEvent('dragover', target!, { dataTransfer: freeInstanceTransfer(9), clientY: 24 })
+    expect(target).toHaveAttribute('data-drop-pos', 'before')
+    firePointerDragEvent('drop', target!, { dataTransfer: freeInstanceTransfer(9), clientY: 24 })
+    await waitFor(() => expect(onSaveFreeLayout).toHaveBeenCalledOnce())
+    expect(onSaveFreeLayout.mock.calls[0]?.[0].root).toMatchObject([{ id: 'f1', items: [9, 7, 8] }])
   })
 
   it('实例拖到文件夹行主体：高亮并追加进入该文件夹', async () => {
@@ -1900,5 +1941,162 @@ describe('侧栏个人布局持久化与操作门控', () => {
     expect(JSON.parse(localStorage.getItem(FAVORITES_KEY) ?? '[]')).toEqual(favorites)
     expect(JSON.parse(localStorage.getItem(FOLDER_PINS_KEY) ?? '{}')).toEqual(pins)
     expect(localStorage.getItem('jm.sidebar.groupMode')).toBeNull()
+  })
+})
+
+describe('运维侧栏文件夹导航', () => {
+  const instances = [
+    makeInstance(7, 'zone-10', { serverPort: 25001 }),
+    makeInstance(8, 'zone-2', { serverPort: 25002 }),
+    makeInstance(9, 'outside'),
+  ]
+  const groupTree = [
+    makeGroup(1, 'network', null),
+    makeGroup(2, 'region', 1),
+    makeGroup(3, 'survival', 2, [7, 8]),
+  ]
+  beforeEach(() => localStorage.setItem('jm.sidebar.groupMode', 'groupTree'))
+
+  it('目录内自然排序，保留未分组实例，叶子文件夹可折叠', async () => {
+    const user = userEvent.setup()
+    const { actions } = renderPanel({ instances, groupTree })
+    const names = () => screen.getAllByTestId('sidebar-resource-row')
+      .map(row => within(row).getByText(/^(outside|zone-\d+)$/).textContent)
+    expect(names()).toEqual(['zone-2', 'zone-10', 'outside'])
+    await user.click(screen.getByRole('button', { name: '筛选与排序' }))
+    await user.click(await screen.findByRole('menuitemradio', { name: '按端口' }))
+    expect(names()).toEqual(['zone-10', 'zone-2', 'outside'])
+    expect(screen.getByText(':25001')).toBeVisible()
+    expect(localStorage.getItem('jm.sidebar.sortMode')).toBe('port')
+    await user.click(screen.getByText('survival'))
+    expect(actions.onToggleGroupCollapsed).toHaveBeenCalledWith('igroup:3')
+  })
+
+  it('可以单独打开深层目录、逐级返回或跳到根，浏览不改组织关系', async () => {
+    const user = userEvent.setup()
+    const { actions } = renderPanel({ instances, groupTree })
+    await user.click(screen.getByRole('button', { name: '进入文件夹 survival' }))
+    expect(screen.getByText('zone-2')).toBeVisible()
+    expect(screen.queryByText('outside')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('sidebar-group-row-1')).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: '返回上级' }))
+    expect(screen.getByTestId('sidebar-group-row-3')).toBeVisible()
+    await user.click(screen.getByRole('button', { name: '切换目录' }))
+    await user.click(await screen.findByRole('menuitem', { name: '根目录' }))
+    expect(screen.getByText('outside')).toBeVisible()
+    expect(actions.onToggleGroupCollapsed).not.toHaveBeenCalled()
+  })
+
+  it.each(['pending', 'failed'] as const)('组树 %s 时不会把所有服务器当作未分组，也不能误建根目录', groupState => {
+    renderPanel({ instances, groupTree: [], groupState })
+    expect(screen.queryByText('未分组')).not.toBeInTheDocument()
+    expect(screen.queryByText('zone-2')).not.toBeInTheDocument()
+    expect(screen.getByTestId('sidebar-resource-new-group')).toBeDisabled()
+  })
+
+  it('窗口之外有成员时显示实际数量，点击目录直接进入，状态过滤不显示未命中的文件夹', async () => {
+    const user = userEvent.setup()
+    const onChange = vi.fn()
+    renderPanel({
+      instances: [instances[2]!], loadedCount: 1, totalCount: 101,
+      groupTree, folderFocus: { id: null, onChange },
+    })
+    const folder = screen.getByTestId('sidebar-group-row-3')
+    expect(within(folder).getByText('2')).toBeVisible()
+    await user.click(within(folder).getByText('survival'))
+    expect(onChange).toHaveBeenCalledWith(3)
+    await user.click(screen.getByRole('button', { name: '筛选与排序' }))
+    await user.click(await screen.findByRole('menuitemcheckbox', { name: '异常' }))
+    expect(screen.queryByTestId('sidebar-group-row-3')).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: '清除状态筛选' }))
+    expect(screen.getByTestId('sidebar-group-row-3')).toBeVisible()
+  })
+
+  it('搜索直接显示折叠目录内的匹配实例，清空后恢复折叠态', async () => {
+    const user = userEvent.setup()
+    const { props } = panelProps({ instances, groupTree, actions: makeActions({ collapsedGroups: { 'igroup:1': true } }) })
+    function SearchPanel() {
+      const [q, setQ] = useState('zone-2')
+      return <SidebarResourcePanel {...props} instances={instances.filter(i => i.name.includes(q))} query={q} onQueryChange={setQ} />
+    }
+    renderWithProviders(<SearchPanel />)
+    expect(screen.getByText('zone-2')).toBeVisible()
+    expect(screen.queryByText('network')).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: '清空搜索' }))
+    expect(screen.getByTestId('sidebar-group-row-1')).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByText('zone-2')).not.toBeInTheDocument()
+  })
+})
+
+describe('侧栏实例运行状态', () => {
+  it.each([
+    ['RUNNING', '运行中'],
+    ['STOPPED', '已关机'],
+    ['STARTING', '开机中'],
+    ['STOPPING', '关机中'],
+    ['CRASHED', '已崩溃'],
+    ['DAMAGED', '已损毁'],
+    ['UNRECOGNIZED', '状态未知'],
+  ])('%s 始终有文字提示，不依赖悬停', (status, text) => {
+    renderPanel({ instances: [makeInstance(7, 'example-1', { status })] })
+    const card = within(screen.getByTestId('sidebar-resource-row'))
+    expect(card.getByTestId('sidebar-instance-status')).toHaveTextContent(text)
+    if (status !== 'RUNNING') {
+      expect(card.queryByText('暂无实时指标')).toBeNull()
+      expect(card.getByTestId('sidebar-row-metrics')).toHaveTextContent('25572')
+    }
+  })
+
+  it('当前筛选只命中置顶卡片时不重复显示空结果', async () => {
+    const user = userEvent.setup()
+    localStorage.setItem(FAVORITES_KEY, JSON.stringify([favoriteSeed(7, 'lobby-01')]))
+    renderPanel()
+    await user.click(screen.getByRole('button', { name: '筛选与排序' }))
+    await user.click(await screen.findByRole('menuitemcheckbox', { name: '运行中' }))
+    expect(screen.getByTestId('sidebar-pinned-row')).toBeVisible()
+    expect(screen.queryByText('没有匹配的服务器')).not.toBeInTheDocument()
+  })
+
+  it('已确认停止时不再显示残留的待核对状态', () => {
+    renderPanel({ instances: [makeInstance(7, 'stopped', {
+      status: 'STOPPED', statusReason: '操作结果待确认，等待心跳',
+      lifecycle: { business: 'exited', wrapper: 'exited', connected: false, autoRestart: false, checkedAtMs: 1, confirmedAtMs: 1 },
+    })] })
+    const row = screen.getByTestId('sidebar-resource-row')
+    expect(row).toHaveTextContent('已关机')
+    expect(row).not.toHaveTextContent('待确认')
+  })
+
+  it('节点失联时标明最后的进程状态，不能继续展示旧人数', () => {
+    renderPanel({
+      instances: [makeInstance(7, 'offline-1', { status: 'CRASHED' })],
+      nodes: nodes.map(node => ({ ...node, status: 0 })),
+    })
+    const row = within(screen.getByTestId('sidebar-resource-row'))
+    expect(row.getByTestId('sidebar-instance-status')).toHaveTextContent('节点离线')
+    expect(row.getByTestId('sidebar-row-metrics')).toHaveTextContent('上次状态 · 已崩溃')
+  })
+
+  it('损毁和普通关机不混淆，悬停卡和筛选保持一致', async () => {
+    const user = userEvent.setup()
+    renderPanel({ instances: [
+      makeInstance(7, 'broken', { status: 'DAMAGED', statusReason: '服务端文件缺失' }),
+      makeInstance(8, 'rest', { status: 'STOPPED' }),
+    ] })
+    await user.click(screen.getByRole('button', { name: '筛选与排序' }))
+    await user.click(await screen.findByRole('menuitemcheckbox', { name: '异常' }))
+    expect(screen.queryByText('rest')).toBeNull()
+    expect(screen.getByText('服务端文件缺失')).toBeVisible()
+    await user.hover(screen.getByText('broken'))
+    expect(await screen.findByTestId('sidebar-resource-peek')).toHaveTextContent('已损毁')
+  })
+
+  it('窗口外置顶只展示上次记录，也不请求实时指标', () => {
+    localStorage.setItem(FAVORITES_KEY, JSON.stringify([{ ...favoriteSeed(88, 'archive'), status: 'CRASHED' }]))
+    renderPanel()
+    const pinned = within(screen.getByTestId('sidebar-pinned-row'))
+    expect(pinned.getByTestId('sidebar-instance-status')).toHaveTextContent('已崩溃')
+    expect(pinned.getByText('上次记录')).toBeVisible()
+    expect(pinned.queryByText('暂无实时指标')).toBeNull()
   })
 })

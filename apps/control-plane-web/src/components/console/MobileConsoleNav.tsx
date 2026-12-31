@@ -1,10 +1,11 @@
 import { NavLink, useLocation } from 'react-router'
 import { MobileConsoleNav as MobileConsoleNavView } from '@/components/views/console/MobileConsoleNav'
-import { useAuthStore } from '@/stores/auth'
+import { useNodes } from '@/api/nodes'
+import { usePhoneScreen } from '@/lib/hooks/use-narrow-workspace'
 import { usePermissionsStore } from '@/stores/permissions'
 import { useConsoleStore } from '@/stores/console'
 import { useWorkspaceNavigation } from '@/components/console/use-workspace-navigation'
-import { workspacesForPermissions, workspacesForRole } from '@/lib/console/workspace-navigation'
+import { WorkspaceSidebarResources } from './WorkspaceSidebar'
 
 /** 
  * 手机端底部导航的应用接线层。
@@ -14,14 +15,11 @@ import { workspacesForPermissions, workspacesForRole } from '@/lib/console/works
  * 保留同路径的默认导出与零 props，调用点无需改动。
  */
 export default function MobileConsoleNav() {
-  const role = useAuthStore((s) => s.role)
-  const permNodes = usePermissionsStore((s) => s.nodes)
-  const permAdmin = usePermissionsStore((s) => s.isPlatformAdmin)
-  const permLoaded = usePermissionsStore((s) => s.loaded)
-  const workspaces = permLoaded ? workspacesForPermissions(permNodes, permAdmin) : workspacesForRole(role)
+  const { workspaces, goToWorkspace } = useWorkspaceNavigation()
+  const phone = usePhoneScreen()
+  const canReadInstances = usePermissionsStore((s) => s.hasPerm('instance.read'))
   const { pathname } = useLocation()
   const mobileNavRequest = useConsoleStore((s) => s.mobileNavRequest)
-  const { goToWorkspace } = useWorkspaceNavigation()
 
   return (
     <MobileConsoleNavView
@@ -29,6 +27,7 @@ export default function MobileConsoleNav() {
       pathname={pathname}
       openRequest={mobileNavRequest}
       onWorkspaceChange={goToWorkspace}
+      renderResourcePanel={phone && canReadInstances ? (close) => <MobileServers onOpened={close} /> : undefined}
       renderLink={({ to, end, className, ariaCurrent, ariaLabel, title, onClick, children }) => (
         <NavLink
           to={to}
@@ -44,4 +43,9 @@ export default function MobileConsoleNav() {
       )}
     />
   )
+}
+
+function MobileServers({ onOpened }: { onOpened: () => void }) {
+  const { data: nodes } = useNodes()
+  return <WorkspaceSidebarResources nodes={nodes} onOpened={onOpened} />
 }

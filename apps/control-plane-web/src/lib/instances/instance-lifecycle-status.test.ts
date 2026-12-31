@@ -4,6 +4,17 @@ import { canRunBatchAction } from './instance-batch'
 import { instanceLifecycleControls, instanceLifecyclePresentation, isProvisioningInstance } from './instance-lifecycle-status'
 
 describe('instanceLifecyclePresentation', () => {
+  it('没有生命周期记录时，节点离线不等于有待确认的操作', () => {
+    expect(instanceLifecycleControls({ status: 'DAMAGED' }, true).pending).toBe(false)
+    expect(instanceLifecycleControls({ status: 'STOPPED', lifecycle: { inFlight: true } }, true).pending).toBe(true)
+  })
+
+  it('未识别的进程状态不当作关机', () => {
+    expect(instanceLifecyclePresentation({ status: 'UNRECOGNIZED' })).toMatchObject({
+      labelKey: 'instances.unknownStatus', tone: 'neutral', kind: 'notice',
+    })
+  })
+
   it('目录内仍有未纳管进程时普通、批量启动均需等待接管', () => {
     const row = { status: 'STOPPED', runtimeDriftPid: 42 }
     expect(instanceLifecycleControls(row).start).toBe(false)

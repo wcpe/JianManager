@@ -130,6 +130,12 @@ export function instanceLifecyclePresentation(
   if (inst.status === 'CRASHED' || inst.status === 'DAMAGED') {
     return { ...base, kind: 'failed', tone: 'danger', detail, transitioning: false }
   }
+  if (inst.status !== 'RUNNING' && inst.status !== 'STOPPED') {
+    return {
+      kind: 'notice', tone: 'neutral', transitioning: false, labelKey: 'instances.unknownStatus',
+      labelFallback: '状态未知', detail: detail || inst.status,
+    }
+  }
   if (detail) return { ...base, kind: 'notice', tone: 'warning', detail, transitioning: false }
   if (inst.status === 'RUNNING') return { ...base, kind: 'running', tone: 'success', detail: '', transitioning: false }
   return { ...base, kind: 'stopped', tone: 'neutral', detail: '', transitioning: false }

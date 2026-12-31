@@ -16,6 +16,8 @@ import { useVirtualRows } from '@/lib/shared/virtual-list'
 import { useCardColumns } from '@/lib/hooks/use-card-columns'
 import type { InstanceGroupNode } from '@/lib/instances/instance-group'
 import { groupPathOf } from '@/lib/instances/instance-group-path'
+import { isProvisioningInstance } from '@/lib/instances/instance-lifecycle-status'
+import { runtimeDriftOf } from '@/lib/runtime-assets/runtime-drift'
 import { InstanceWorktableCard } from '@/components/views/instances/InstanceWorktableCard'
 import type { InstanceWorktableCardInstanceView } from '@/components/views/instances/InstanceWorktableCard'
 // 卡片行高与行盒口径：与 InstancesPage 卡片视图共用同一组导出常量（原先此处本地抄了一份 244，
@@ -227,6 +229,8 @@ export function InstanceGroupManager({
                       inst={inst}
                       nodeName={nodeNameOf(inst.nodeId)}
                       nodeHost={nodeHostOf?.(inst.nodeId)}
+                      provisioning={isProvisioningInstance(inst)}
+                      drift={runtimeDriftOf(inst)}
                       selected={selectedIds.includes(inst.id)}
                       selecting={selectedIds.length > 0}
                       selectionLabel={t('instanceGroups.selectInstance', { name: inst.name })}

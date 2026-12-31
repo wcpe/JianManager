@@ -55,6 +55,7 @@ import type {
  * 编辑已配置的 stored 供应商时密钥框留空即表示保留——视图不读也拿不到原值。
  */
 export interface AssistantSettingsViewProps {
+  embedded?: boolean
   isPlatformAdmin: boolean
   providers?: AssistantProvider[]
   models?: AssistantModel[]
@@ -371,6 +372,7 @@ function probeHintText(code: string | undefined, t: (k: string, fb: string) => s
 
 /** AI 助手配置页。 */
 export function AssistantSettingsView({
+  embedded = false,
   isPlatformAdmin,
   providers,
   models,
@@ -564,13 +566,8 @@ export function AssistantSettingsView({
   }
 
 
-  return (
-    <PageShell data-page="assistant-settings">
-      <PageHeader
-        title={t('assistant.title', 'AI 助手')}
-        description={t('assistant.subtitle', '配置模型供应商、模型与默认模型。')}
-      />
-
+  const content = (
+    <>
       {!isPlatformAdmin ? (
         // 文案必须放进 AlertDescription：Alert 根节点是 grid-cols-[0_1fr]，
         // 直接把文本塞在根上会落进宽度为 0 的第一列，中文因此一字一行竖排
@@ -1500,6 +1497,23 @@ export function AssistantSettingsView({
           </DialogFooter>
         </DialogContent>
       </Dialog>
+    </>
+  )
+  if (embedded) {
+    return (
+      <section data-slot="assistant-settings-content" className="min-w-0 space-y-3">
+        <h2 className="text-sm font-semibold">{t('assistant.title')}</h2>
+        {content}
+      </section>
+    )
+  }
+  return (
+    <PageShell data-page="assistant-settings">
+      <PageHeader
+        title={t('assistant.title', 'AI 助手')}
+        description={t('assistant.subtitle', '配置模型供应商、模型与默认模型。')}
+      />
+      {content}
     </PageShell>
   )
 }

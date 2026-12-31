@@ -36,7 +36,7 @@ test.describe('运维控制台布局（mock 模式真浏览器）', () => {
     await expect(sidebar.getByRole('link', { name: /^服务器/ })).toBeVisible()
     await expect(sidebar.getByRole('link', { name: /^节点/ })).toBeVisible()
     // 【为何不再断言「网络拓扑」链接】拓扑/群组归在「群组与工作台」分组，该分组
-    // 不落在侧栏的服务器运维快捷区（实测侧栏链接只有 首页 / 服务器 / 节点 / 开源协议）。
+    // 不落在侧栏的服务器运维快捷区（实测侧栏链接只有 首页 / 服务器 / 节点）。
     // 原本那条断言靠的是旧的一级平铺结构，已不成立；跨域入口改由顶栏工作区承担。
 
     const resource = sidebar.getByTestId('sidebar-resource-panel')

@@ -86,6 +86,7 @@ const McpActivityPage = routePage(ROUTE_CHUNKS['/mcp-activity'])
 const UserTokensPage = routePage(ROUTE_CHUNKS['/my-tokens'])
 const OAuthGrantsPage = routePage(ROUTE_CHUNKS['/oauth-grants'])
 const AgentCallLogsPage = routePage(ROUTE_CHUNKS['/agent-call-logs'])
+const AboutPage = routePage(ROUTE_CHUNKS['/about'])
 const LicensesPage = routePage(ROUTE_CHUNKS['/licenses'])
 const TasksPage = routePage(ROUTE_CHUNKS['/tasks'])
 const NotificationCenterPage = routePage(ROUTE_CHUNKS['/notifications'])
@@ -153,7 +154,7 @@ export default function Workspace() {
   const activeInstanceToolRoute =
     isInstanceRoute && isInstanceToolTab(new URLSearchParams(location.search).get('tab'))
   const isFixedViewportRoute =
-    location.pathname === '/instances/new' || activeInstanceToolRoute || isPermissionsRoute || isLogsRoute
+    location.pathname === '/instances/new' || location.pathname === '/settings' || activeInstanceToolRoute || isPermissionsRoute || isLogsRoute
   // 路由过渡容器 key 仅按 pathname——同页仅 query 变化（如发布向导 ?step= 步骤切换、列表筛选、
   // tab 切换）不得 remount 路由子树，否则会清空页内本地状态（如发布向导本地暂存的 drafts）。
   // 页面级切换（pathname 变）仍会换 key 重放进场动画。
@@ -181,7 +182,7 @@ export default function Workspace() {
   }
 
   return (
-    // 只为自带滚动的建服向导、实例工具页、权限和日志分配剩余高度。
+    // 为自带滚动的设置、建服向导、实例工具页、权限和日志分配剩余高度。
     // 卡片型页签内部自行收口滚动，长横幅不会被视口骨架压缩。两条骨架分支的外边距必须同值。
     <div
       key={isFlowPage ? routeKey : undefined}
@@ -320,6 +321,7 @@ export default function Workspace() {
             <Route path="my-tokens" element={<UserTokensPage />} />
             <Route path="oauth-grants" element={<OAuthGrantsPage />} />
             <Route path="agent-call-logs" element={<RequirePlatformAdmin><AgentCallLogsPage /></RequirePlatformAdmin>} />
+            <Route path="about" element={<AboutPage />} />
             <Route path="licenses" element={<RequirePlatformAdmin><LicensesPage /></RequirePlatformAdmin>} />
             <Route path="*" element={<WorkspaceEmpty />} />
           </Routes>

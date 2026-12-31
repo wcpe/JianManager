@@ -5,8 +5,9 @@ import { ChevronDown } from 'lucide-react'
 import { cn } from '@jianmanager/ui'
 import { Button } from '@jianmanager/ui/components/button'
 import { Card } from '@jianmanager/ui/components/card'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@jianmanager/ui/components/tabs'
 import type { SidebarLinkArgs } from '@/components/views/console/sidebar-link'
-import type { NavGroup, NavSection, WorkspaceDef } from '@/lib/console/workspace-navigation'
+import { workspaceOfPath, type NavGroup, type NavSection, type WorkspaceDef } from '@/lib/console/workspace-navigation'
 import { isDeepLink } from '@/lib/hooks/use-workspace-navigation'
 
 /** 收集一个分组下所有可导航路由，用于移动端主域高亮。 */
@@ -45,6 +46,8 @@ export interface MobileConsoleNavProps {
   pathname: string
   /** 链接渲染（应用侧接路由；`className` 支持激活态回调）。 */
   renderLink: (args: SidebarLinkArgs) => ReactNode
+  /** 仅在服务器运维工作区提供，打开实例后收起抽屉。 */
+  renderResourcePanel?: (close: () => void) => ReactNode
   /** 工作区按钮的落地页切换。底部栏只负责切换工作区，不展开二级菜单。 */
   onWorkspaceChange?: (key: string) => void
   /** 顶栏菜单按钮的展开请求序号。 */
@@ -61,14 +64,26 @@ export interface MobileConsoleNavProps {
  * 以工作区为格子后：格子数固定为 4（≤5，不会截断），点击格子回到该工作区落地页。
  * 二级分组仍由顶栏左侧的菜单入口打开，避免底部页眉按钮和桌面页眉语义重复。
  */
-export function MobileConsoleNav({ workspaces, pathname, renderLink, onWorkspaceChange, openRequest = 0 }: MobileConsoleNavProps) {
+export function MobileConsoleNav({
+  workspaces, pathname, renderLink, renderResourcePanel, onWorkspaceChange, openRequest = 0,
+}: MobileConsoleNavProps) {
   const { t } = useTranslation()
   // 路由提交可能晚于顶栏点击。只保留面板的开合状态，分组始终由当前路径和可见工作区决定。
   const [panelState, setPanelState] = useState<'open' | 'closed' | null>(null)
-  const panelWorkspace = panelState && (
-    workspaces.find((workspace) => workspaceRoutes(workspace).some((to) => isRouteActive(pathname, to))) ?? workspaces[0]
-  )
+  // 许可清单等详情页不单列导航项，仍需保留原工作区的高亮和抽屉。
+  const owner = workspaceOfPath(pathname)
+  const current = workspaces.find(workspace => workspace.key === owner)
+    ?? workspaces.find(workspace => workspaceRoutes(workspace).some(to => isRouteActive(pathname, to)))
+  const panelWorkspace = panelState && (current ?? workspaces[0])
   const closePanel = () => setPanelState('closed')
+  const resourcePanel = panelWorkspace?.key === 'ops' ? renderResourcePanel : undefined
+  const links = panelWorkspace && (
+    <div className="grid gap-1">
+      {panelWorkspace.groups.map((group) => (
+        <MobileGroup key={group.key} group={group} onNavigate={closePanel} renderLink={renderLink} />
+      ))}
+    </div>
+  )
 
   useEffect(() => {
     if (openRequest <= 0) return
@@ -113,28 +128,39 @@ export function MobileConsoleNav({ workspaces, pathname, renderLink, onWorkspace
             role="dialog"
             aria-modal="true"
             aria-label={t(panelWorkspace.labelKey)}
-            className="jm-mobile-nav-panel pointer-events-auto absolute inset-x-2 top-[52px] overflow-y-auto p-2 shadow-lift"
+            className={cn(
+              'jm-mobile-nav-panel pointer-events-auto absolute inset-x-2 top-[52px] p-2 shadow-lift',
+              resourcePanel ? 'overflow-hidden' : 'overflow-y-auto',
+            )}
             style={{ bottom: 'calc(4.75rem + max(env(safe-area-inset-bottom), 0.5rem))' }}
           >
-            <div className="mb-1 flex items-center justify-between px-2 py-1 text-xs font-medium text-muted-foreground">
+            <div className="mb-1 flex shrink-0 items-center justify-between pl-2 text-xs font-medium text-muted-foreground">
               <span>{t(panelWorkspace.labelKey)}</span>
               <Button
                 type="button"
                 variant="invisible"
                 size="auto"
                 onClick={closePanel}
-                className="rounded p-1 text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground"
+                className="size-10 rounded-md text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground"
                 aria-label="收起移动导航"
               >
                 <ChevronDown className="size-4" />
               </Button>
             </div>
-            {/* 工作区内的分组：与侧栏同一份数据，组标题就当作面板里的小节标题。 */}
-            <div className="grid gap-1">
-              {panelWorkspace.groups.map((group) => (
-                <MobileGroup key={group.key} group={group} onNavigate={closePanel} renderLink={renderLink} />
-              ))}
-            </div>
+            {resourcePanel ? (
+              <Tabs key={openRequest} defaultValue="navigation" className="min-h-0 flex-1 gap-1">
+                <TabsList aria-label={t(panelWorkspace.labelKey)} className="w-full shrink-0 group-data-[orientation=horizontal]/tabs:h-11">
+                  <TabsTrigger value="navigation">{t('header.mobileNavigation')}</TabsTrigger>
+                  <TabsTrigger value="servers">{t('nav.servers')}</TabsTrigger>
+                </TabsList>
+                <TabsContent value="navigation" className="min-h-0 overflow-y-auto overscroll-contain">
+                  {links}
+                </TabsContent>
+                <TabsContent value="servers" className="min-h-0 data-[state=active]:flex data-[state=active]:flex-col">
+                  {resourcePanel(closePanel)}
+                </TabsContent>
+              </Tabs>
+            ) : links}
           </Card>
         </>
       )}
@@ -146,7 +172,7 @@ export function MobileConsoleNav({ workspaces, pathname, renderLink, onWorkspace
       >
         {workspaces.slice(0, 5).map((workspace) => {
           const Icon = workspace.icon
-          const active = workspaceRoutes(workspace).some((to) => isRouteActive(pathname, to))
+          const active = workspace === current
 
           return (
             /* 底部格子是「图标 + 文字」的整格可点块，撑满网格列，故保原布局不套按钮盒 */
@@ -155,7 +181,7 @@ export function MobileConsoleNav({ workspaces, pathname, renderLink, onWorkspace
               type="button"
               variant="invisible"
               size="auto"
-              aria-expanded={undefined}
+              aria-current={active ? 'page' : undefined}
               onClick={() => onWorkspaceChange?.(workspace.key)}
               className={cn(
                 'relative flex min-w-0 flex-col items-center gap-1 rounded-md px-1 py-1.5 text-[11px] font-normal transition-[background-color,color,transform] duration-150 ease-ios active:scale-[0.97] sm:px-1.5',

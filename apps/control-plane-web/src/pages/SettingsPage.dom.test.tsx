@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
-import { screen, waitFor } from '@testing-library/react'
+import { act, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { renderWithProviders } from '@/test/render'
 import { loginMockUser } from '@/test/auth'
@@ -8,6 +8,7 @@ import { http, HttpResponse } from 'msw'
 import { server } from '@jianmanager/devmock/server'
 import { API } from '@jianmanager/devmock/api'
 import { useAuthStore } from '@/stores/auth'
+import { usePermissionsStore } from '@/stores/permissions'
 import SettingsPage from './SettingsPage'
 import { keyCategory, validateSettingDraft } from '@/lib/settings/settings-form'
 
@@ -246,5 +247,79 @@ describe('SettingsPage 日志采集：path_overrides 可视化编辑', () => {
     expect(await screen.findByTestId('path-overrides-editor')).toBeInTheDocument()
     // 能加行：证明这是可编辑的成对行，而非只读展示。
     expect(screen.getByTestId('path-overrides-add')).toBeEnabled()
+  })
+})
+
+describe('设置分类切换', () => {
+  it.each(['关于', 'AI 助手'])('进入%s也先确认未保存的平台配置，取消不会丢失输入', async (name) => {
+    loginAsPlatformAdmin()
+    const user = userEvent.setup()
+    const { container } = renderWithProviders(<SettingsPage />, { route: '/settings' })
+    const shell = container.querySelector('[data-page="settings"]')
+    const runtime = screen.getByRole('button', { name: '运行时' })
+    const tab = screen.getByRole('button', { name, exact: true })
+    await user.click(runtime)
+    const input = await screen.findByDisplayValue('30s')
+    await user.clear(input)
+    await user.type(input, '47s')
+    await user.click(tab)
+    expect(await screen.findByRole('dialog')).toHaveTextContent('有未保存的改动')
+    await user.click(screen.getByRole('button', { name: '留在当前' }))
+    expect(runtime).toHaveAttribute('aria-current', 'true')
+    expect(input).toHaveValue('47s')
+    await user.click(tab)
+    await user.click(screen.getByRole('button', { name: '放弃并切换' }))
+    await waitFor(() => expect(tab).toHaveAttribute('aria-current', 'true'))
+    expect(container.querySelector('[data-page="settings"]')).toBe(shell)
+    await user.click(runtime)
+    expect(await screen.findByDisplayValue('30s')).toBeVisible()
+  })
+
+  it('权限异步加载后进入助手深链，切换分类保留提示词草稿', async () => {
+    loginAsPlatformAdmin()
+    const permissions = usePermissionsStore.getState()
+    const user = userEvent.setup()
+    try {
+      useAuthStore.setState({ role: 1 })
+      usePermissionsStore.setState({ loaded: false, isPlatformAdmin: false })
+      renderWithProviders(<SettingsPage />, { route: '/settings?tab=ai' })
+      expect(screen.queryByRole('button', { name: 'AI 助手' })).toBeNull()
+      act(() => usePermissionsStore.setState({ loaded: true, isPlatformAdmin: true }))
+      const prompt = await screen.findByLabelText('自定义系统提示词', {}, { timeout: 10000 })
+      await user.clear(prompt)
+      await user.type(prompt, 'draft')
+      await user.click(screen.getByRole('button', { name: '外观', exact: true }))
+      await user.click(screen.getByRole('button', { name: 'AI 助手', exact: true }))
+      expect(await screen.findByLabelText('自定义系统提示词')).toHaveValue('draft')
+    } finally {
+      usePermissionsStore.setState(permissions)
+      useAuthStore.setState({ role: 10 })
+    }
+  })
+
+  it('权限收敛后不能用查询参数打开助手管理面板', async () => {
+    loginAsPlatformAdmin()
+    const permissions = usePermissionsStore.getState()
+    try {
+      usePermissionsStore.setState({ loaded: true, isPlatformAdmin: false })
+      const { queryClient } = renderWithProviders(<SettingsPage />, { route: '/settings?tab=ai' })
+      expect(queryClient.getQueryState(['settings'])?.fetchStatus).toBe('idle')
+      expect(screen.getByRole('button', { name: '外观' })).toHaveAttribute('aria-current', 'true')
+      expect(screen.queryByRole('button', { name: 'AI 助手' })).toBeNull()
+      expect(screen.getByRole('button', { name: '关于' })).toBeVisible()
+    } finally {
+      usePermissionsStore.setState(permissions)
+    }
+  })
+
+  it('无效标签回到外观，独立许可入口仍位于关于内容中', async () => {
+    loginAsPlatformAdmin()
+    const user = userEvent.setup()
+    const { container } = renderWithProviders(<SettingsPage />, { route: '/settings?tab=invalid' })
+    expect(screen.getByRole('button', { name: '外观' })).toHaveAttribute('aria-current', 'true')
+    await user.click(screen.getByRole('button', { name: '关于', exact: true }))
+    expect(await screen.findByText('MIT License')).toBeVisible()
+    expect(container.querySelectorAll('[data-page]')).toHaveLength(1)
+    expect(screen.getByRole('heading', { name: '系统设置' })).toBeVisible()
   })
 })

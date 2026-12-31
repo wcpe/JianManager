@@ -12,6 +12,7 @@ import { FAVORITES_KEY } from '@/lib/console/server-selection'
 import { PINNED_TOOLS_KEY } from '@/lib/console/sidebar-tools'
 import { SIDEBAR_WIDTH_DEFAULT } from '@/lib/console/sidebar-layout'
 import WorkspaceSidebar from './WorkspaceSidebar'
+import MobileConsoleNav from './MobileConsoleNav'
 
 /** 
  * 数据源整模块 mock（重构件后）：侧栏的实例窗口 / 计数 / 节点与拓扑成员都来自这些 hook，
@@ -115,10 +116,61 @@ describe('WorkspaceSidebar 工作区侧栏（重构件）', () => {
     loginAsAdmin()
     useConsoleStore.setState({
       sidebarCollapsed: false,
+      mobileNavRequest: 0,
       collapsedGroups: {},
       lastWorkspaceKey: null,
       sidebarWidth: SIDEBAR_WIDTH_DEFAULT,
     })
+  })
+
+  it('手机按需打开同一服务器面板，选中实例后保留页签并收起抽屉', async () => {
+    vi.stubGlobal('innerWidth', 390)
+    try {
+      const user = userEvent.setup()
+      useConsoleStore.setState({ mobileNavRequest: 1 })
+      const { container } = renderWithProviders(<><WorkspaceSidebar /><MobileConsoleNav /></>, {
+        route: '/instances/1?tab=players&keep=1',
+      })
+      const dialog = await screen.findByRole('dialog')
+      expect(container.querySelector('[data-slot="console-sidebar"]')).toBeNull()
+      expect(within(dialog).getByRole('tab', { name: '导航' })).toHaveAttribute('aria-selected', 'true')
+      expect(screen.queryByTestId('sidebar-resource-panel')).toBeNull()
+      expect(searchCalls).toHaveLength(0)
+
+      await user.click(within(dialog).getByRole('tab', { name: '服务器' }))
+      expect(screen.getAllByTestId('sidebar-resource-panel')).toHaveLength(1)
+      expect(within(dialog).getByRole('textbox', { name: '搜索服务器' })).toBeInTheDocument()
+      await user.click(within(dialog).getByText('lobby-01'))
+      expect(window.location.pathname).toBe('/instances/7')
+      expect(window.location.search).toBe('?tab=players&keep=1')
+      expect(dialog).toHaveAttribute('data-state', 'closed')
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('手机端权限收窄后卸载服务器列表，横屏切回桌面时只渲染一份资源区', async () => {
+    vi.stubGlobal('innerWidth', 390)
+    try {
+      const user = userEvent.setup()
+      useConsoleStore.setState({ mobileNavRequest: 1 })
+      renderWithProviders(<><WorkspaceSidebar /><MobileConsoleNav /></>, { route: '/' })
+      const dialog = await screen.findByRole('dialog')
+      await user.click(within(dialog).getByRole('tab', { name: '服务器' }))
+      act(() => {
+        usePermissionsStore.setState({ nodes: new Set(['network.read']), isPlatformAdmin: false, roleKey: 'group_admin' })
+      })
+      expect(within(dialog).queryByRole('tab', { name: '服务器' })).toBeNull()
+      expect(screen.queryByTestId('sidebar-resource-panel')).toBeNull()
+      act(() => { loginAsAdmin() })
+      await user.click(within(dialog).getByRole('tab', { name: '服务器' }))
+      vi.stubGlobal('innerWidth', 1024)
+      fireEvent.resize(window)
+      expect(within(dialog).queryByTestId('sidebar-resource-panel')).toBeNull()
+      expect(screen.getAllByTestId('sidebar-resource-panel')).toHaveLength(1)
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 
   it('结构：壳类与段顺序（固定入口 / 资源区 / 底部常驻），标题行已移除', () => {
@@ -263,11 +315,11 @@ describe('WorkspaceSidebar 工作区侧栏（重构件）', () => {
     await user.click(filter)
     const menu = within(await screen.findByRole('menu'))
     expect(menu.queryByRole('menuitem', { name: '按分组' })).not.toBeInTheDocument()
-    await user.click(menu.getByRole('menuitem', { name: '按状态（异常优先）' }))
+    await user.click(menu.getByRole('menuitemradio', { name: '按状态（异常优先）' }))
     const rows = panel.getAllByTestId('sidebar-resource-row')
     expect(within(rows[0]).getByText('survival-01')).toBeVisible()
     await user.click(filter)
-    await user.click(await screen.findByRole('menuitem', { name: '运行中' }))
+    await user.click(await screen.findByRole('menuitemcheckbox', { name: '运行中' }))
     expect(panel.getByText('lobby-01')).toBeVisible()
     expect(panel.queryByText('survival-01')).not.toBeInTheDocument()
     expect(panel.queryByText('mini-01')).not.toBeInTheDocument()
@@ -294,7 +346,7 @@ describe('WorkspaceSidebar 工作区侧栏（重构件）', () => {
     expect(rows.length).toBeLessThanOrEqual(3)
   })
 
-  it('服务器行紧凑两行：名称 / 备注 / 行尾在线人数（TPS 已删），行高与虚拟化常量一致', () => {
+  it('服务器行显示名称、状态和在线人数，行高与虚拟化常量一致', () => {
     // 先清空收藏：否则收藏行会被提到「置顶区」、从分组列表里剔除，这里就取不到行来断言。
     localStorage.removeItem(FAVORITES_KEY)
     const { container } = renderWithProviders(<WorkspaceSidebar />, { route: '/instances' })
@@ -307,13 +359,12 @@ describe('WorkspaceSidebar 工作区侧栏（重构件）', () => {
     // 高度是 `h-[56px]` 这一个来源，改动 CSS 时这条会立刻失败，提醒同步常量。
     for (const row of rows) expect(row.className).toContain('h-[56px]')
 
-    // 第一行实例有；备注取 `statusReason`（崩溃原因等自由文本即备注语义），空则留空。
     const first = rows[0]
-    expect(first.querySelector('.text-\\[12px\\]')).not.toBeNull()
-    expect(first.querySelector('.h-\\[12px\\]')).not.toBeNull()
+    expect(first.querySelector('[data-slot="sidebar-row-name"]')).toHaveTextContent('lobby-01')
+    expect(first.querySelector('[data-testid="sidebar-instance-status"]')).toHaveTextContent('运行中')
 
-    // 行尾只剩在线人数这一项（用户要求删掉 TPS）：单段、不再有 `tps` 字样。
-    const rightCol = first.querySelector('.tabular-nums') as HTMLElement
+    // 在线人数与指标分别展示，状态标签不会挤占首行名称。
+    const rightCol = first.querySelector('[data-slot="sidebar-row-players"]') as HTMLElement
     expect(rightCol).not.toBeNull()
     expect(rightCol.querySelectorAll('span.block')).toHaveLength(0)
     expect(rightCol.textContent ?? '').not.toMatch(/tps|%|G/)
@@ -405,14 +456,17 @@ describe('WorkspaceSidebar 工作区侧栏（重构件）', () => {
     expect(screen.getByRole('link', { name: '服务器' })).toBeInTheDocument()
   })
 
-  it('权限收敛：无 instance.read 时资源面板不渲染实例行（空态）', () => {
+  it('权限收敛：无 instance.read 时不展示实例或本地收藏快照', () => {
+    localStorage.setItem(FAVORITES_KEY, JSON.stringify([
+      { id: 88, name: 'old-private-server', uuid: 'i-88', status: 'RUNNING', nodeId: 1 },
+    ]))
     loginAsGroupAdmin()
     usePermissionsStore.setState({ nodes: new Set(['network.read']), isPlatformAdmin: false, loaded: true })
     renderWithProviders(<WorkspaceSidebar />, { route: '/instances' })
 
     expect(screen.queryByText('lobby-01')).toBeNull()
-    // 无实例时的统一空态。
-    expect(screen.getByText('没有匹配的服务器')).toBeInTheDocument()
+    expect(screen.queryByText('old-private-server')).toBeNull()
+    expect(screen.queryByTestId('sidebar-resource-panel')).toBeNull()
     // 权限裁剪与旧侧栏同语义：无 instance.read / node.read 时对应入口不出现；
     // 组内可读的入口照常保留（服务器运维域仍可进群组与工作台）。
     expect(screen.queryByRole('link', { name: '服务器' })).toBeNull()
@@ -422,7 +476,7 @@ describe('WorkspaceSidebar 工作区侧栏（重构件）', () => {
     expect(screen.queryByRole('link', { name: /网络拓扑/ })).toBeNull()
   })
 
-  it('底部偏好块（所有工作区常驻）：主题切换 / 版本号 / 开源协议——旧侧栏的唯一入口不能丢', () => {
+  it('平台设置工作区的底栏保留主题和语言切换', () => {
     const { container } = renderWithProviders(<WorkspaceSidebar />, { route: '/users' })
 
     const bottom = container.querySelector('[data-slot="side-nav-bottom"]') as HTMLElement
@@ -430,9 +484,9 @@ describe('WorkspaceSidebar 工作区侧栏（重构件）', () => {
     expect(preferences).toBeInTheDocument()
     // 主题色与明暗切换当前只在侧栏底部（/settings 的「外观」明说不重复主题色）。
     expect(within(preferences).getByRole('button', { name: '切换主题' })).toBeInTheDocument()
-    // 版本号 + 开源许可入口。
-    expect(within(preferences).getByText(/^v\d/)).toBeInTheDocument()
-    expect(within(preferences).getByRole('link', { name: '开源协议' })).toHaveAttribute('href', '/licenses')
+    expect(within(preferences).getByTestId('sidebar-language')).toBeEnabled()
+    expect(within(preferences).queryByText(/^v\d/)).toBeNull()
+    expect(preferences.querySelector('a')).toBeNull()
   })
 
   it('非服务器运维工作区：扁平列出全部入口（无分组小标题），不渲染工具轨', () => {
@@ -445,7 +499,8 @@ describe('WorkspaceSidebar 工作区侧栏（重构件）', () => {
     expect(within(groups).queryByText('系统维护')).toBeNull()
     // 导航行是 link；`aria-current` 落在 `<a>` 上才被读屏当作「当前页」。
     expect(within(groups).getByRole('link', { name: '用户' })).toHaveAttribute('aria-current', 'page')
-    expect(within(groups).getByRole('link', { name: '开源协议' })).toBeInTheDocument()
+    expect(within(groups).getByRole('link', { name: '关于' })).toHaveAttribute('href', '/about')
+    expect(groups.querySelector('a[href="/licenses"]')).toBeNull()
     expect(container.querySelector('[data-slot="sidebar-tool-rail"]')).toBeNull()
   })
 
@@ -456,8 +511,8 @@ describe('WorkspaceSidebar 工作区侧栏（重构件）', () => {
     expect(container.querySelector('[data-slot="console-sidebar-groups"]')).toBeNull()
     const rail = container.querySelector('[data-slot="side-nav-shortcuts"]') as HTMLElement
     expect(within(rail).getByRole('link', { name: '用户' })).toBeInTheDocument()
-    // 「开源许可」有两处：图标轨一条，底部偏好块一条（后者折叠后仍在 DOM、靠 inert 不可交互）。
-    expect(within(rail).getByRole('link', { name: '开源协议' })).toBeInTheDocument()
+    expect(within(rail).getByRole('link', { name: '关于' })).toHaveAttribute('href', '/about')
+    expect(rail.querySelector('a[href="/licenses"]')).toBeNull()
   })
 
   it('侧栏宽度：挂载时把持久化宽度写入外壳 CSS 变量，拖动松手后提交并持久化', () => {

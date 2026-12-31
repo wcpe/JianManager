@@ -95,6 +95,7 @@
 | [AI 助手设置](assistant.md#ai-助手设置) | `/settings/ai` | 配置供应商、模型、默认模型和外部 MCP 连接 |
 | [数据库](platform.md#数据库) | `/database` | 只读浏览表结构与记录，按列过滤问题数据 |
 | [系统更新](platform.md#系统更新) | `/system-update` | 检查新版本、预缓存 Worker、升级和回退组件 |
+| [关于](platform.md#关于) | `/about` | 查看与复制面板、前端版本，阅读项目开源协议 |
 | [开源许可](platform.md#开源许可) | `/licenses` | 查询依赖包、版本、许可证与作者 |
 
 ## 旧地址与新入口
