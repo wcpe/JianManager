@@ -1,0 +1,31 @@
+syntax = "proto3";
+
+package worker;
+
+option go_package = "github.com/wcpe/JianManager/proto/workerpb";
+
+// 仅在反向隧道开放。旧节点不识别独立方法，不能退回普通启停。
+service SafeLifecycleService {
+  rpc Inspect(SafeLifecycleTarget) returns (SafeLifecycleReceipt);
+  rpc Stop(SafeStopRequest) returns (SafeLifecycleReceipt);
+}
+
+message SafeLifecycleTarget {
+  string instance_uuid = 1;
+  uint32 server_port = 2;
+}
+
+message SafeStopRequest {
+  SafeLifecycleTarget target = 1;
+  string expected_process_id = 2;
+  string operation_id = 3;
+  int64 valid_until_ms = 4;
+}
+
+message SafeLifecycleReceipt {
+  string instance_uuid = 1;
+  string process_id = 2; // 每次启动业务进程创建的随机代号，不能用操作系统 PID 替代。
+  string state = 3; // RUNNING 或 STOPPED，缺少证据时返回错误。
+  string stopped_operation_id = 4; // 正常受控停服并核实退出时返回。
+  int64 checked_at_ms = 5;
+}

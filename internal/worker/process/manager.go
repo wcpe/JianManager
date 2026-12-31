@@ -1384,6 +1384,11 @@ func (m *Manager) StopContext(ctx context.Context, uuid string) error {
 
 // stopLocked 在已持有实例生命周期锁时停止实例。
 func (m *Manager) stopLocked(ctx context.Context, uuid string, inst *Instance) error {
+	return m.stopUsing(ctx, uuid, inst, func(strategy IProcessCommand) error { return strategy.Stop() })
+}
+
+// stopUsing 复用停止状态和同代退出复核。调用方决定取普通停止还是严格的安全停服帧。
+func (m *Manager) stopUsing(ctx context.Context, uuid string, inst *Instance, issue func(IProcessCommand) error) error {
 	m.mu.Lock()
 	current, exists := m.instances[uuid]
 	if !exists || current != inst || inst.strategy == nil {
@@ -1396,7 +1401,7 @@ func (m *Manager) stopLocked(ctx context.Context, uuid string, inst *Instance) e
 	m.mu.Unlock()
 	m.emitStateChange(uuid, oldState, StateStopping)
 
-	err := strategy.Stop()
+	err := issue(strategy)
 	if waiter, ok := strategy.(interface{ waitForDaemonExit(context.Context) error }); ok && err == nil {
 		err = waiter.waitForDaemonExit(ctx)
 	}

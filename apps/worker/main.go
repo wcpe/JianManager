@@ -1474,6 +1474,7 @@ func runWorker(ctx context.Context, shutdown context.CancelFunc) error {
 			reg = workerServer.ManagedRegistrar(reg)
 		}
 		workerpb.RegisterWorkerServiceServer(reg, workerServer)
+		workerpb.RegisterSafeLifecycleServiceServer(reg, wgrpc.NewSafeLifecycleServer(workerServer))
 		workerpb.RegisterArtifactCacheServiceServer(reg, wgrpc.NewArtifactCacheReceiver(artifactCache))
 	}, dialer)
 	tunnelRunner.Start()

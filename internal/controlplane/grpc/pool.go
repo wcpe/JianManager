@@ -12,6 +12,7 @@ import (
 type Client struct {
 	Conn          *grpc.ClientConn
 	Worker        workerpb.WorkerServiceClient
+	SafeLifecycle workerpb.SafeLifecycleServiceClient
 	ArtifactCache workerpb.ArtifactCacheServiceClient
 	NodeUUID      string
 }
@@ -66,7 +67,7 @@ func (p *ClientPool) Get(nodeUUID string) (*Client, bool) {
 	if tp != nil {
 		if ch, tunneled := tp.Channel(nodeUUID); tunneled {
 			// 隧道客户端按取即建（轻量封装，无底层 Conn 需管理）。
-			return &Client{Worker: workerpb.NewWorkerServiceClient(ch), ArtifactCache: workerpb.NewArtifactCacheServiceClient(ch), NodeUUID: nodeUUID}, true
+			return &Client{Worker: workerpb.NewWorkerServiceClient(ch), SafeLifecycle: workerpb.NewSafeLifecycleServiceClient(ch), ArtifactCache: workerpb.NewArtifactCacheServiceClient(ch), NodeUUID: nodeUUID}, true
 		}
 		return nil, false
 	}

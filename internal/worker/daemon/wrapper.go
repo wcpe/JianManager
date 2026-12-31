@@ -16,6 +16,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 // WrapperConfig 是 daemon wrapper 子进程的启动配置。
@@ -98,6 +100,9 @@ type Wrapper struct {
 	addr      string
 
 	mu            sync.Mutex
+	javaRunID     string        // 每次启动业务子进程生成，独立于 wrapper 的代次。
+	safeWriteDone chan struct{} // 退出凭据须等待本次标准输入写入确认。
+	safeStopID    string        // 仅正常响应本代安全停服的退出才记录。
 	javaCmd       *exec.Cmd
 	javaStdin     io.WriteCloser
 	listener      net.Listener
@@ -355,7 +360,10 @@ func (w *Wrapper) startJava() error {
 		return fmt.Errorf("无法确认资源保护，拒绝启动业务进程: %w", guardErr)
 	}
 	baseline := memoryBaseline(w.cgroupDir)
+	// 每次启动都生成独立于 PID 的业务代次，和 Agent 通过进程环境共享。
+	runID := uuid.NewString()
 	cmd := buildJavaCmd(w.cfg)
+	cmd.Env = withGameRunID(cmd.Env, runID)
 	javaStdin, err := cmd.StdinPipe()
 	if err != nil {
 		w.finishJavaStarting()
@@ -374,6 +382,7 @@ func (w *Wrapper) startJava() error {
 	}
 
 	w.mu.Lock()
+	w.javaRunID, w.safeStopID, w.safeWriteDone = runID, "", nil
 	w.javaCmd = cmd
 	w.javaStdin = javaStdin
 	w.state = StateRunning
@@ -391,6 +400,7 @@ func (w *Wrapper) startJava() error {
 	}
 	rec.Memory = baseline
 	rec.BudgetMB = w.cfg.BudgetMB
+	rec.JavaRunID = runID
 	rec.JavaPID = javaPID
 	rec.WrapperPID = os.Getpid()
 	rec.Generation = w.cfg.Generation
@@ -422,6 +432,9 @@ func (w *Wrapper) javaWait(cmd *exec.Cmd) {
 	if w.javaStdin != nil {
 		w.javaStdin.Close()
 		w.javaStdin = nil
+	}
+	if err != nil {
+		w.safeStopID = ""
 	}
 	prevState := w.state
 	startedAt := w.javaStartedAt
@@ -624,6 +637,10 @@ func (w *Wrapper) readLoop(conn netConn) {
 
 // handleControl 处理控制命令。
 func (w *Wrapper) handleControl(cmd string) {
+	if strings.HasPrefix(cmd, CtrlSafeStop+" ") {
+		w.safeStop(cmd)
+		return
+	}
 	switch strings.TrimSpace(cmd) {
 	case CtrlStop:
 		slog.Info("wrapper 收到 stop", "instanceId", w.cfg.InstanceUUID)
@@ -665,6 +682,7 @@ func (w *Wrapper) stopJava(force bool) {
 	w.mu.Lock()
 	cmd := w.javaCmd
 	stdin := w.javaStdin
+	w.safeStopID = ""
 	w.state = StateStopping
 	if cmd == nil || cmd.Process == nil {
 		if w.javaStarting {
@@ -759,7 +777,24 @@ func (w *Wrapper) cleanupPIDFile() {
 	// 供 PID 文件清理和 Worker 收到退出事件之间的竞态窗口复核。
 	w.mu.Lock()
 	reaped := w.javaCmd == nil && !w.javaStarting
+	written := w.safeWriteDone
 	w.mu.Unlock()
+	// 子进程可能先于写入调用的返回退出。只在写入已完整确认时归属本次停服。
+	if rec != nil {
+		rec.SafeStopID = ""
+	}
+	if written != nil && rec != nil {
+		select {
+		case <-written:
+			w.mu.Lock()
+			if rec.JavaRunID == w.javaRunID && written == w.safeWriteDone {
+				rec.SafeStopID = w.safeStopID
+			}
+			w.mu.Unlock()
+		case <-time.After(time.Second):
+			slog.Warn("退出时无法确认安全停服写入，不签发本次操作回执", "instanceId", w.cfg.InstanceUUID)
+		}
+	}
 	if err == nil && reaped && rec.Generation != "" && rec.JavaPID > 0 && rec.InstanceUUID == w.cfg.InstanceUUID {
 		if err := w.pidFile.ExitReceipt().WriteRecord(*rec); err != nil {
 			slog.Warn("写入业务进程退出凭据失败", "instanceId", w.cfg.InstanceUUID, "error", err)
@@ -832,7 +867,9 @@ func writeEnvFile(cfg WrapperConfig) {
 	b.WriteString("# 编辑请用控制台「环境变量」页签；本文件启动时按配置重写。\n")
 	keys := make([]string, 0, len(cfg.EnvVars))
 	for k := range cfg.EnvVars {
-		keys = append(keys, k)
+		if !strings.EqualFold(k, gameRunKey) {
+			keys = append(keys, k)
+		}
 	}
 	sort.Strings(keys)
 	for _, k := range keys {

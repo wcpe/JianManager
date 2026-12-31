@@ -48,6 +48,7 @@ type daemonStrategy struct {
 	oomExited  bool // 已回收本代 wrapper 且内核确认其独立组无存活进程。
 	conn       net.Conn
 	state      InstanceState
+	safeStop   *safeStopDispatch // 仅受控停止可凭同代未发送证据重试，受 mu 保护。
 	closed     bool
 
 	// readWg 跟踪输出读取 goroutine
@@ -213,6 +214,7 @@ func (d *daemonStrategy) Start(ctx context.Context) error {
 	d.recovered = false
 	d.oomExited = false
 	d.state = StateRunning
+	d.safeStop = nil
 	slog.Info("daemon wrapper 已启动", "instanceId", d.spec.UUID, "wrapperPid", cmd.Process.Pid)
 
 	// 每次 Start 重置 connectDone：daemon 策略实例在实例重启时被复用，connectLoop 退出会
@@ -430,6 +432,7 @@ func (d *daemonStrategy) Stop() error {
 	d.mu.Lock()
 	d.cancelConnectLocked()
 	d.state = StateStopping
+	d.safeStop = nil
 	conn := d.conn
 	d.mu.Unlock()
 
@@ -804,6 +807,7 @@ func (d *daemonStrategy) Reconnect(addr string) error {
 	d.cancelConnectLocked()
 	d.conn = conn
 	d.state = StateRunning
+	d.safeStop = nil
 	d.closed = false
 	d.connectDone = make(chan struct{})
 	close(d.connectDone)

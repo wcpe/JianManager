@@ -778,6 +778,10 @@ serverprobe_world_{loaded_chunks,entities,tile_entities}{world=}  → 按世界�
 
 > 地基阶段（FR-065）打通通道层（会话/握手/心跳/connected·disconnected 冒泡 + proto 一次铺齐）；实时玩家事件采集（FR-066）已落地（见上）；治理执行与 RCON 退役（FR-067）已落地，在线更新（FR-068）复用本通道、不再改 proto。
 
+#### 安全停服服务（FR-623）
+
+节点在已有反向隧道注册独立的 `worker.SafeLifecycleService`。[ADR-125](adr/125-guarded-daemon-stop.md) 规定其失败边界。`Inspect` 返回已核实的业务进程代次和当前状态，`Stop` 额外校验实例 UUID、端口、代次、操作号与有效期。节点和本机守护进程均拒绝过期操作。回执来自正常退出后写入的 PID 凭据，控制链路不使用普通停服的强杀逻辑。详见 [协议](../proto/safe_lifecycle.proto)。
+
 ### 6.2.3 探针托管配置（协议 FR-574 + 运营面 FR-573）
 
 > 本节讲 CP 侧如何接入与运营托管探针。**协议权威定义**（帧格式 / 载荷位置 / 字段语义 /
@@ -932,6 +936,8 @@ direct 启动的进程按代记录退出信号。停止或重启须等待进程�
 - **stdio**：容器多路复用输出经 `stdcopy.StdCopy` 解复用为 stdout/stderr 路由到 `onOutput`（→ WS 终端 + 日志采集 FR-049）；终端输入与优雅停止命令经 attach 连接写入容器 stdin。
 - **状态机/重启**：容器退出由 `ContainerWait` 异步监听，非正常退出回写 CRASHED 并触发指数退避重启（与 direct 策略一致，统一在 Manager 层记账）。`Stop` 先经 stdin 下发停止命令再 `ContainerStop`（宽限期后 SIGKILL）；`Kill` 用 `ContainerKill`+`ContainerRemove` 确保端口/卷彻底释放。
 - **JDK**：docker 模式不注入宿主 JDK（JAVA_HOME/PATH），JDK 随镜像提供（ADR-008 的 JDK 注入对 docker 不适用）。
+
+独立的安全停服控制帧 `safe_stop <进程代次> <操作号> <有效期毫秒>` 只适用于提供 `java_run_id` 的后端。守护进程核对代次、运行态、输入通道与截止时间，退出成功后写入 `safe_stop_id`。两个字段均为可选的非凭据 UUID。
 
 ### 6.4 Bot Worker gRPC
 
