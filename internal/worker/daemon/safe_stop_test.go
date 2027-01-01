@@ -31,15 +31,38 @@ func TestSafeStopFrameGuards(t *testing.T) {
 		require.Empty(t, in.String())
 		require.Empty(t, w.safeStopID)
 	}
-	w.cfg.StopCommand = "end"
-	w.handleControl(control(run, time.Second))
-	require.Empty(t, in.String())
+	for _, cmd := range []string{"halt", "END", "end now", "stop\nend", "end\rstop"} {
+		w.cfg.StopCommand = cmd
+		w.handleControl(control(run, time.Second))
+		require.Empty(t, in.String())
+		require.Empty(t, w.safeStopID)
+		require.Equal(t, StateRunning, w.state)
+	}
 	w.cfg.StopCommand = "stop"
 	w.handleControl(control(run, time.Second))
 	w.handleControl(control(run, time.Second))
 	require.Equal(t, "stop\n", in.String())
 	require.Equal(t, StateStopping, w.state)
 	require.Equal(t, op, w.safeStopID)
+}
+
+func TestSafeStopUsesProxyCommandOnce(t *testing.T) {
+	in := &safeStopStdin{}
+	run, op := uuid.NewString(), uuid.NewString()
+	w := &Wrapper{cfg: WrapperConfig{StopCommand: "end"}, javaRunID: run, javaCmd: &exec.Cmd{Process: &os.Process{Pid: 1}}, javaStdin: in, state: StateRunning}
+	w.pidFile = NewPIDFile(PIDFileName(t.TempDir(), "test"))
+	require.NoError(t, w.pidFile.WriteRecord(PIDRecord{JavaRunID: run}))
+	frame := fmt.Sprintf("%s %s %s %d", CtrlSafeStop, run, op, time.Now().Add(2*time.Second).UnixMilli())
+	w.handleControl(frame + " stop")
+	require.Empty(t, in.String())
+	w.handleControl(frame)
+	w.handleControl(frame)
+	require.Equal(t, "end\n", in.String())
+	require.Equal(t, StateStopping, w.state)
+	require.Equal(t, op, w.safeStopID)
+	rec, err := w.pidFile.ReadRecord()
+	require.NoError(t, err)
+	require.Equal(t, op, rec.SafeStopID)
 }
 
 type rejectedStdin struct{ safeStopStdin }

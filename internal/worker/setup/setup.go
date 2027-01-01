@@ -114,6 +114,20 @@ func Run(ctx context.Context, configWorkDir string, opts Options) (*Result, erro
 	if err != nil {
 		return nil, fmt.Errorf("校验 gRPC TLS 配置失败: %w", err)
 	}
+	binding, err := register.BindingFromDialer(in.ControlPlane, dialer)
+	if err != nil {
+		return nil, err
+	}
+	base, err := dataroot.Resolve(in.DataDir)
+	if err != nil {
+		return nil, err
+	}
+	if _, e := os.Lstat(register.IdentityPath(base.EtcDir())); !os.IsNotExist(e) {
+		return nil, fmt.Errorf("已有节点身份，禁止重新注册")
+	}
+	if old, e := register.LoadBinding(base.EtcDir()); e != nil || old != nil {
+		return nil, fmt.Errorf("已有节点绑定，禁止重新注册")
+	}
 	if err := WriteWorkerYML(ymlPath, in); err != nil {
 		return nil, fmt.Errorf("写 worker.yml 失败: %w", err)
 	}
@@ -151,6 +165,9 @@ func Run(ctx context.Context, configWorkDir string, opts Options) (*Result, erro
 		NodeName:   in.NodeName,
 		// CP 下发的 WS 令牌密钥一并持久化；旧 CP 为空则不写。
 		WSTokenSecret: regResult.WSTokenSecret,
+	}
+	if err := register.SaveBinding(root.EtcDir(), binding); err != nil {
+		return nil, err
 	}
 	if err := register.SaveIdentity(root.EtcDir(), identity); err != nil {
 		return nil, fmt.Errorf("持久化节点身份失败: %w", err)
