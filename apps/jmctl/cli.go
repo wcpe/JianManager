@@ -202,6 +202,10 @@ func runJmctlInstall(args []string) error {
 	}
 
 	rememberDeployment(result.Root)
+	if err := configureInstalledPath(result.Root); err != nil {
+		return fmt.Errorf("%w: 文件已安装，但当前用户 PATH 未更新: %v。请修复权限后重试安装，或手动将安装目录加入 PATH", errPartial, err)
+	}
+	result.PathConfigured = true
 	next := "程序与配置已就位，可使用 cp apply 或 worker apply 注册服务，指定 --dir " + quoteInstallRoot(root)
 	var nextArgs []string
 	if o.apply {

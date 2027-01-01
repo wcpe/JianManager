@@ -22,6 +22,9 @@ func TestMain(m *testing.M) {
 			panic(err)
 		}
 	}
+	// 安装、发现和续办测试会运行完整 CLI。临时数据目录无法隔离用户注册表或登录配置。
+	// 平台测试使用独立注册表键或临时 HOME 直接验证持久化，安装测试单独注入回调。
+	persistInstallRoot = func(string) error { return nil }
 	m.Run()
 }
 

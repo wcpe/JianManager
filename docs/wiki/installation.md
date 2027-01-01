@@ -27,6 +27,8 @@
 
 **目录与权限。** Windows 默认用 `%LOCALAPPDATA%\JianManager`，Linux 默认用 `$XDG_DATA_HOME/jianmanager`，未设置时用 `~/.local/share/jianmanager`。可用 `--dir DIR` 自选安装根。写入自己的可写目录可以用普通账户。注册和管理服务另有权限要求。
 
+安装成功后，jmctl 会把安装根幂等加入当前用户的 PATH。Windows 写入当前用户环境变量，Linux 写入当前用户的 ~/.profile 受管理区块。已打开的终端需要重新打开，Linux 也可以执行 source ~/.profile。PATH 写入失败不会撤销已安装文件，命令会返回部分完成并提示重试。
+
 - Windows 只支持系统服务。以管理员身份注册，菜单不会自动提权。切换账户时用 `--dir` 明确指向原目录，核对目录权限。
 - Linux 普通账户默认 `--scope user`，需要该账户可用的 `systemctl --user` 和会话总线。自启跟随用户管理器。无人登录时需要持续运行的主机应核对 linger 设置，工具不会自动开启。root 默认 `--scope system`，请用 root 所有且其他用户不可写的目录。
 - 加 `--no-autostart` 关闭自动启动。面板 HTTP 默认仅监听本机，gRPC 默认监听所有网卡。只接入本机节点时可加 `--grpc-bind 127.0.0.1`。跨主机先核对[节点连接与 TLS](networking.md)。

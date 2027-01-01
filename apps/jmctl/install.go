@@ -55,11 +55,12 @@ type PlannedArtifact struct {
 }
 
 type InstallResult struct {
-	Root         string           `json:"root"`
-	Version      string           `json:"version"`
-	Components   []InstalledEntry `json:"components"`
-	Manifest     string           `json:"manifest"`
-	ServicePlans []string         `json:"servicePlans,omitempty"`
+	Root           string           `json:"root"`
+	Version        string           `json:"version"`
+	Components     []InstalledEntry `json:"components"`
+	Manifest       string           `json:"manifest"`
+	ServicePlans   []string         `json:"servicePlans,omitempty"`
+	PathConfigured bool             `json:"pathConfigured"`
 }
 
 type InstalledEntry struct {
