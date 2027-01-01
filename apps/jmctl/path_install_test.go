@@ -58,3 +58,29 @@ func TestRunJmctlInstallRetriesPathWithoutReplacingFiles(t *testing.T) {
 	require.Equal(t, 2, attempts)
 	require.Equal(t, before, readInstalledFile(t, manifest))
 }
+
+func TestRunJmctlInstallApplyContinuesWhenPathFails(t *testing.T) {
+	req := installTestRequest(t)
+	oldPath := persistInstallRoot
+	oldApply := applyInstalledInstallation
+	t.Cleanup(func() {
+		persistInstallRoot = oldPath
+		applyInstalledInstallation = oldApply
+	})
+	persistInstallRoot = func(string) error { return errors.New("path write failed") }
+	applied := 0
+	applyInstalledInstallation = func(root string, mode InstallMode, worker string) (string, []string, error) {
+		applied++
+		require.Equal(t, req.Destination, root)
+		require.Equal(t, InstallAll, mode)
+		require.Equal(t, "default", worker)
+		return "服务已登记", nil, nil
+	}
+
+	err := runJmctlInstall([]string{"all", "--apply", "--dir", req.Destination, "--source", req.Source})
+	require.ErrorIs(t, err, errPartial)
+	require.ErrorContains(t, err, "PATH 未更新")
+	require.ErrorContains(t, err, "服务已完成")
+	require.Equal(t, 1, applied)
+	require.FileExists(t, filepath.Join(req.Destination, installBinaryName("jmctl")))
+}

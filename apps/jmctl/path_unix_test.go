@@ -130,12 +130,24 @@ func TestPersistInstallRootOnUserPathRejectsMalformedProfileAndSymlink(t *testin
 func TestPersistInstallRootOnUserPathRejectsControlCharacters(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	for _, root := range []string{"", "   ", "bad\npath", "bad\x00path"} {
+	for _, root := range []string{"", "   ", "bad:path", "bad\npath", "bad\x00path"} {
 		if err := persistInstallRootOnUserPath(root); err == nil {
 			t.Fatalf("root %q unexpectedly accepted", root)
 		}
 	}
 	if _, err := os.Stat(filepath.Join(home, ".profile")); !os.IsNotExist(err) {
 		t.Fatalf("invalid roots created profile, err=%v", err)
+	}
+}
+
+func TestPersistInstallRootOnUserPathHonorsUserPathLock(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	lock := filepath.Join(home, ".jianmanager.path.lock")
+	if err := os.Mkdir(lock, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := persistInstallRootOnUserPath(filepath.Join(home, "new")); err == nil {
+		t.Fatal("locked PATH unexpectedly accepted")
 	}
 }

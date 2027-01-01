@@ -5,6 +5,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"unsafe"
@@ -45,6 +46,20 @@ func persistInstallRootOnUserPath(root string) error {
 		return fmt.Errorf("%s: %w", userPathErrorPrefix, err)
 	}
 
+	config, err := os.UserConfigDir()
+	if err != nil {
+		return fmt.Errorf("%s: 取得当前用户配置目录: %w", userPathErrorPrefix, err)
+	}
+	lockDir := filepath.Join(config, "JianManager")
+	if err := os.MkdirAll(lockDir, 0o700); err != nil {
+		return fmt.Errorf("%s: 创建用户 PATH 锁目录: %w", userPathErrorPrefix, err)
+	}
+	pathLock := filepath.Join(lockDir, ".jianmanager.path.lock")
+	if err := os.Mkdir(pathLock, 0o700); err != nil {
+		return fmt.Errorf("%s: 用户 PATH 正在被其他 JianManager 操作修改，请稍后重试: %w", userPathErrorPrefix, err)
+	}
+	defer os.Remove(pathLock)
+
 	const access = registry.QUERY_VALUE | registry.SET_VALUE
 	key, err := openUserEnvironmentKey(access)
 	if errors.Is(err, registry.ErrNotExist) {
@@ -80,7 +95,8 @@ func persistInstallRootOnUserPath(root string) error {
 
 func normalizeUserPathEntry(value string) (string, error) {
 	value = strings.TrimSpace(value)
-	if value == "" || strings.ContainsAny(value, "\x00\r\n") {
+	if value == "" || strings.ContainsAny(value, "\x00\r\n") ||
+		(len(value) > 2 && strings.ContainsAny(value[2:], ";:")) {
 		return "", errors.New("安装根为空或包含控制字符")
 	}
 	absolute, err := filepath.Abs(filepath.Clean(value))

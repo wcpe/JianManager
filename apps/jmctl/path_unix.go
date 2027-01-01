@@ -31,6 +31,11 @@ func persistInstallRootOnUserPath(root string) error {
 		return fmt.Errorf("%s: 当前用户目录必须为绝对路径", userPathErrorPrefix)
 	}
 	home = filepath.Clean(home)
+	pathLock := filepath.Join(home, ".jianmanager.path.lock")
+	if err := os.Mkdir(pathLock, 0o700); err != nil {
+		return fmt.Errorf("%s: 用户 PATH 正在被其他 JianManager 操作修改，请稍后重试: %w", userPathErrorPrefix, err)
+	}
+	defer os.Remove(pathLock)
 	profile := filepath.Join(home, ".profile")
 
 	mode := os.FileMode(0o600)
@@ -76,7 +81,7 @@ func persistInstallRootOnUserPath(root string) error {
 
 func normalizeUserPathEntry(value string) (string, error) {
 	value = strings.TrimSpace(value)
-	if value == "" || strings.ContainsAny(value, "\x00\r\n") {
+	if value == "" || strings.ContainsAny(value, ":\x00\r\n") {
 		return "", errors.New("安装根为空或包含控制字符")
 	}
 	absolute, err := filepath.Abs(filepath.Clean(value))

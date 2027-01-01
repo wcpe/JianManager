@@ -29,6 +29,14 @@ func TestAppendUserPathIsIdempotentAfterNormalization(t *testing.T) {
 	}
 }
 
+func TestNormalizeUserPathEntryRejectsPathSeparators(t *testing.T) {
+	for _, root := range []string{"C:\\JianManager;evil", "C:\\JianManager:evil"} {
+		if _, err := normalizeUserPathEntry(root); err == nil {
+			t.Fatalf("PATH separator path unexpectedly accepted: %q", root)
+		}
+	}
+}
+
 func TestPersistInstallRootOnUserPathAppendsAndBroadcasts(t *testing.T) {
 	key, restore := newTestUserEnvironmentKey(t, `C:\Windows\System32`)
 	defer restore()
