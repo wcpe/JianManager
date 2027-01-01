@@ -41,7 +41,7 @@ export const MAX_DIRECT_PROBE_TIMEOUT_MS = 10_000
  */
 export const MAX_CREDENTIAL_TTL_MS = 365 * 24 * 3_600_000
 
-/** 
+/**
  * 配置项的可编辑性以 API 返回的分组为准。未分类的可编辑键进入策略面板，
  * 只读项始终进入安全面板，避免新增键静默消失或出现不可提交的编辑器。
  */

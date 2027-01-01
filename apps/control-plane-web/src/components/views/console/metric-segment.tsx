@@ -35,7 +35,7 @@ export function MetricDivider() {
   return <span aria-hidden className="h-3 w-px shrink-0 bg-border" />
 }
 
-/** 
+/**
  * 带迷你进度条的顶栏 vitals 分段：label + 值 + 40px 内联条。
  * 用于 CPU/内存/磁盘这类占比语义指标——纯数字看不出「离打满还有多远」，
  * 一条拇指宽的条把占比直接画出来，是顶栏常驻 vitals 取代概览 KPI 卡的视觉等价物。

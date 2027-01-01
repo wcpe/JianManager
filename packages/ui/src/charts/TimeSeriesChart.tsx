@@ -30,7 +30,7 @@ export interface ChartSeries {
    * 例如与主指标不同量级的共享进程占用。
    */
   hidden?: boolean
-  /** 
+  /**
    * 纵轴归属：默认 left；right 时该序列独立按右侧纵轴自适应。
    * 用于两条量级/量纲不同的序列同图（如 TPS 0~20 与 MSPT 0~100+）——
    * 共轴下小量级序列会被压成近直线、波动不可见。任一序列用 right 即渲染右轴。
