@@ -28,6 +28,26 @@ describe('InstanceConsolePage', () => {
     loginMockUser()
   })
 
+  it.each([true, false])('连续切换两栏时互不覆盖，先点右栏 %s', async rightFirst => {
+    renderWithProviders(<InstanceConsolePage instanceId={1} />, {
+      route: '/instances/1?tab=plugins&side=overview,bot&keep=1',
+    })
+    const bot = await screen.findByRole('tab', { name: 'Bot' })
+    const players = screen.getByRole('tab', { name: '玩家' })
+    // 同一个渲染批次内提交两次导航，模拟上一栏尚未绘制就切换另一栏。
+    act(() => {
+      for (const tab of rightFirst ? [bot, players] : [players, bot]) tab.click()
+    })
+    await waitFor(() => {
+      expect(bot).toHaveAttribute('aria-selected', 'true')
+      expect(players).toHaveAttribute('aria-selected', 'true')
+    })
+    const params = new URLSearchParams(window.location.search)
+    expect(params.get('tab')).toBe('players')
+    expect(params.get('side')).toBe('bot,overview')
+    expect(params.get('keep')).toBe('1')
+  })
+
   it('渲染服务器状态条、固定分区和概览 KPI', async () => {
     renderWithProviders(<InstanceConsolePage instanceId={1} />)
 
@@ -51,6 +71,7 @@ describe('InstanceConsolePage', () => {
     expect(screen.queryByTestId('instance-tab-more')).not.toBeInTheDocument()
 
     // 同一个指标在收起和展开区各有一个读数，同屏只显示一份。
+    fireEvent.click(screen.getByTestId('instance-metric-toggle'))
     const compact = screen.getByTestId('instance-compact-metrics')
     expect(compact).toBeVisible()
     expect(screen.getByTestId('instance-metric-strip')).not.toBeVisible()
@@ -97,12 +118,11 @@ describe('InstanceConsolePage', () => {
     })))
     renderWithProviders(<InstanceConsolePage instanceId={1} />)
     const bar = await screen.findByTestId('instance-status-bar')
-    fireEvent.click(within(bar).getByTestId('instance-metric-toggle'))
     const runtime = within(bar).getByTestId('instance-runtime-summary')
     expect(runtime).toHaveTextContent('9876')
     expect(runtime).toHaveTextContent(':25565')
-    expect(runtime).toHaveTextContent('CPU')
-    expect(runtime).toHaveTextContent('内存')
+    expect(within(bar).getByTestId('instance-metric-strip')).toHaveTextContent('CPU')
+    expect(within(bar).getByTestId('instance-metric-strip')).toHaveTextContent('内存')
   })
 
   it('运行时的缩略指标和任务条都会显示，进度链接命中当前实例', async () => {
@@ -114,6 +134,7 @@ describe('InstanceConsolePage', () => {
     }))
     renderWithProviders(<InstanceConsolePage instanceId={1} />)
     const bar = await screen.findByTestId('instance-status-bar')
+    fireEvent.click(within(bar).getByTestId('instance-metric-toggle'))
     expect(within(bar).getByTestId('instance-compact-metrics')).toHaveTextContent('CPU')
     await waitFor(() => expect(within(bar).getByTestId('instance-task-summary')).toHaveTextContent('42%'))
     expect(within(bar).getByTestId('instance-task-summary').closest('a')).toHaveAttribute('href', '/tasks?task=record-1')
@@ -130,27 +151,24 @@ describe('InstanceConsolePage', () => {
     expect(statusBar).toContainElement(actions)
     expect(statusBar).toContainElement(metricStrip)
     expect(actions).toHaveClass('shrink-0')
-    expect(metricStrip).toHaveClass('grid-cols-2', 'sm:grid-cols-3', 'lg:grid-cols-4', 'xl:flex-1', 'xl:grid-cols-[repeat(auto-fit,minmax(84px,1fr))]')
+    expect(metricStrip).toHaveClass('grid-cols-2', 'sm:grid-cols-3', '@min-[760px]:grid-cols-[repeat(auto-fit,minmax(112px,1fr))]')
     expect(screen.getByRole('button', { name: '实例操作' })).toHaveAttribute('title', '实例操作')
   })
 
-  it('指标条默认收起，并支持按需展开与再次收起', async () => {
+  it('指标曲线默认展开，收起后保留关键读数并能恢复图表', async () => {
     const user = userEvent.setup()
     renderWithProviders(<InstanceConsolePage instanceId={1} />)
-
-    const metricStrip = await screen.findByTestId('instance-metric-strip')
-    const expand = await screen.findByRole('button', { name: '展开指标' })
-    expect(expand).toHaveAttribute('aria-expanded', 'false')
-    expect(metricStrip).not.toBeVisible()
-
-    await user.click(expand)
-    const collapse = await screen.findByRole('button', { name: '收起指标' })
-    expect(collapse).toHaveAttribute('aria-expanded', 'true')
-    expect(metricStrip).toBeVisible()
-
-    await user.click(collapse)
-    expect(await screen.findByRole('button', { name: '展开指标' })).toHaveAttribute('aria-expanded', 'false')
-    expect(metricStrip).not.toBeVisible()
+    const strip = await screen.findByTestId('instance-metric-strip')
+    const toggle = screen.getByRole('button', { name: '收起指标' })
+    expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    expect(strip).toBeVisible()
+    expect(strip.querySelector('[data-style="curve"] svg')).toBeInTheDocument()
+    await user.click(toggle)
+    expect(toggle).toHaveAccessibleName('展开指标')
+    expect(strip).not.toBeVisible()
+    expect(screen.getByTestId('instance-compact-metrics')).toBeVisible()
+    await user.click(toggle)
+    expect(strip).toBeVisible()
   })
 
   it('最近日志正文只出现一次，动态区保留状态和崩溃诊断。', async () => {

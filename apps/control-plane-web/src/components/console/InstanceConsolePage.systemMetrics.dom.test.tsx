@@ -70,6 +70,7 @@ describe('InstanceConsolePage 无探针可用性契约（447）', () => {
     renderWithProviders(<InstanceConsolePage instanceId={1} />, { route: '/instances/1' })
 
     // 缩略与展开区使用同一来源，缺少探针时仍显示系统采集的真实读数。
+    await userEvent.click(await screen.findByRole('button', { name: '收起指标' }))
     const compact = await screen.findByTestId('instance-compact-metrics')
     expect(await within(compact).findByText('37%')).toBeVisible()
     expect(vitalValue('CPU')).toHaveTextContent('37%')

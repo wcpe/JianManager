@@ -135,9 +135,9 @@ export default function BotSegment({
     })
 
   return (
-    <div className="flex min-w-0 flex-none flex-col gap-2 p-2 sm:p-3 xl:flex-row">
+    <div className="flex min-w-0 flex-none flex-col gap-2 p-2 sm:p-3 @min-[1024px]/bots:flex-row">
       {/* 左栏 62%：Bot 表。新建按钮上提到卡头 actions——列表滚动时它仍常驻可点。 */}
-      <div className="flex min-w-0 flex-none flex-col xl:min-h-0 xl:flex-[1.6]">
+      <div className="flex min-w-0 flex-none flex-col @min-[1024px]/bots:min-h-0 @min-[1024px]/bots:flex-[1.6]">
         {/* 内容驱动 + 栏高封顶（spec §3.2）：Bot 多时撑到栏高上限后列表内部滚，少时贴合内容。
             不写死 flex-1——否则 3 个 Bot 也把卡撑满整栏，正是本批要消灭的「矮内容被拉平成死区」。 */}
         <Panel
@@ -152,7 +152,7 @@ export default function BotSegment({
           }
         >
           {/* 工具栏：搜索 + 状态筛选 + 行为筛选 + 分组切换 */}
-          <div className="grid grid-cols-2 items-center gap-2 sm:grid-cols-[minmax(0,1fr)_auto_auto_auto] max-sm:[&>*]:w-full">
+          <div className="grid grid-cols-2 items-center gap-2 @min-[620px]/bots:grid-cols-[minmax(0,1fr)_auto_auto_auto] @max-[620px]/bots:[&>*]:min-w-0 @max-[620px]/bots:[&>*]:w-full">
             <Input
               value={q}
               onChange={(e) => onQChange(e.target.value)}
@@ -259,16 +259,16 @@ export default function BotSegment({
       </div>
 
       {/* 右栏 38%：运行概览（聚合计数覆盖全量，不受分页/分组影响）。
-          xl 以下退成整页纵向堆叠，权重只在 xl 生效——窄屏若仍按权重分高度，
+          容器不足 1024px 时改为纵向堆叠，权重只在宽栏生效——窄屏若仍按权重分高度，
           两栏会互相挤压，页面该滚的时候滚不动。 */}
-      <div className="flex min-w-0 flex-none flex-col gap-2 xl:min-h-0 xl:flex-1">
+      <div className="flex min-w-0 flex-none flex-col gap-2 @min-[1024px]/bots:min-h-0 @min-[1024px]/bots:flex-1">
         {/* 内容驱动高度：四个数字就是全部内容，撑高只会在卡内留死区（spec §3.2）。 */}
         <Panel
           className="flex-none"
           icon={<Gauge className="size-3.5" />}
           title={t('bots.runtimeOverview')}
         >
-          <div className="grid grid-cols-4 gap-1.5 xl:grid-cols-2">
+          <div className="grid grid-cols-4 gap-1.5 @min-[1024px]/bots:grid-cols-2">
             <SummaryCard label={t('bots.summaryTotal')} value={counts.total} tone="neutral" />
             <SummaryCard label={t('bots.summaryOnline')} value={counts.online} tone="online" />
             <SummaryCard label={t('bots.summaryConnecting')} value={counts.connecting} tone="connecting" />
@@ -301,7 +301,7 @@ function SummaryCard({
 }) {
   return (
     /* 概览卡：Card 只作外壳；标签与数值两段紧排、原 py-3 上下留白保留，故 gap-0。 */
-    <Card className="min-w-0 gap-0 px-2 py-1.5 xl:px-3 xl:py-2">
+    <Card className="min-w-0 gap-0 px-2 py-1.5 @min-[1024px]/bots:px-3 @min-[1024px]/bots:py-2">
       <p className="text-xs text-muted-foreground">{label}</p>
       <p className={cn('mt-1 text-lg font-semibold tabular-nums', TONE_CLASS[tone])}>{value}</p>
     </Card>
@@ -454,41 +454,43 @@ function BotRow({
     <li className="flex min-w-0 flex-wrap items-center gap-2 px-2 py-2 text-sm sm:px-3 max-sm:[&_button:not([role=checkbox])]:min-h-9">
       <Checkbox checked={checked} onCheckedChange={onToggleSelect} aria-label={bot.name} />
       <BotStatusDot status={bot.status} />
-      <span className="min-w-0 flex-1 truncate font-medium max-sm:basis-[calc(100%-3rem)]" title={bot.lastError || undefined}>
+      <span className="min-w-0 flex-1 truncate font-medium max-sm:basis-[calc(100%-3rem)]" title={bot.lastError || bot.name}>
         {bot.name}
         {bot.status === 'error' && bot.lastError && (
           <span className="ml-2 truncate text-xs font-normal text-destructive">{bot.lastError}</span>
         )}
       </span>
-      <span className="hidden truncate text-xs text-muted-foreground sm:inline">
+      <span className="hidden max-w-[42%] truncate text-xs text-muted-foreground sm:inline" title={`${config.server}:${config.port}`}>
         {config.server}:{config.port}
       </span>
-      <Select value={bot.behavior} onValueChange={(v: string) => void changeBehavior(v)} disabled={pending}>
-        <SelectTrigger className="mr-auto h-8 min-w-20 flex-1 text-xs sm:max-w-28">
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent>
-          {BEHAVIOR_VALUES.map((b) => (
-            <SelectItem key={b} value={b}>
-              {t(`bots.${b}`)}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
-      <Button variant="ghost" size="xs" onClick={() => void runAction('start')} disabled={pending}>
-        {t('bots.reconnect')}
-      </Button>
-      <Button variant="ghost" size="xs" onClick={() => void runAction('stop')} disabled={pending}>
-        {t('bots.stop')}
-      </Button>
-      <Button
-        variant="ghost"
-        size="xs"
-        onClick={() => setConfirmDelete(true)}
-        className="text-red-600 hover:text-red-700"
-      >
-        {t('common.delete')}
-      </Button>
+      <div className="contents @max-[560px]/bots:flex @max-[560px]/bots:w-full @max-[560px]/bots:flex-wrap @max-[560px]/bots:items-center @max-[560px]/bots:gap-2">
+        <Select value={bot.behavior} onValueChange={(v: string) => void changeBehavior(v)} disabled={pending}>
+          <SelectTrigger className="mr-auto h-8 min-w-20 flex-1 text-xs sm:max-w-28">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {BEHAVIOR_VALUES.map((b) => (
+              <SelectItem key={b} value={b}>
+                {t(`bots.${b}`)}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        <Button variant="ghost" size="xs" onClick={() => void runAction('start')} disabled={pending}>
+          {t('bots.reconnect')}
+        </Button>
+        <Button variant="ghost" size="xs" onClick={() => void runAction('stop')} disabled={pending}>
+          {t('bots.stop')}
+        </Button>
+        <Button
+          variant="ghost"
+          size="xs"
+          onClick={() => setConfirmDelete(true)}
+          className="text-red-600 hover:text-red-700"
+        >
+          {t('common.delete')}
+        </Button>
+      </div>
       <DangerConfirm
         open={confirmDelete}
         title={t('bots.deleteConfirm')}
@@ -555,9 +557,9 @@ function BotBatchBar({
           ? t('bots.batchScopeSelected', { count: scopeCount })
           : t('bots.batchScopeFiltered', { count: scopeCount })}
       </span>
-      <div className="ml-auto grid w-full min-w-0 grid-cols-2 items-center gap-1.5 sm:flex sm:w-auto sm:flex-wrap">
+      <div className="ml-auto grid w-full min-w-0 grid-cols-2 items-center gap-1.5 @min-[420px]/bots:flex @min-[420px]/bots:w-auto @min-[420px]/bots:flex-wrap">
         <Select value={behavior} onValueChange={setBehavior}>
-          <SelectTrigger className="h-8 w-full min-w-0 text-xs sm:w-28">
+          <SelectTrigger className="h-8 w-full min-w-0 text-xs @min-[420px]/bots:w-28">
             <SelectValue placeholder={t('bots.behavior')} />
           </SelectTrigger>
           <SelectContent>
