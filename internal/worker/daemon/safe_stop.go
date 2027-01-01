@@ -47,9 +47,11 @@ func (w *Wrapper) safeStop(payload string) {
 
 	// 仅持有 wrapper 状态锁完成内存比较和取句柄，标准输入写入在锁外。
 	w.mu.Lock()
+	// 仅认可启动时按角色派生的 MC 后端或代理命令，控制帧不能提供命令文本。
+	command := resolveStopCommand(w.cfg.StopCommand)
 	if w.closed || w.javaStarting || w.state != StateRunning || w.javaStdin == nil ||
 		w.javaCmd == nil || w.javaCmd.Process == nil || w.javaRunID != fields[1] ||
-		resolveStopCommand(w.cfg.StopCommand) != "stop" || !ValidSafeStop(fields[1], fields[2], until) {
+		(command != "stop" && command != "end") || !ValidSafeStop(fields[1], fields[2], until) {
 		w.mu.Unlock()
 		return
 	}
@@ -75,7 +77,8 @@ func (w *Wrapper) safeStop(payload string) {
 		w.abortSafeStop(child, fields[1], fields[2])
 		return
 	}
-	if n, writeErr := stdin.Write([]byte("stop\n")); writeErr != nil || n != 5 {
+	line := []byte(command + "\n")
+	if n, writeErr := stdin.Write(line); writeErr != nil || n != len(line) {
 		if n == 0 {
 			w.clearUnsentStop(*rec)
 		}

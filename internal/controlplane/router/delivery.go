@@ -8,6 +8,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/wcpe/JianManager/internal/controlplane/middleware"
 	"github.com/wcpe/JianManager/internal/controlplane/model"
 	"github.com/wcpe/JianManager/internal/controlplane/service"
 )
@@ -62,6 +63,12 @@ func (h *DeliveryHandler) Create(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_REQUEST"})
 		return
 	}
+	if in.JarLockID != "" || in.JarLockDigest != "" {
+		if !canCreateArtifactLock(getAccess(c)) || middleware.GetAgentPrincipal(c) != nil || middleware.GetUserTokenPrincipal(c) != nil {
+			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "FORBIDDEN"})
+			return
+		}
+	}
 	row, reused, err := h.svc.Create(in, currentUserID(c))
 	if err != nil {
 		h.err(c, err)
@@ -82,6 +89,11 @@ func (h *DeliveryHandler) Create(c *gin.Context) {
 }
 
 func (h *DeliveryHandler) Approve(c *gin.Context) {
+	access := getAccess(c)
+	if access == nil || !access.Can("approval.decide") || middleware.GetAgentPrincipal(c) != nil || middleware.GetUserTokenPrincipal(c) != nil {
+		c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "FORBIDDEN"})
+		return
+	}
 	id, ok := parseDeliveryID(c)
 	if !ok {
 		return

@@ -100,14 +100,14 @@ func (s *SafeReleaseService) Preview(ctx context.Context, actor uint, in SafeRel
 	if err := s.authorize(actor); err != nil {
 		return out, err
 	}
-	if !s.topology.AllowsNamespace(in.Namespace) {
+	if in.Namespace == "prod" || !s.topology.AllowsNamespace(in.Namespace) {
 		return out, ErrTopologyForbidden
 	}
 	if in.InstanceID == 0 || !slices.Contains([]string{"stop", "restart", "activate"}, in.Operation) || (in.Operation == "activate") != (in.BatchID > 0) {
 		return out, gitops.ErrInvalidRequest
 	}
 	inst, err := s.instances.GetByID(in.InstanceID)
-	if err != nil || inst.Status != model.InstanceStatusRunning || inst.Role != model.InstanceRoleBackend || inst.ProcessType != model.ProcessTypeDaemon ||
+	if err != nil || s.instances.protects(inst) || inst.Status != model.InstanceStatusRunning || inst.Role != model.InstanceRoleBackend || inst.ProcessType != model.ProcessTypeDaemon ||
 		inst.KindOrInfer() != model.InstanceKindPlugin || inst.ServerPort < 1 || inst.ServerPort > 65535 {
 		return out, ErrSafeReleaseBlocked
 	}

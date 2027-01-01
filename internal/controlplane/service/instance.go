@@ -70,9 +70,10 @@ type instanceOperationLock struct {
 
 // InstanceService 实例管理服务。
 type InstanceService struct {
-	db       *gorm.DB
-	groupSvc *GroupService
-	pool     *cpgrpc.ClientPool
+	deployment *Deployment
+	db         *gorm.DB
+	groupSvc   *GroupService
+	pool       *cpgrpc.ClientPool
 	// settings 提供平台设置生效值（graceful_stop.timeout），随启动下发使优雅停止超时真生效；
 	// 为 nil 时不下发，Worker 回退本地 env/默认。
 	settings   SettingsReader
@@ -276,6 +277,9 @@ func (s *InstanceService) CreateManual(req CreateInstanceRequest) (*model.Instan
 }
 
 func (s *InstanceService) create(req CreateInstanceRequest, manual bool) (*model.Instance, error) {
+	if !s.deployment.accepts(&model.Instance{Name: req.Name}) {
+		return nil, ErrPlaneMismatch
+	}
 	if !validConsoleEncoding(req.ConsoleEncoding) {
 		return nil, fmt.Errorf("%w: %s（合法值 auto/utf8/gbk）", ErrInvalidConsoleEncoding, req.ConsoleEncoding)
 	}
@@ -962,6 +966,22 @@ func (s *InstanceService) Update(id uint, f UpdateInstanceFields) (*model.Instan
 
 	// 推送判定要在写入**前**取旧值：GORM 的 Updates(map) 会把新值反射写回 instance 指针，
 	// 写入后再读 instance 已是新值，改名/改归属的比较必然相等（会静默漏推）。
+	if (productionInstance(instance) || s.deployment != nil) && (f.Tags != nil || f.Name != nil) {
+		proposed := *instance
+		if f.Name != nil {
+			proposed.Name = *f.Name
+		}
+		if f.Tags != nil {
+			raw, _ := json.Marshal(model.NormalizeTags(*f.Tags))
+			proposed.Tags = string(raw)
+		}
+		if !s.deployment.accepts(&proposed) {
+			return nil, ErrPlaneMismatch
+		}
+		if productionInstance(instance) && (!productionInstance(&proposed) || deskEnvironment(instance) == "prod" && deskEnvironment(&proposed) != "prod") {
+			return nil, ErrProductionConfirmation
+		}
+	}
 	prevName, prevRole, prevTags := instance.Name, instance.Role, instance.Tags
 
 	updates := map[string]interface{}{}
@@ -1354,6 +1374,10 @@ func demoteRemainingSnapshotBacklinksInTx(tx *gorm.DB, instanceID uint) error {
 // stopForDelete 删除前的同步停止编排。与 Stop 的异步委托不同：删除必须确证
 // 进程处置已发起且 Worker 受理，才能继续删目录/删记录，故同步调 StopInstance 并等待结果。
 func (s *InstanceService) stopForDelete(instance *model.Instance) error {
+	if s.protects(instance) {
+		return ErrProductionConfirmation
+	}
+
 	var node model.Node
 	if err := s.db.First(&node, instance.NodeID).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -1480,6 +1504,9 @@ func (s *InstanceService) startWithGuard(id, expectedNodeID uint, before func(*m
 	instance, err := s.GetByID(id)
 	if err != nil {
 		return err
+	}
+	if s.protects(instance) && before == nil {
+		return ErrProductionConfirmation
 	}
 	if expectedNodeID != 0 && instance.NodeID != expectedNodeID {
 		return ErrAgentForbidden
@@ -1624,6 +1651,9 @@ func (s *InstanceService) stopInternal(id, expectedNodeID uint) error {
 	if err != nil {
 		return err
 	}
+	if s.protects(instance) {
+		return ErrProductionConfirmation
+	}
 	if expectedNodeID != 0 && instance.NodeID != expectedNodeID {
 		return ErrAgentForbidden
 	}
@@ -1665,6 +1695,9 @@ func (s *InstanceService) restartInternal(id, expectedNodeID uint) error {
 	instance, err := s.GetByID(id)
 	if err != nil {
 		return err
+	}
+	if s.protects(instance) {
+		return ErrProductionConfirmation
 	}
 	if expectedNodeID != 0 && instance.NodeID != expectedNodeID {
 		return ErrAgentForbidden
@@ -1764,6 +1797,9 @@ func (s *InstanceService) killInternal(id, expectedNodeID uint) error {
 	instance, err := s.GetByID(id)
 	if err != nil {
 		return err
+	}
+	if s.protects(instance) {
+		return ErrProductionConfirmation
 	}
 	if expectedNodeID != 0 && instance.NodeID != expectedNodeID {
 		return ErrAgentForbidden
@@ -1877,6 +1913,9 @@ func (s *InstanceService) sendCommandInternal(id uint, command string, expectedN
 	instance, err := s.GetByID(id)
 	if err != nil {
 		return err
+	}
+	if s.protects(instance) && (deskEnvironment(instance) != "prod" || productionCommand(command)) {
+		return ErrProductionConfirmation
 	}
 	if expectedNodeID != 0 && instance.NodeID != expectedNodeID {
 		return ErrAgentForbidden

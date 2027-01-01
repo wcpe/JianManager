@@ -208,11 +208,17 @@ func (e *ApprovalExecutor) Execute(ctx context.Context, ticketID uint) error {
 				return "", execErr
 			}
 			// 操作可能已生效。回执未落库时不能报成功，也不能向任务中心透传数据库错误。
+			if ticket.Action == deliveryApprovalAction && finishErr != nil {
+				return "", errors.New("交付审批回执写入失败，请核对交付批次，不要重复派发")
+			}
 			if ticket.Action == safeReleaseAction && finishErr != nil {
 				return "", errors.New("受控发布审批回执写入失败，请核对发布单和实际进程，勿重复执行")
 			}
 			return "审批执行完成", nil
 		})
+		if taskID == "" && ticket.Action == deliveryApprovalAction {
+			return e.finish(ticketID, receiptID, ErrDeliveryExecutionMissing)
+		}
 		if taskID == "" && ticket.Action == safeReleaseAction {
 			return e.finish(ticketID, receiptID, ErrSafeReleaseBlocked)
 		}

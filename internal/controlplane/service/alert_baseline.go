@@ -307,6 +307,10 @@ var nodeMetricAliases = map[string]string{
 	// iowait：别名与自键都登记，规则里写 metric: "iowait" 或 "node_iowait" 均可命中。
 	"iowait": model.MetricNodeIOWait, "io_wait": model.MetricNodeIOWait,
 	model.MetricNodeIOWait: model.MetricNodeIOWait,
+	// 心跳已经按百分比写入时序，不能改查同类的字节序列。
+	model.MetricNodeMemPct:   model.MetricNodeMemPct,
+	model.MetricNodeDiskPct:  model.MetricNodeDiskPct,
+	model.MetricLogVLDiskPct: model.MetricLogVLDiskPct,
 
 	// 百分比口径的节点资源键：nodes 表存 0..1 分数，而阈值是百分比。
 	// 用这些键可以写出「磁盘 > 85」这种直觉阈值；旧键（disk/memory/cpu）语义**保持不变**，
@@ -372,7 +376,8 @@ func saturationPercent(usedKey string, used, limit *float64) (float64, bool) {
 	// 投递失败率同理（unit=pct，0..100）：「失败率饱和到 100%」本身就是规则想表达的意思，
 	// 它没有配对的「上限」序列，若不按百分比处理，饱和度型失败率规则会静默永不触发。
 	switch usedKey {
-	case model.MetricNodeCPUPct, model.MetricInstCPUPct, model.MetricNodeIOWait:
+	case model.MetricNodeCPUPct, model.MetricInstCPUPct, model.MetricNodeIOWait,
+		model.MetricNodeMemPct, model.MetricNodeDiskPct, model.MetricLogVLDiskPct:
 		return *used, true
 	}
 	return 0, false

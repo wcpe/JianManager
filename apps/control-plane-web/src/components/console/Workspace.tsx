@@ -10,6 +10,7 @@ import { ROUTE_CHUNKS } from '@/lib/shared/route-chunks'
 import { useNarrowWorkspace } from '@/lib/hooks/use-narrow-workspace'
 import { readSideTabs } from '@/lib/instances/instance-panes'
 import { isInstanceToolTab, readActiveTab } from '@/lib/instances/instance-console-tabs'
+import { landingPathOf, useWorkspaceNavigation } from './use-workspace-navigation'
 import WorkspaceEmpty from '@/components/views/console/WorkspaceEmpty'
 
 /** 
@@ -42,8 +43,13 @@ const InstanceFilesPage = routePage(ROUTE_CHUNKS['/instances/:id/files'])
 const InstanceTrashPage = routePage(ROUTE_CHUNKS['/instances/:id/files/trash'])
 const InstanceWizardPage = routePage(ROUTE_CHUNKS['/instances/new'])
 const GitHubSourcePage = routePage(ROUTE_CHUNKS['/gitops/source'])
+const GitOpsGuidePage = routePage(ROUTE_CHUNKS['/gitops/guide'])
+const GitOpsFleetPage = routePage(ROUTE_CHUNKS['/gitops/fleet'])
+const GitOpsDeskPage = routePage(ROUTE_CHUNKS['/gitops/workbench'])
 const GitOpsWorkspacePage = routePage(ROUTE_CHUNKS['/gitops/workspaces'])
 const GitOpsImportPage = routePage(ROUTE_CHUNKS['/gitops/imports'])
+const GitOpsManifestsPage = routePage(ROUTE_CHUNKS['/gitops/manifests'])
+const GitOpsRollbackPage = routePage(ROUTE_CHUNKS['/gitops/rollback'])
 const GitOpsDeliveriesPage = routePage(ROUTE_CHUNKS['/gitops/deliveries'])
 const ConfigBaselinesPage = routePage(ROUTE_CHUNKS['/config-baselines'])
 const ConfigFilesPage = routePage(ROUTE_CHUNKS['/config-files'])
@@ -224,7 +230,18 @@ export default function Workspace() {
             <Route path="nodes" element={<NodesPage />} />
             <Route path="instances" element={<InstancesPage />} />
             {/* 配置源页等待有效管理员身份后才挂载查询，直达时可显示权限不足原因。 */}
+            <Route path="gitops" element={<GitOpsLanding />} />
+            <Route path="gitops/managed" element={<GitOpsImportPage />} />
+            <Route path="gitops/plugins" element={<GitOpsImportPage />} />
+            <Route path="gitops/drift" element={<GitOpsImportPage />} />
+            <Route path="gitops/manifests" element={<GitOpsManifestsPage />} />
+            <Route path="gitops/manifests/:id" element={<GitOpsManifestsPage />} />
+            <Route path="gitops/rollback" element={<GitOpsRollbackPage />} />
+            <Route path="gitops/rollback/:id" element={<GitOpsRollbackPage />} />
             <Route path="gitops/source" element={<GitHubSourcePage />} />
+            <Route path="gitops/guide" element={<GitOpsGuidePage />} />
+            <Route path="gitops/fleet" element={<GitOpsFleetPage />} />
+            <Route path="gitops/workbench" element={<GitOpsDeskPage />} />
             <Route path="gitops/workspaces" element={<GitOpsWorkspacePage />} />
             <Route path="gitops/imports" element={<GitOpsImportPage />} />
             <Route path="gitops/deliveries" element={<GitOpsDeliveriesPage />} />
@@ -334,4 +351,15 @@ export default function Workspace() {
       </div>
     </div>
   )
+}
+
+
+function GitOpsLanding() {
+  const { t } = useTranslation()
+  const loaded = usePermissionsStore(s => s.loaded)
+  const { workspaces } = useWorkspaceNavigation()
+  const ws = workspaces.find(item => item.key === 'gitops')
+  const landing = ws && landingPathOf(ws)
+  if (!loaded) return <PageSkeleton aria-label={t('common.loading')} />
+  return landing ? <RedirectKeepQuery to={landing} /> : <p role="alert">{t('gitOpsDeliveries.denied')}</p>
 }

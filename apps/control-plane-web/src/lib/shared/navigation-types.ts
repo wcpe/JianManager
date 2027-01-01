@@ -25,6 +25,8 @@ export interface NavEntry {
   labelKey: string
   icon?: LucideIcon
   perm?: string | string[]
+  /** 额外需要的节点，与 perm 同时满足。 */
+  requires?: string
 }
 
 /** 

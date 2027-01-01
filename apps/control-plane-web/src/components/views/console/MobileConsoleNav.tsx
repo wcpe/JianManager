@@ -35,7 +35,7 @@ function panelLinkClass(isActive: boolean): string {
 
 function isRouteActive(pathname: string, to: string): boolean {
   if (to === '/') return pathname === '/'
-  if (to === '/networks') return pathname === '/networks'
+  if (to === '/networks' || to === '/runtime-assets') return pathname === to
   return pathname === to || pathname.startsWith(`${to}/`)
 }
 
@@ -61,7 +61,7 @@ export interface MobileConsoleNavProps {
  * 旧实现把六域顶层分组直接铺成 5 格，于是只有前 5 个域可见——观测、客户端分发、
  * 平台设置在手机上**永远点不到**，是个静默的功能缺失。四工作区结构下如果照搮平铺，
  * 会变成 13 个分组只显示 5 个，缺失更严重。
- * 以工作区为格子后：格子数固定为 4（≤5，不会截断），点击格子回到该工作区落地页。
+ * 以工作区为格子后：格子最多为 5（≤5，不会截断），点击格子回到该工作区落地页。
  * 二级分组仍由顶栏左侧的菜单入口打开，避免底部页眉按钮和桌面页眉语义重复。
  */
 export function MobileConsoleNav({

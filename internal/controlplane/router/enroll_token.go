@@ -20,6 +20,7 @@ import (
 // EnrollInstallConfig 拼装一键安装命令所需的对外地址。
 // 全部可选：留空字段在签发时按请求 Host 推断（适配同机/反代部署），显式配置可覆盖。
 type EnrollInstallConfig struct {
+	WorkerTLS bool
 	// AdvertiseGRPC 对外公布的 CP gRPC 地址（host:port）。留空则由请求 Host + GRPCPort 推断。
 	AdvertiseGRPC string
 	// GRPCPort CP gRPC 端口，用于在 AdvertiseGRPC 留空时与请求 Host 拼装。
@@ -67,12 +68,16 @@ func (h *EnrollTokenHandler) Issue(c *gin.Context) {
 
 	grpcAddr := h.resolveGRPCAddr(c)
 	scriptBase := h.resolveScriptBase(c)
-	linuxDownloadURL, windowsDownloadURL, err := h.installDownloadURLs(scriptBase)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "INTERNAL_ERROR", "message": "签发 Worker 下载 token 失败"})
-		return
-	}
+	var linuxDownloadURL, windowsDownloadURL string
+	if !h.install.WorkerTLS {
+		var downloadErr error
+		linuxDownloadURL, windowsDownloadURL, downloadErr = h.installDownloadURLs(scriptBase)
+		if downloadErr != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "INTERNAL_ERROR", "message": "签发 Worker 下载 token 失败"})
+			return
+		}
 
+	}
 	// 下载地址准备成功后再签发，避免失败时残留用户无法使用的接入凭据。
 	uid := h.currentUserID(c)
 	tok, plaintext, err := h.svc.Issue(req.NodeName, req.TTLMinutes, uid)
@@ -87,7 +92,16 @@ func (h *EnrollTokenHandler) Issue(c *gin.Context) {
 		"expiresAt":   tok.ExpiresAt,
 	})
 
+	// The legacy installer does not configure a trusted CA. Never issue a
+	// plaintext bootstrap command for a TLS-only listener.
+	c.Header("Cache-Control", "no-store")
+	linux, windows := "", ""
+	if !h.install.WorkerTLS {
+		linux = buildLinuxInstallCommand(scriptBase, grpcAddr, plaintext, tok.NodeName, linuxDownloadURL)
+		windows = buildWindowsInstallCommand(scriptBase, grpcAddr, plaintext, tok.NodeName, windowsDownloadURL)
+	}
 	c.JSON(http.StatusCreated, gin.H{
+		"workerTLS":             h.install.WorkerTLS,
 		"token":                 plaintext, // 明文，仅此次返回、不可二次读取
 		"tokenId":               tok.ID,
 		"tokenPrefix":           tok.TokenPrefix,
@@ -95,8 +109,8 @@ func (h *EnrollTokenHandler) Issue(c *gin.Context) {
 		"nodeName":              tok.NodeName,
 		"controlPlaneGrpc":      grpcAddr,
 		"scriptBaseUrl":         scriptBase, // CP 托管安装脚本的基址，供前端拼「手动安装步骤」兜底命令
-		"installCommandLinux":   buildLinuxInstallCommand(scriptBase, grpcAddr, plaintext, tok.NodeName, linuxDownloadURL),
-		"installCommandWindows": buildWindowsInstallCommand(scriptBase, grpcAddr, plaintext, tok.NodeName, windowsDownloadURL),
+		"installCommandLinux":   linux,
+		"installCommandWindows": windows,
 	})
 }
 

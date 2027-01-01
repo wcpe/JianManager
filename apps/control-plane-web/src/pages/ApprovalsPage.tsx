@@ -13,8 +13,11 @@ import {
 } from '@/api/approvals'
 import { Button } from '@jianmanager/ui/components/button'
 import { PageHelp } from '@jianmanager/ui/components/layout'
+import { DeliveryApproval } from '@/components/views/approvals/DeliveryApproval'
+import { validScope } from '@/api/gitOpsJars'
 import { ApprovalListView } from '@/components/views/approvals/ApprovalListView'
 import DangerConfirm from '@/components/views/common/DangerConfirm'
+import { useAuthStore } from '@/stores/auth'
 import { usePermissionsStore } from '@/stores/permissions'
 
 type ErrResp = { response?: { data?: { message?: string }; status?: number } }
@@ -33,6 +36,7 @@ const errMsg = (e: unknown, fallback: string) => (e as ErrResp)?.response?.data?
  */
 export default function ApprovalsPage() {
   const { t } = useTranslation()
+  const permissionsLoaded = usePermissionsStore(s => s.loaded)
   const canDecide = usePermissionsStore((s) => s.hasPerm('approval.decide'))
   const canRead = usePermissionsStore((s) => s.hasPerm('approval.read')) || canDecide
   const [params, setParams] = useSearchParams()
@@ -41,19 +45,22 @@ export default function ApprovalsPage() {
   const own = status === 'mine'
   const [withdrawTarget, setWithdrawTarget] = useState<ApprovalTicketInfo | null>(null)
   const [withdrawNotice, setWithdrawNotice] = useState('')
-  const [expandedId, setExpandedId] = useState<number | null>(null)
+  const viewer = useAuthStore(s => s.claimsUserId)
+  const rawId = params.get('ticket')
+  const selected = rawId === null ? undefined : /^[1-9]\d{0,9}$/.test(rawId) ? Number(rawId) : 0
+  const [expandedId, setExpandedId] = useState<number | null | undefined>()
   const [confirmTarget, setConfirmTarget] = useState<{ row: ApprovalTicketInfo; mode: 'approve' | 'reject' } | null>(
     null,
   )
 
-  const listQ = useApprovals(status)
+  const listQ = useApprovals(status, 50, selected, permissionsLoaded)
   const approve = useApproveApproval()
   const reject = useRejectApproval()
   const withdraw = useWithdrawApproval()
 
   const selectFilter = (value: string) => {
     setParams(value === 'pending' ? {} : { view: value }, { replace: true })
-    setExpandedId(null)
+    setExpandedId(undefined)
     setWithdrawNotice('')
   }
 
@@ -78,8 +85,11 @@ export default function ApprovalsPage() {
     setConfirmTarget({ row, mode: 'reject' })
   }
 
+  const invalidDelivery = confirmTarget?.mode === 'approve' && confirmTarget.row.action === 'gitops.delivery.apply' &&
+    (!validScope(confirmTarget.row.delivery) || confirmTarget.row.targetType !== 'delivery_batch' ||
+      !/^[1-9]\d{0,9}$/.test(confirmTarget.row.targetId))
   const submitDecision = async () => {
-    if (!confirmTarget) return
+    if (!confirmTarget || invalidDelivery) return
     const { row, mode } = confirmTarget
     try {
       if (mode === 'approve') {
@@ -143,10 +153,11 @@ export default function ApprovalsPage() {
       {own && withdrawNotice && <p role="status" className="text-sm">{withdrawNotice}</p>}
       {listQ.isError && <p role="alert">{t('approvals.loadFailed')}</p>}
       <ApprovalListView
-        items={listQ.data ?? []}
+        items={listQ.isError ? [] : listQ.data ?? []}
+        viewerId={viewer}
         loading={listQ.isLoading}
-        expandedId={expandedId}
-        onToggleExpand={(id) => setExpandedId((cur) => (cur === id ? null : id))}
+        expandedId={expandedId === undefined ? selected : expandedId}
+        onToggleExpand={(id) => setExpandedId((cur) => ((cur === undefined ? selected : cur) === id ? null : id))}
         onApprove={handleApprove}
         onReject={handleReject}
         canDecide={canDecide && !own}
@@ -173,7 +184,7 @@ export default function ApprovalsPage() {
           }
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
         >
-          <div className="w-full max-w-md space-y-4 rounded-lg bg-background p-5 shadow-lg">
+          <div className="max-h-[calc(100dvh-2rem)] w-full max-w-md space-y-4 overflow-y-auto rounded-lg bg-background p-5 shadow-lg">
             <h2 className="text-base font-semibold">
               {confirmTarget.mode === 'approve'
                 ? t('approvals.approveConfirmTitle')
@@ -184,6 +195,7 @@ export default function ApprovalsPage() {
                 ? t('approvals.approveConfirmBody', { action: confirmTarget.row.action })
                 : confirmTarget.row.action}
             </p>
+            <DeliveryApproval row={confirmTarget.row} />
             <div className="flex justify-end gap-2">
               <Button variant="outline" onClick={() => setConfirmTarget(null)}>
                 {t('common.cancel')}
@@ -191,7 +203,7 @@ export default function ApprovalsPage() {
               <Button
                 variant={confirmTarget.mode === 'approve' ? 'default' : 'destructive'}
                 onClick={() => void submitDecision()}
-                disabled={approve.isPending || reject.isPending}
+                disabled={invalidDelivery || approve.isPending || reject.isPending}
               >
                 {confirmTarget.mode === 'approve' ? t('approvals.approve') : t('approvals.reject')}
               </Button>

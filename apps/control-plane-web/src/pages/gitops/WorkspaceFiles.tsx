@@ -9,7 +9,8 @@ import {
   useGitOpsCommit, useGitOpsDiff, useGitOpsSelection, useGitOpsWorkspaceFiles, useSaveGitOpsWorkspaceFile,
   useWorkspaceBusy, validConfigPath, validConfigText, type GitOpsWorkspace, type GitOpsWorkspaceFile, type GitOpsCommitReceipt,
 } from '@/api/gitOpsWorkspace'
-import { Difference, Field, ManagedText, TextPreview, WorkspaceDialog, WorkspaceError } from './WorkspaceUI'
+import { DeskDiff } from './DeskImport'
+import { Field, ManagedText, TextPreview, WorkspaceDialog, WorkspaceError } from './WorkspaceUI'
 
 /** 文件树按仓库路径分组，选择以完整路径为准，同名文件不会串行。 */
 interface TreeProps { files: GitOpsWorkspaceFile[]; active?: string; onChoose: (path: string) => void; depth?: number }
@@ -108,17 +109,23 @@ export default function WorkspaceFiles({ ws, write }: { ws: GitOpsWorkspace; wri
         <div className="max-h-96 overflow-auto"><FileTree files={rows} active={current?.path} onChoose={setPath} /></div>
       </Panel>
       {current && <Panel className="min-w-0" title={t(preview ? 'gitOps.fileDiff' : 'gitOps.preview')} bodyClassName="min-w-0 space-y-3"
-        actions={canWrite && <Button size="sm" variant="outline" disabled={busy} onClick={() => setEditor(current)}>
+        actions={canWrite && !current.path.startsWith('release-artifacts/') && <Button size="sm" variant="outline" disabled={busy} onClick={() => setEditor(current)}>
           <Pencil aria-hidden />{t('gitOps.editFile')}
         </Button>}>
         <p className="break-all font-mono text-xs text-muted-foreground">{current.path} · {t('gitOps.revision', { revision: current.revision })}</p>
-        {preview ? <Difference item={preview} /> : <TextPreview text={current.content} />}
+        {preview ? <DeskDiff key={current.path} before={preview.before} after={preview.after} /> : <TextPreview text={current.content} />}
       </Panel>}
     </div>
     <Panel title={t('gitOps.changes')} bodyClassName="space-y-2" actions={canWrite &&
       <Button size="sm" disabled={busy || !staged.length} onClick={() => setCommit({ ws, staged })}>
         <GitCommitHorizontal aria-hidden />{t('gitOps.commit')}
       </Button>}>
+      {canWrite && changes.length > 1 && <div className="flex flex-wrap gap-2">
+        <Button size="sm" variant="outline" disabled={busy || staged.length === changes.length} onClick={() => selection.mutate({
+          action: 'stage', paths: changes.filter(c => !c.staged).map(c => c.path),
+        })}>{t('desk.stageAll')}</Button>
+        <Button size="sm" variant="ghost" disabled={busy || !staged.length} onClick={() => selection.mutate({ action: 'unstage', paths: staged })}>{t('desk.unstageAll')}</Button>
+      </div>}
       {diff.isPending && <p>{t('common.loading')}</p>}
       {diff.isSuccess && <p className="text-xs text-muted-foreground">{changes.length ? t('gitOps.diffSummary', {
         staged: diff.data.staged, unstaged: diff.data.unstaged,

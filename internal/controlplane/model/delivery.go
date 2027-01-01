@@ -43,6 +43,13 @@ const (
 
 // DeliveryBatch 记录一次不可变输入绑定的 GitOps 交付批次。
 type DeliveryBatch struct {
+	JarLockID      string             `gorm:"size:64" json:"jarLockId,omitempty"`
+	JarLockDigest  string             `gorm:"size:64" json:"jarLockDigest,omitempty"`
+	JarPlugin      string             `gorm:"size:128" json:"jarPlugin,omitempty"`
+	JarVersion     string             `gorm:"size:128" json:"jarVersion,omitempty"`
+	JarSHA256      string             `gorm:"size:64" json:"jarSha256,omitempty"`
+	JarReceipt     string             `gorm:"type:text" json:"jarReceipt,omitempty"`
+	JarBaseline    string             `gorm:"type:text" json:"-"`
 	ID             uint               `gorm:"primaryKey" json:"id"`
 	UUID           string             `gorm:"type:char(36);uniqueIndex;not null" json:"uuid"`
 	ManifestID     string             `gorm:"type:varchar(128);not null;index" json:"manifestId"`
@@ -141,3 +148,16 @@ type DeliveryReclaimRun struct {
 }
 
 func (DeliveryReclaimRun) TableName() string { return "delivery_reclaim_runs" }
+
+// JarReceipt binds the activated process and configuration to the approved artifact.
+type JarReceipt struct {
+	TargetID      uint   `json:"targetId"`
+	Plugin        string `json:"plugin"`
+	Version       string `json:"version"`
+	SHA256        string `json:"sha256"`
+	ConfigDigest  string `json:"configDigest"`
+	Generation    string `json:"generation"`
+	State         string `json:"state"`
+	JarLockID     string `json:"jarLockId"`
+	JarLockDigest string `json:"jarLockDigest"`
+}

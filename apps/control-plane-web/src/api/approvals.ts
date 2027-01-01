@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import api from '@/api/client'
+import type { DeliveryScope } from './gitOpsJars'
 import { useAuthStore } from '@/stores/auth'
 
 /** 
@@ -34,6 +35,7 @@ export interface ApprovalTicketInfo {
   targetType: string
   targetId: string
   payloadHash?: string
+  delivery?: DeliveryScope
   payloadFrozen?: string
   evidence?: string
   reason: string
@@ -57,13 +59,21 @@ export interface ApprovalTicketInfo {
  * 这个语义必须由服务端兑现：缺省值 pending 与「不过滤」若共用一个参数，
  * 前端无论传什么都表达不出「全部」，只会拿到一张空列表。
  */
-export function useApprovals(status = 'pending', limit = 50) {
+export function useApprovals(status = 'pending', limit = 50, selected?: number, enabled = true) {
   const own = status === 'mine'
   const userId = useAuthStore((s) => s.claimsUserId)
   return useQuery({
-    queryKey: ['approvals', userId, status, limit],
+    queryKey: ['approvals', userId, status, limit, selected],
+    enabled,
     refetchInterval: ({ state }) => state.data?.some((t) => t.status === 'pending' || t.status === 'executing') ? 15_000 : false,
     queryFn: async () => {
+      if (selected !== undefined) {
+        if (!Number.isSafeInteger(selected) || selected <= 0) return []
+        const path = own ? '/approvals/own/' : '/approvals/'
+        const { data } = await api.get<ApprovalTicketInfo>(path + selected)
+        if (data.id !== selected) throw new Error('APPROVAL_CHANGED')
+        return [data]
+      }
       // 申请人接口按登录身份过滤，省略 status 才能看到包括执行结果在内的全部状态。
       const { data } = await api.get<{ items: ApprovalTicketInfo[] }>(own ? '/approvals/own' : '/approvals', {
         params: own ? { limit } : { status, limit },
@@ -74,8 +84,9 @@ export function useApprovals(status = 'pending', limit = 50) {
 }
 
 export function useApproval(id: number | null) {
+  const viewer = useAuthStore(s => s.claimsUserId)
   return useQuery({
-    queryKey: ['approval', id],
+    queryKey: ['approval', id, viewer],
     enabled: id != null,
     queryFn: async () => {
       const { data } = await api.get<ApprovalTicketInfo>(`/approvals/${id}`)

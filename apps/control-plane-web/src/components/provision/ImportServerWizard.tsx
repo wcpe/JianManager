@@ -20,6 +20,7 @@ import ImportServerWizardView, {
 interface ImportServerWizardProps {
   open: boolean
   onClose: () => void
+  onImported?: (id: number) => void
   /** 预选节点（节点页入口传当前节点；实例列表入口不传，由向导内选择）。 */
   initialNodeId?: number
 }
@@ -46,7 +47,7 @@ function apiMessage(err: unknown, fallback: string): string {
  *
  * 保留同路径默认导出与同名 props，调用点（InstancesPage）无需改动。
  */
-export default function ImportServerWizard({ open, onClose, initialNodeId }: ImportServerWizardProps) {
+export default function ImportServerWizard({ open, onClose, onImported, initialNodeId }: ImportServerWizardProps) {
   const { t } = useTranslation()
   const navigate = useNavigate()
   const { data: nodes } = useNodes()
@@ -141,7 +142,7 @@ export default function ImportServerWizard({ open, onClose, initialNodeId }: Imp
           )
         })
       }
-      onImported={(instanceId) => navigate(`/instances/${instanceId}`)}
+      onImported={onImported ?? ((instanceId) => navigate(`/instances/${instanceId}`))}
       renderDirectoryPicker={({ nodeId, onPick, onCancel }) => (
         // key=nodeId：换节点即重挂目录选择器（复位其内部浏览路径），与迁包前一致
         <DirectoryPicker key={nodeId} nodeId={nodeId} onPick={onPick} onCancel={onCancel} />

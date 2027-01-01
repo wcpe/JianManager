@@ -45,11 +45,6 @@
 | [任务中心](automation.md#任务中心) | `/tasks` | 跟踪后台操作的步骤、进度和错误 |
 | [定时任务](automation.md#定时任务) | `/schedules` | 为实例安排启停、命令或备份，查询执行记录 |
 | [备份](backups.md#备份) | `/backups` | 创建全量或增量备份，停服恢复，配置世界备份策略 |
-| [GitHub 配置源](gitops.md#github-配置源) | `/gitops/source` | 绑定仓库与发布分支，检查同步进度 |
-| [GitOps 工作区](gitops.md#gitops-工作区) | `/gitops/workspaces` | 检出分支、编辑个人草稿、预检引用和推送 |
-| [导入与漂移](gitops.md#导入与漂移) | `/gitops/imports` | 比较仓库、旧平台与实例采集结果，处理冲突 |
-| [GitOps 发布看板](gitops.md#gitops-发布看板) | `/gitops/deliveries` | 按发布模式和批次状态跟踪 GitOps 变更 |
-| [GitOps 发布批次](gitops.md#gitops-发布批次) | `/gitops/deliveries/:id` | 查目标回执和审计，暂停、继续或预览撤管 |
 | [配置基线](configuration.md#配置基线) | `/config-baselines` | 比较集群模板与现场内容，处理配置漂移 |
 | [配置纳管](configuration.md#配置纳管) | `/config-adopt` | 扫描现有文件，将选中的配置登记到平台 |
 | [配置文件](configuration.md#配置文件) | `/config-files` | 建立逻辑配置文件、管理元数据与回收站 |
@@ -58,6 +53,28 @@
 | [交付单详情](configuration.md#交付单详情) | `/config-deliveries/:id` | 审批、分批放量、观察、暂停与回滚 |
 | [探针托管](configuration.md#探针托管) | `/probe/managed` | 管理探针自身配置、分批下发并对账 |
 | [通知中心](observability.md#通知中心) | `/notifications` | 查找站内消息与告警，跳转到关联任务 |
+
+## GitOps
+
+| 页面 | 面板路径 | 可以做什么 |
+|---|---|---|
+| [GitOps](gitops.md#gitops-入口) | `/gitops` | 打开当前账号有权查看的首个入口 |
+| [GitHub 配置源](gitops.md#github-配置源) | `/gitops/source` | 绑定仓库与发布分支，检查同步进度 |
+| [操作引导](gitops.md#操作引导) | `/gitops/guide` | 新手检查、两台外部主机接入与首份基线 |
+| [分批发布](gitops.md#分批发布) | `/gitops/fleet` | 单台试发、跨节点分批、回执核验与逆序回退 |
+| [发布工作台](gitops.md#发布工作台) | `/gitops/workbench` | 批量上传、对比草稿、暂存版本、晋级正式服与线上应急修复 |
+| [GitOps 工作区](gitops.md#gitops-工作区) | `/gitops/workspaces` | 检出分支、编辑个人草稿、预检引用和推送 |
+| [导入预览](gitops.md#导入预览) | `/gitops/imports` | 比较仓库、旧平台与实例采集结果，处理冲突 |
+| [受管文件](gitops.md#受管文件) | `/gitops/managed` | 按实例查来源与摘要，接管文件或生成基础配置清单 |
+| [插件配置](gitops.md#插件配置四层继承) | `/gitops/plugins` | 查看字段来源和影响范围，按实例审查并接管配置 |
+| [配置漂移](gitops.md#配置漂移) | `/gitops/drift` | 依环境、实例与状态查样本，按需重新采样 |
+| [制品版本](nodes.md#制品版本) | `/runtime-assets/versions` | 登记、引用、节点缓存分发与实例插件运行版本查验 |
+| [发布清单](gitops.md#发布清单) | `/gitops/manifests` | 按环境和状态定位提交 |
+| [清单详情](gitops.md#清单详情) | `/gitops/manifests/:id` | 验证清单，申请配置交付或关联插件 JAR |
+| [交付批次](gitops.md#交付批次) | `/gitops/deliveries` | 按清单编号和批次状态跟踪 GitOps 变更 |
+| [批次详情](gitops.md#批次详情) | `/gitops/deliveries/:id` | 核对写入、进程代次、运行版本与目标回执 |
+| [历史回退](gitops.md#历史回退) | `/gitops/rollback` | 查找历史版本，选择实例并申请回退 |
+| [回退详情](gitops.md#回退详情) | `/gitops/rollback/:id` | 复核目标与修订，检查关联交付和生效情况 |
 
 ## 运营与分发
 
@@ -79,8 +96,7 @@
 | [权限配置](access.md#权限配置) | `/permissions` | 编辑角色模板、用户绑定和单独覆盖，预览有效权限 |
 | [我的令牌](access.md#我的令牌) | `/my-tokens` | 签发和吊销个人设备令牌 |
 | [OAuth 授权](access.md#oauth-授权) | `/oauth-grants` | 查看外部应用的授权范围、有效期并撤销 |
-| [运行时资产](nodes.md#运行时资产) | `/runtime-assets` | 查询各节点的 JDK 和制品库存，检查引用 |
-| [服务端制品版本](nodes.md#服务端制品版本) | `/runtime-assets/versions` | 为本地核心与插件登记版本，查当前和回滚绑定 |
+| [运行时资产](nodes.md#运行时资产) | `/runtime-assets` | 制品文件、存储对账、JDK 运行时三个标签，可按链接直达 |
 | [探针版本库](nodes.md#探针版本库) | `/artifact-versions` | 同步或上传 ServerProbe，缓存并选择默认版本 |
 | [模板](nodes.md#模板) | `/templates` | 复用启动命令和核心下载配置 |
 | [存储](platform.md#存储) | `/storage` | 查看平台数据根占用、归档分布和临时缓存 |

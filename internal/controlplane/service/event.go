@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	cpgrpc "github.com/wcpe/JianManager/internal/controlplane/grpc"
@@ -16,6 +17,10 @@ type InstanceEvent struct {
 	Type         string `json:"type"`
 	Data         string `json:"data"`
 	Timestamp    int64  `json:"timestamp"`
+	// 只用于内部告警隔离重连前后的输出片段。
+	streamID uint64
+	// 内部全量订阅用来发现丢弃的事件，不进入浏览器响应。
+	broadcastSeq uint64
 }
 
 // EventService 订阅所有 Worker 的实例事件流并扇出给前端 SSE 客户端。
@@ -25,16 +30,18 @@ type InstanceEvent struct {
 // 在 Worker 的 VL 里，再往 CP 写一份只是重复存储 + 让业务库背日志量。
 // 实例日志现在由 Worker 采集后经 /logs/federation 联邦查询。
 type EventService struct {
-	pool   *cpgrpc.ClientPool
-	mu     sync.RWMutex
-	subs   map[chan InstanceEvent]bool // true 只订阅状态，不向浏览器分发进程输出。
-	ctx    context.Context
-	cancel context.CancelFunc
+	pool     *cpgrpc.ClientPool
+	mu       sync.Mutex
+	sequence uint64
+	subs     map[chan InstanceEvent]bool // true 只订阅状态，不向浏览器分发进程输出。
+	ctx      context.Context
+	cancel   context.CancelFunc
 	// streamMu/streaming 保证每节点只起一条事件流订阅（F4）：重复的 StartWorkerStream
 	// 会建立重复长驻订阅，导致 stdout/stderr 双写、事件重复扇出。订阅 goroutine 退出时清除标记，
 	// 使节点真正重连后仍能重建订阅。
-	streamMu  sync.Mutex
-	streaming map[string]struct{}
+	streamMu   sync.Mutex
+	streaming  map[string]struct{}
+	nextStream atomic.Uint64
 }
 
 // NewEventService 创建事件服务。
@@ -85,8 +92,8 @@ func (es *EventService) refreshInstance(uuid string) {
 // StartWorkerStream 启动到指定 Worker 的事件流订阅（每节点单飞F4）。
 // nodeUUID 为空时自动订阅所有已连接节点。
 func (es *EventService) StartWorkerStream(nodeUUID string) {
-	client, ok := es.pool.Get(nodeUUID)
-	if !ok {
+	_, ok := es.pool.Get(nodeUUID)
+	if !ok || es.ctx.Err() != nil {
 		slog.Warn("EventService: 无法获取 Worker 客户端", "nodeUUID", nodeUUID)
 		return
 	}
@@ -109,53 +116,62 @@ func (es *EventService) StartWorkerStream(nodeUUID string) {
 			es.streamMu.Lock()
 			delete(es.streaming, nodeUUID)
 			es.streamMu.Unlock()
+			// 断流退出与新隧道上线可能交错。上线回调若已被旧订阅挡住，释放标记后再检查一次。
+			if es.ctx.Err() == nil {
+				if _, ok := es.pool.Get(nodeUUID); ok {
+					es.StartWorkerStream(nodeUUID)
+				}
+			}
 		}()
-		es.streamFromWorker(nodeUUID, client)
+		es.streamFromWorker(nodeUUID)
 	}()
 }
 
-// streamFromWorker 从单个 Worker 拉取事件并扇出。
-func (es *EventService) streamFromWorker(nodeUUID string, client *cpgrpc.Client) {
-	slog.Info("EventService: 开始订阅 Worker 事件流", "nodeUUID", nodeUUID)
-
-	for {
+// 每轮重新取当前反向隧道绑定的客户端，避免重叠重连后继续使用旧连接。
+func (es *EventService) streamFromWorker(nodeUUID string) {
+	const initial = 250 * time.Millisecond
+	delay := initial
+	for es.ctx.Err() == nil {
+		client, ok := es.pool.Get(nodeUUID)
+		if !ok {
+			return
+		}
+		stream, err := client.Worker.StreamInstanceEvents(es.ctx, &workerpb.StreamInstanceEventsRequest{})
+		if err == nil {
+			serial := es.nextStream.Add(1)
+			for {
+				var evt *workerpb.InstanceEvent
+				evt, err = stream.Recv()
+				if err != nil {
+					break
+				}
+				delay = initial
+				es.broadcast(InstanceEvent{
+					InstanceUUID: evt.InstanceUuid, Type: evt.Type, Data: evt.Data, Timestamp: evt.Timestamp,
+					streamID: serial,
+				})
+			}
+		}
+		if es.ctx.Err() != nil {
+			return
+		}
+		slog.Warn("实例事件流断开，等待重新订阅", "nodeUUID", nodeUUID, "err", err, "delay", delay)
 		select {
 		case <-es.ctx.Done():
 			return
-		default:
+		case <-time.After(delay):
 		}
-
-		stream, err := client.Worker.StreamInstanceEvents(es.ctx, &workerpb.StreamInstanceEventsRequest{})
-		if err != nil {
-			slog.Warn("EventService: 订阅 Worker 事件流失败", "nodeUUID", nodeUUID, "err", err)
-			return
-		}
-
-		for {
-			evt, err := stream.Recv()
-			if err != nil {
-				slog.Info("EventService: Worker 事件流断开", "nodeUUID", nodeUUID, "err", err)
-				break
-			}
-
-			// 实例事件仅经 SSE 扇出给前端（实例日志由 Worker 采集、不过 CP）。
-			event := InstanceEvent{
-				InstanceUUID: evt.InstanceUuid,
-				Type:         evt.Type,
-				Data:         evt.Data,
-				Timestamp:    evt.Timestamp,
-			}
-
-			es.broadcast(event)
-		}
+		delay = min(2*delay, 5*time.Second)
 	}
 }
 
 // broadcast 扇出事件给所有订阅者。
 func (es *EventService) broadcast(evt InstanceEvent) {
-	es.mu.RLock()
-	defer es.mu.RUnlock()
-
+	// 仅持有 mu。分配序号和扇出必须同序，每个订阅者只执行一次非阻塞发送。
+	es.mu.Lock()
+	defer es.mu.Unlock()
+	es.sequence++
+	evt.broadcastSeq = es.sequence
 	for ch, stateOnly := range es.subs {
 		if stateOnly && evt.Type != "state_change" && evt.Type != "instance_refresh" {
 			continue

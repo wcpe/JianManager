@@ -46,7 +46,7 @@ describe('RuntimeAssetsPage（多运行时矩阵与刷新）', () => {
   it('矩阵渲染多类型：jdk 与 nodejs 各成列、类型徽章区分，nodejs 引用恒 0', async () => {
     loginMockUser()
     seedNodejsRuntime()
-    renderWithProviders(<RuntimeAssetsPage />)
+    renderWithProviders(<RuntimeAssetsPage />, { route: '/runtime-assets?tab=runtimes' })
 
     expect(await screen.findByText('节点 × 运行时矩阵（格内为引用实例数）')).toBeInTheDocument()
     // 类型徽章：seed 两个 temurin JDK → 两列 JDK 徽章；nodejs 一列。
@@ -71,7 +71,7 @@ describe('RuntimeAssetsPage（多运行时矩阵与刷新）', () => {
     for (const rec of syncs.list()) syncs.update(rec.id, { syncedAt: '2026-06-28T08:00:00Z' })
 
     const user = userEvent.setup()
-    renderWithProviders(<RuntimeAssetsPage />)
+    renderWithProviders(<RuntimeAssetsPage />, { route: '/runtime-assets?tab=runtimes' })
 
     // 初始 syncedAt = 上面注入的固定历史时间（非「刚刚」）。
     const syncLabel = await screen.findByText(/上次同步/)
@@ -95,7 +95,7 @@ describe('RuntimeAssetsPage（多运行时矩阵与刷新）', () => {
     interface MockRuntimeSync { id: number; nodeId: number; syncedAt: string | null }
     const syncs = db<MockRuntimeSync>('runtime-syncs')
     for (const rec of syncs.list()) syncs.update(rec.id, { syncedAt: null })
-    renderWithProviders(<RuntimeAssetsPage />)
+    renderWithProviders(<RuntimeAssetsPage />, { route: '/runtime-assets?tab=runtimes' })
 
     expect(await screen.findByText('尚未同步')).toBeInTheDocument()
   })
@@ -104,7 +104,7 @@ describe('RuntimeAssetsPage（多运行时矩阵与刷新）', () => {
     loginMockUser()
     const user = userEvent.setup()
     mockInject('post', '/runtime-assets/refresh', { kind: 'status', status: 500 })
-    renderWithProviders(<RuntimeAssetsPage />)
+    renderWithProviders(<RuntimeAssetsPage />, { route: '/runtime-assets?tab=runtimes' })
 
     expect(await screen.findByText('21.0.3+9')).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: /刷新/ }))

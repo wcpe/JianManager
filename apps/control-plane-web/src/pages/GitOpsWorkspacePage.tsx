@@ -69,7 +69,14 @@ function Workbench(access: Access) {
   const rows = denied ? [] : list.data?.items ?? []
   // 深链允许打开首屏以外的导入回执；未授权时不回退到其他工作区。
   const current = selected ? rows.find(item => item.id === selected) ?? { id: selected } : rows[0]
-  const [tab, setTab] = useState('files')
+  const requested = params.get('tab') ?? ''
+  const tab = ['history', 'baselines', ...(access.readInstances ? ['preflight'] : [])].includes(requested) ? requested : 'files'
+  const setTab = (next: string) => {
+    const query = new URLSearchParams(params)
+    if (next === 'files') query.delete('tab')
+    else query.set('tab', next)
+    setParams(query)
+  }
   const inGit = tab === 'files' || tab === 'history'
   return <PageShell>
     <PageHeader title={t('nav.gitOpsWorkspace')} description={t('gitOps.description')} actions={
@@ -114,7 +121,7 @@ function Workbench(access: Access) {
       {access.readInstances && <TabsContent value="preflight"><ReferencePreflight /></TabsContent>}
     </Tabs>}
     {creating && !denied && <CreateWorkspace onClose={() => setCreating(false)} onCreate={id => {
-      setCreating(false); setPage(1); setSelected(id); setTab('files')
+      setCreating(false); setPage(1); setParams({ workspaceId: String(id) })
     }} />}
   </PageShell>
 }

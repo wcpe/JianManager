@@ -1,5 +1,6 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import api from '@/api/client'
+import type { JarLock } from './gitOpsJars'
 import { newUUID } from '@/lib/shared/uuid'
 
 export type GitOpsDeliveryState =
@@ -22,7 +23,11 @@ export type GitOpsDeliveryTargetState =
   | 'skipped'
 export type GitOpsDeliveryStepState = 'pending' | 'running' | 'succeeded' | 'failed' | 'skipped'
 
-export interface GitOpsDeliveryBatch {
+export interface GitOpsDeliveryBatch extends JarLock {
+  jarReceipt?: string
+  jarPlugin?: string
+  jarVersion?: string
+  jarSha256?: string
   id: number
   uuid: string
   manifestId: string
@@ -43,6 +48,8 @@ export interface GitOpsDeliveryTarget {
   batchId: number
   targetId: number
   state: GitOpsDeliveryTargetState | string
+  expectedDigest?: string
+  appliedDigest?: string
   currentStep?: string
   retryCount: number
   lastError?: string
@@ -69,6 +76,7 @@ export interface GitOpsDeliveryEvent {
   id?: number | string
   type?: string
   action?: string
+  kind?: string
   message?: string
   actorId?: number
   createdAt?: string
@@ -116,7 +124,7 @@ export function useGitOpsDelivery(id: number | null) {
     queryFn: async () => (await api.get<GitOpsDeliveryBatch>(`${ROOT}/${id}`)).data,
     refetchInterval: (query) => {
       const state = query.state.data?.state
-      return state === 'pending' || state === 'preparing' || state === 'applying' ? 3000 : false
+      return state === 'pending' || state === 'approved' || state === 'awaiting_approval' || state === 'preparing' || state === 'applying' ? 3000 : false
     },
   })
 }
@@ -172,8 +180,8 @@ function useDeliveryMutation<TInput, TOutput>(mutationFn: (input: TInput) => Pro
 }
 
 export function useCreateGitOpsDelivery() {
-  return useDeliveryMutation(async (input: { manifestId: string; targetIds: number[]; mode: 'auto' | 'approval' }) => {
-    const { data } = await api.post<GitOpsDeliveryBatch>(ROOT, { ...input, idempotencyKey: newUUID() })
+  return useDeliveryMutation(async (input: JarLock & { manifestId: string; targetIds: number[]; mode: 'auto' | 'approval'; idempotencyKey?: string }) => {
+    const { data } = await api.post<GitOpsDeliveryBatch>(ROOT, { ...input, idempotencyKey: input.idempotencyKey ?? newUUID() })
     return data
   })
 }
@@ -202,7 +210,9 @@ export function useResumeGitOpsDelivery() {
 export function useReclaimPreview() {
   return useMutation({
     mutationFn: async (input: { manifestId: string; targetId: number }) =>
-      (await api.post<ReclaimPreview>('/gitops/reclaims/preview', input)).data,
+      (await api.post<ReclaimPreview>('/gitops/reclaims/preview', input, {
+        validateStatus: status => status === 200 || status === 422,
+      })).data,
   })
 }
 

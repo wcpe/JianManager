@@ -1,3 +1,4 @@
+import { releasePreviewHandlers } from './gitOpsReleaseMock'
 import { http, HttpResponse } from 'msw'
 import { API } from '@jianmanager/devmock/api'
 import { requirePlatformAdmin } from '@jianmanager/devmock/auth-middleware'
@@ -35,6 +36,7 @@ function readSource() {
 
 /** 开发模式下提供单例绑定、并发修订、分页和同步演示，所有数据留在浏览器内存。 */
 export const gitHubSourceHandlers = [
+  ...releasePreviewHandlers,
   http.get(API(path), info => requirePlatformAdmin(info) ?? HttpResponse.json(readSource())),
   http.get(API(`${path}/branches`), info => {
     const denied = requirePlatformAdmin(info)

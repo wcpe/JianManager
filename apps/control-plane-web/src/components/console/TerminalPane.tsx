@@ -7,7 +7,7 @@ import DangerConfirm from '@/components/views/common/DangerConfirm'
 import { useQueryClient } from '@tanstack/react-query'
 import { instanceQueryOptions, useInstance, useInstanceLifecyclePending, useStartInstance } from '@/api/instances'
 import { useNodes } from '@/api/nodes'
-import { instanceLifecycleControls } from '@/lib/instances/instance-lifecycle-status'
+import { instanceLifecycleControls, productionInstance } from '@/lib/instances/instance-lifecycle-status'
 import { useOnlinePlayers } from '@/api/players'
 import { useInstanceMetrics } from '@/api/metrics'
 import { useTerminalToken } from '@/api/terminal'
@@ -31,6 +31,7 @@ export type TerminalPaneProps = Omit<
   | 'isTokenLoading'
   | 'tokenError'
   | 'canAccessTerminal'
+  | 'productionReadOnly'
   | 'onlinePlayers'
   | 'onNotify'
   | 'historyBacktrack'
@@ -56,7 +57,8 @@ export default function TerminalPane({ instanceId, ...rest }: TerminalPaneProps)
   // 切换实例时不沿用上一台的确认框，即使两台都处于停机状态。
   const [confirmId, setConfirmId] = useState<number | null>(null)
   // 会话管理器只在确实连接时取一次性凭据。禁止提前预取，以免首连两次签发且重取时卸载终端。
-  const { refetch } = useTerminalToken(instanceId, 'write', false)
+  const guarded = productionInstance(instance)
+  const { refetch } = useTerminalToken(instanceId, guarded ? 'read' : 'write', false)
   const fetchToken = useCallback(async () => {
     const result = await refetch()
     const data = result.data
@@ -105,6 +107,7 @@ export default function TerminalPane({ instanceId, ...rest }: TerminalPaneProps)
         onStartInstance={canStart ? () => setConfirmId(instanceId) : undefined}
         isStarting={startInstance.isPending}
         canAccessTerminal={canAccessTerminal}
+        productionReadOnly={guarded}
         onlinePlayers={onlinePlayers}
         onNotify={notify}
         historyBacktrack={historyBacktrack}

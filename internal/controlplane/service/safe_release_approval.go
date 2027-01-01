@@ -296,6 +296,10 @@ type safeReleaseAuthority struct {
 
 // 二次复核人与测试区占用在排空、停服、启动和开放前各重验一次。
 func (s *SafeReleaseService) recheckAuthority(ctx context.Context, p SafeReleasePlan) error {
+	if p.Namespace == "prod" {
+		return ErrProductionConfirmation
+	}
+
 	grant, ok := ctx.Value(safeReleaseAuthorityKey{}).(safeReleaseAuthority)
 	if !ok || grant.reviewer == 0 || grant.reviewer == p.Actor {
 		return ErrTopologyForbidden

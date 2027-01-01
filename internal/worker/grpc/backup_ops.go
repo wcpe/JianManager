@@ -5,14 +5,17 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/wcpe/JianManager/internal/worker/storage"
 	"github.com/wcpe/JianManager/proto/workerpb"
@@ -64,7 +67,7 @@ func (s *Server) CreateBackup(ctx context.Context, req *workerpb.CreateBackupReq
 	manifest, packed, size, checksum, err := writeBackupArchive(absPath, workDir, base, req.Incremental)
 	if err != nil {
 		_ = os.Remove(absPath)
-		return &workerpb.CreateBackupResponse{Success: false, Error: err.Error()}, nil
+		return &workerpb.CreateBackupResponse{Success: false, Error: backupArchiveError(err)}, nil
 	}
 
 	resp := &workerpb.CreateBackupResponse{
@@ -122,7 +125,7 @@ func (s *Server) RestoreBackup(ctx context.Context, req *workerpb.RestoreBackupR
 		backend = b
 	}
 
-	var restored int64
+	archives := make([]string, 0, len(req.RelPaths))
 	for i, rel := range req.RelPaths {
 		abs := s.root.Abs(rel)
 		// 远程归档：本地缺失则按对应 key 拉回。
@@ -144,15 +147,15 @@ func (s *Server) RestoreBackup(ctx context.Context, req *workerpb.RestoreBackupR
 			}
 		}
 		if err := verifyBackupChecksum(abs, checksumAt(req.ChecksumSha256, i)); err != nil {
-			return &workerpb.RestoreBackupResponse{Success: false, Error: err.Error()}, nil
+			return &workerpb.RestoreBackupResponse{Success: false, Error: backupArchiveError(err)}, nil
 		}
-		n, err := extractBackupArchive(abs, workDir)
-		if err != nil {
-			return &workerpb.RestoreBackupResponse{Success: false, Error: err.Error()}, nil
-		}
-		restored += n
+		archives = append(archives, abs)
 	}
 
+	restored, err := restoreBackupChain(archives, workDir, runtime.GOOS == "windows")
+	if err != nil {
+		return &workerpb.RestoreBackupResponse{Success: false, Error: backupArchiveError(err)}, nil
+	}
 	return &workerpb.RestoreBackupResponse{Success: true, RestoredFiles: restored}, nil
 }
 
@@ -243,6 +246,27 @@ func backupRelPath(instanceUUID, backupUUID string) string {
 	return backupsSubdir + "/" + instanceUUID + "/" + backupUUID + ".tar.gz"
 }
 
+// 清单键只用于增量比对，恢复时始终使用 tar 中的原始文件名。filepath.Rel
+// 生成的规范路径不以 ./ 开头，故编码键不会与已有的 UTF-8 路径冲突。
+func backupManifestKey(relSlash string) string {
+	if utf8.ValidString(relSlash) {
+		return relSlash
+	}
+	return "./raw/" + base64.RawURLEncoding.EncodeToString([]byte(relSlash))
+}
+
+// 文件系统错误也可能携带原始路径，不能让失败回执再次因字符串编码无效而丢失。
+func backupArchiveError(err error) string {
+	var pathErr *os.PathError
+	if errors.As(err, &pathErr) {
+		err = pathErr.Err
+	}
+	if !utf8.ValidString(err.Error()) {
+		return "归档文件操作失败，错误信息包含无效编码"
+	}
+	return err.Error()
+}
+
 // writeBackupArchive 遍历 workDir 写出 tar.gz 归档。
 // base 非空（增量）时仅打包新增或变化的常规文件；始终返回工作目录的完整清单。
 // 返回：完整清单、本次实际打包文件数、归档字节数、归档 SHA-256。
@@ -281,11 +305,11 @@ func writeBackupArchive(absArchive, workDir string, base map[string]*workerpb.Ba
 		if !info.Mode().IsRegular() {
 			return nil
 		}
-		entry := &workerpb.BackupManifestEntry{Path: relSlash, Size: info.Size(), ModTime: info.ModTime().Unix()}
+		entry := &workerpb.BackupManifestEntry{Path: backupManifestKey(relSlash), Size: info.Size(), ModTime: info.ModTime().Unix()}
 		manifest = append(manifest, entry)
 
 		if incremental {
-			if prev, ok := base[relSlash]; ok && prev.Size == entry.Size && prev.ModTime == entry.ModTime {
+			if prev, ok := base[entry.Path]; ok && prev.Size == entry.Size && prev.ModTime == entry.ModTime {
 				return nil // 未变化，增量跳过
 			}
 		}
@@ -295,6 +319,10 @@ func writeBackupArchive(absArchive, workDir string, base map[string]*workerpb.Ba
 			return herr
 		}
 		hdr.Name = relSlash
+		if !utf8.ValidString(relSlash) {
+			// GNU 长文件名扩展按字节记录，避免将任意路径当作 UTF-8 文本处理。
+			hdr.Format = tar.FormatGNU
+		}
 		if err := tw.WriteHeader(hdr); err != nil {
 			return err
 		}
@@ -373,6 +401,29 @@ func fileSHA256(path string) (string, error) {
 // extractBackupArchive 解压 tar.gz 归档到 workDir（覆盖同名文件），返回写入文件数。
 // 防御 zip-slip：拒绝解出到 workDir 之外的条目。
 func extractBackupArchive(absArchive, workDir string) (int64, error) {
+	return restoreBackupChain([]string{absArchive}, workDir, runtime.GOOS == "windows")
+}
+
+// 全量和增量都通过路径预检后才能覆盖工作目录，防止后续条目的文件名
+// 在目标系统上无法表示时，早先文件已经被替换。写入时再次执行同一套校验。
+func restoreBackupChain(archives []string, workDir string, requireUTF8 bool) (int64, error) {
+	for _, archive := range archives {
+		if _, err := readBackupArchive(archive, workDir, requireUTF8, nil); err != nil {
+			return 0, err
+		}
+	}
+	var restored int64
+	for _, archive := range archives {
+		n, err := readBackupArchive(archive, workDir, requireUTF8, restoreBackupFile)
+		if err != nil {
+			return restored, err
+		}
+		restored += n
+	}
+	return restored, nil
+}
+
+func readBackupArchive(absArchive, workDir string, requireUTF8 bool, write func(string, *tar.Header, io.Reader) error) (int64, error) {
 	in, err := os.Open(absArchive)
 	if err != nil {
 		return 0, fmt.Errorf("打开归档失败: %w", err)
@@ -402,27 +453,36 @@ func extractBackupArchive(absArchive, workDir string) (int64, error) {
 		if hdr.Typeflag != tar.TypeReg {
 			continue
 		}
+		// Windows 路径转换会替换无效字节，可能错误覆盖另一文件。
+		if requireUTF8 && !utf8.ValidString(hdr.Name) {
+			return n, errors.New("当前系统无法无损恢复归档中的非 UTF-8 文件名")
+		}
 		target := filepath.Join(absWork, filepath.FromSlash(hdr.Name))
 		if target != absWork && !strings.HasPrefix(target, absWork+string(filepath.Separator)) {
 			return n, fmt.Errorf("归档条目越界: %s", hdr.Name)
 		}
-		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-			return n, err
-		}
-		mode := os.FileMode(hdr.Mode)
-		if mode == 0 {
-			mode = 0o644
-		}
-		f, ferr := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
-		if ferr != nil {
-			return n, ferr
-		}
-		_, cerr := io.Copy(f, tr)
-		_ = f.Close()
-		if cerr != nil {
-			return n, cerr
+		if write != nil {
+			if err := write(target, hdr, tr); err != nil {
+				return n, err
+			}
 		}
 		n++
 	}
 	return n, nil
+}
+
+func restoreBackupFile(target string, hdr *tar.Header, body io.Reader) error {
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		return err
+	}
+	mode := os.FileMode(hdr.Mode)
+	if mode == 0 {
+		mode = 0o644
+	}
+	f, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
+	if err != nil {
+		return err
+	}
+	_, copyErr := io.Copy(f, body)
+	return errors.Join(copyErr, f.Close())
 }

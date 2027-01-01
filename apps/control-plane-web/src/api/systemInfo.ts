@@ -5,6 +5,7 @@ import api from '@/api/client'
 export interface SystemInfo {
   /** 面板版本（ldflags 注入，dev 构建为 dev）。 */
   version: string
+  deployment?: 'development' | 'production'
   /** 开发模式总开关：true 时 MCP 审批豁免、探针只读门禁放开。 */
   devMode: boolean
 }

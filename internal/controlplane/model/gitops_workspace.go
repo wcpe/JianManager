@@ -46,15 +46,18 @@ func (GitOpsWorkspaceFile) TableName() string { return "gitops_workspace_files" 
 
 // GitOpsWorkspaceCommit 记录工作区提交链，便于审计提交者、父提交和工作区修订。
 type GitOpsWorkspaceCommit struct {
-	ID          uint      `gorm:"primaryKey" json:"id"`
-	WorkspaceID uint      `gorm:"not null;uniqueIndex:uniq_gitops_commit_in_workspace" json:"workspaceId"`
-	Commit      string    `gorm:"column:commit_sha;size:40;not null;uniqueIndex:uniq_gitops_commit_in_workspace" json:"commit"`
-	Parent      string    `gorm:"column:parent_sha;size:40" json:"parent"`
-	Tree        string    `gorm:"column:tree_sha;size:40;not null;default:''" json:"tree"`
-	AuthorID    uint      `gorm:"not null;index" json:"authorId"`
-	Message     string    `gorm:"size:512;not null" json:"message"`
-	Revision    uint64    `gorm:"not null" json:"revision"`
-	CreatedAt   time.Time `json:"createdAt"`
+	// ChangedFiles is the exact staged set, never a later workspace projection.
+	ChangedFiles   string    `gorm:"type:longtext" json:"-"`
+	SnapshotDigest string    `gorm:"size:64" json:"snapshotDigest,omitempty"`
+	ID             uint      `gorm:"primaryKey" json:"id"`
+	WorkspaceID    uint      `gorm:"not null;uniqueIndex:uniq_gitops_commit_in_workspace" json:"workspaceId"`
+	Commit         string    `gorm:"column:commit_sha;size:40;not null;uniqueIndex:uniq_gitops_commit_in_workspace" json:"commit"`
+	Parent         string    `gorm:"column:parent_sha;size:40" json:"parent"`
+	Tree           string    `gorm:"column:tree_sha;size:40;not null;default:''" json:"tree"`
+	AuthorID       uint      `gorm:"not null;index" json:"authorId"`
+	Message        string    `gorm:"size:512;not null" json:"message"`
+	Revision       uint64    `gorm:"not null" json:"revision"`
+	CreatedAt      time.Time `json:"createdAt"`
 }
 
 func (GitOpsWorkspaceCommit) TableName() string { return "gitops_workspace_commits" }

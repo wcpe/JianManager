@@ -46,6 +46,20 @@ func registerGitOpsManifest(protected *gin.RouterGroup, svc *gitops.ManifestServ
 		}
 		c.JSON(http.StatusOK, out)
 	})
+	write.GET("/manifests/:id/jar-options", func(c *gin.Context) {
+		id, ok := manifestID(c)
+		if !ok {
+			manifestError(c, gitops.ErrInvalidRequest)
+			return
+		}
+		ctx := gitops.WithManifestTargetAccess(c.Request.Context(), func(id uint) bool { return canManageInstance(c, authz, id) })
+		rows, err := svc.JarOptions(ctx, currentUserID(c), id)
+		if err != nil {
+			manifestError(c, err)
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"items": rows})
+	})
 	read.GET("/manifests/:id/items", func(c *gin.Context) {
 		if !manifestQueryClean(c, "kind", "path") {
 			manifestError(c, gitops.ErrInvalidRequest)

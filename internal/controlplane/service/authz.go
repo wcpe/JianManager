@@ -77,8 +77,9 @@ type UserAccess struct {
 // 用户组替代多租户（基于用户组而非 tenant_id 做隔离）。
 // 权限树节点。
 type AuthzService struct {
-	db   *gorm.DB
-	perm *PermissionService
+	deployment *Deployment
+	db         *gorm.DB
+	perm       *PermissionService
 }
 
 // NewAuthzService 创建授权服务。
@@ -236,6 +237,9 @@ func (s *AuthzService) CanReadInstanceEvent(access *UserAccess, uuid string) (bo
 // CanAccessInstance 判断用户是否能访问指定实例。
 // 平台管理员全量放行；否则实例必须归属于其可访问的组。
 func (s *AuthzService) CanAccessInstance(access *UserAccess, instanceID uint) (bool, error) {
+	if ok, e := s.deploymentAccess(instanceID); !ok || e != nil {
+		return false, e
+	}
 	// 令牌 scope 收窄优先于角色判定：管理员令牌同样受声明 scope 约束。
 	if ok, err := s.withinTokenInstanceScope(access, instanceID); err != nil || !ok {
 		return ok, err
@@ -257,6 +261,9 @@ func (s *AuthzService) CanAccessInstance(access *UserAccess, instanceID uint) (b
 // CanManageInstance 判断用户是否能管理（写/删除）指定实例。
 // 平台管理员全量放行；否则实例必须归属于其管理的组（组管理员）或所属组（成员对写操作的边界由调用方决定）。
 func (s *AuthzService) CanManageInstance(access *UserAccess, instanceID uint) (bool, error) {
+	if ok, e := s.deploymentAccess(instanceID); !ok || e != nil {
+		return false, e
+	}
 	if ok, err := s.withinTokenInstanceScope(access, instanceID); err != nil || !ok {
 		return ok, err
 	}
@@ -276,6 +283,9 @@ func (s *AuthzService) CanManageInstance(access *UserAccess, instanceID uint) (b
 // CanManageInstanceLaunchSpec 判断用户是否能修改实例启动命令和环境变量等高风险启动规格。
 // 这些字段会改变 Worker 创建进程时的执行上下文，故仅平台管理员或所属用户组管理员可修改。
 func (s *AuthzService) CanManageInstanceLaunchSpec(access *UserAccess, instanceID uint) (bool, error) {
+	if ok, e := s.deploymentAccess(instanceID); !ok || e != nil {
+		return false, e
+	}
 	if ok, err := s.withinTokenInstanceScope(access, instanceID); err != nil || !ok {
 		return ok, err
 	}

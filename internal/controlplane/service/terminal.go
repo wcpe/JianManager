@@ -12,10 +12,13 @@ import (
 )
 
 // TerminalService 终端连接服务。
+func (s *TerminalService) SetDeployment(d *Deployment) { s.deployment = d }
+
 type TerminalService struct {
-	db        *gorm.DB
-	jwtSecret string
-	baseURL   string // CP 自身地址（用于代理 WS URL）
+	deployment *Deployment
+	db         *gorm.DB
+	jwtSecret  string
+	baseURL    string // CP 自身地址（用于代理 WS URL）
 }
 
 // NewTerminalService 创建终端服务。
@@ -26,9 +29,10 @@ func NewTerminalService(db *gorm.DB, jwtSecret, baseURL string) *TerminalService
 
 // TerminalToken 终端连接 token 响应。
 type TerminalToken struct {
-	Token     string `json:"token"`
-	WSURL     string `json:"wsUrl"`
-	ExpiresIn int    `json:"expiresIn"`
+	Permission string `json:"permission"`
+	Token      string `json:"token"`
+	WSURL      string `json:"wsUrl"`
+	ExpiresIn  int    `json:"expiresIn"`
 }
 
 // IssueToken 签发一次性终端连接 token（30s 有效期）。
@@ -39,6 +43,11 @@ func (s *TerminalService) IssueToken(instanceID uint, permission, requestHost st
 	var instance model.Instance
 	if err := s.db.First(&instance, instanceID).Error; err != nil {
 		return nil, ErrInstanceNotFound
+	}
+
+	// 终端原始输入可以分帧，无法按命令原子复核重启意图。正式服只签只读会话。
+	if s.deployment.protects(&instance) {
+		permission = "read"
 	}
 
 	// 获取节点信息
@@ -72,9 +81,10 @@ func (s *TerminalService) IssueToken(instanceID uint, permission, requestHost st
 	wsURL := buildTerminalWSURL(s.baseURL, requestHost, secure)
 
 	return &TerminalToken{
-		Token:     tokenStr,
-		WSURL:     wsURL,
-		ExpiresIn: int(terminalTokenTTL.Seconds()),
+		Token:      tokenStr,
+		Permission: permission,
+		WSURL:      wsURL,
+		ExpiresIn:  int(terminalTokenTTL.Seconds()),
 	}, nil
 }
 

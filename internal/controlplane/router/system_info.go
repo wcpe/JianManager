@@ -13,8 +13,9 @@ import (
 // 故公开它没有安全代价；收益是登录前（登录页）也能正确展示开发模式提示。
 // 反过来，任何敏感信息（路径、配置值、内部拓扑）都不得进入这个响应。
 type SystemInfoHandler struct {
-	devMode bool
-	version string
+	deployment string
+	devMode    bool
+	version    string
 }
 
 // NewSystemInfoHandler 创建处理器。devMode/version 取启动期快照，运行时不随设置变化。
@@ -33,6 +34,7 @@ func (h *SystemInfoHandler) Info(c *gin.Context) {
 		"version": h.version,
 		// 开发模式（server.dev_mode）：true 时 MCP 审批豁免、探针只读门禁放开。
 		// 前端页眉据此常显警示徽标，防止开发者在开发态里误以为操作过了审批。
-		"devMode": h.devMode,
+		"devMode":    h.devMode,
+		"deployment": h.deployment,
 	})
 }

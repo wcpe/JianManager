@@ -43,7 +43,7 @@ func TestBackupRestorePrivateSnapshot(t *testing.T) {
 	writeBackupFixture(t, b.root, "workers/lobby/data/var/servers/world/level.dat", "untouched")
 	writeBackupFixture(t, b.root, "workers/lobby/data/etc/other.key", "excluded")
 	writeBackupFixture(t, b.root, "cp/data/etc/jmctl-enroll.token", "excluded")
-	for _, path := range []string{"cp/data/jianmanager.db", "cp/data/jianmanager.db-wal", "cp/data/jianmanager.db-shm", "cp/data/etc/client-key-enc.key", "cp/data/etc/ws-token-secret.key", "cp/data/etc/qq/qq-123.key"} {
+	for _, path := range []string{"cp/data/jianmanager.db", "cp/data/jianmanager.db-wal", "cp/data/jianmanager.db-shm", "cp/data/etc/installation.identity", "cp/data/etc/client-key-enc.key", "cp/data/etc/ws-token-secret.key", "cp/data/etc/qq/qq-123.key"} {
 		writeBackupFixture(t, b.root, path, "before")
 	}
 	out := filepath.Join(t.TempDir(), "private")
@@ -59,6 +59,7 @@ func TestBackupRestorePrivateSnapshot(t *testing.T) {
 	require.NoFileExists(t, filepath.Join(out, "workers/lobby/data/etc/other.key"))
 	require.NoFileExists(t, filepath.Join(out, "cp/data/etc/jmctl-enroll.token"))
 	require.FileExists(t, filepath.Join(out, "cp/data/etc/jmctl-jwt.key"))
+	require.NoError(t, os.Remove(filepath.Join(b.root, "cp/data/etc/installation.identity")))
 	require.FileExists(t, filepath.Join(out, "cp/data/etc/qq/qq-123.key"))
 	for _, name := range []string{"node-identity.json", "node-binding.json"} {
 		require.FileExists(t, filepath.Join(out, "workers/lobby/data/etc", name))
@@ -85,6 +86,7 @@ func TestBackupRestorePrivateSnapshot(t *testing.T) {
 	checkRepairBytes(t, filepath.Join(records[0].Directory, "cp/data/jianmanager.db-journal"), "stale")
 	checkRepairBytes(t, filepath.Join(b.root, "cp/data/jianmanager.db"), "before")
 	checkRepairBytes(t, filepath.Join(b.root, "cp/data/jianmanager.db-wal"), "before")
+	checkRepairBytes(t, filepath.Join(b.root, "cp/data/etc/installation.identity"), "before")
 	checkRepairBytes(t, filepath.Join(b.root, "workers/lobby/data/var/servers/world/level.dat"), "untouched")
 	require.NoFileExists(t, filepath.Join(b.root, "cp/data/jianmanager.db-journal"))
 	restored, err := register.LoadIdentity(etc)

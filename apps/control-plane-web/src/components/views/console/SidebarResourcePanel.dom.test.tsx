@@ -431,9 +431,23 @@ describe('SidebarResourcePanel 实例右键菜单', () => {
     expect(within(menu).getByTestId('sidebar-row-menu-' + action)).toHaveAttribute('data-disabled')
   })
 
+  it('生产实例不能在侧栏直接启动、停止或重启', async () => {
+    const { actions } = renderPanel({
+      instances: [makeInstance(7, 'lobby-01', { tags: '["env:prod"]' })],
+    })
+    fireEvent.contextMenu(screen.getByTestId('sidebar-resource-row'))
+    const menu = within(await waitForMenu())
+    for (const op of ['start', 'stop', 'restart']) {
+      expect(menu.getByTestId('sidebar-row-menu-' + op)).toHaveAttribute('data-disabled')
+    }
+    expect(actions.onRestartInstance).not.toHaveBeenCalled()
+  })
+
   it('侧栏重启确认期间收到待核对状态，不再发出重启', async () => {
     const user = userEvent.setup()
-    const { actions, props } = panelProps()
+    const { actions, props } = panelProps({
+      instances: [makeInstance(7, 'lobby-01', { tags: '["env:test"]' })],
+    })
     let updateInstances: (next: InstanceInfo[]) => void
     function LivePanel() {
       const [instances, setInstances] = useState(props.instances)

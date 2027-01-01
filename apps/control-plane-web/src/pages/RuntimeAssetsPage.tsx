@@ -3,8 +3,8 @@
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
-import { Link } from 'react-router'
-import { PackageOpen } from 'lucide-react'
+import { Link, useSearchParams } from 'react-router'
+import { ArrowUpRight, PackageOpen } from 'lucide-react'
 import { Button } from '@jianmanager/ui/components/button'
 import { usePermissionsStore } from '@/stores/permissions'
 
@@ -76,6 +76,8 @@ function RuntimeInstanceCandidates({ selected, onToggle }: RuntimeAssetsInstance
  */
 export default function RuntimeAssetsPage() {
   const { t } = useTranslation()
+  const [params, setParams] = useSearchParams()
+  const tab = params.get('tab')
   const isAdmin = usePermissionsStore((s) => s.isPlatformAdmin)
   const { data, isLoading, isError } = useRuntimeAssetsOverview()
   const refresh = useRefreshRuntimeAssets()
@@ -86,11 +88,25 @@ export default function RuntimeAssetsPage() {
 
   return (
     <RuntimeAssetsPageView
+      tab={tab === 'reconcile' || tab === 'runtimes' ? tab : 'files'}
+      onTabChange={(value) => {
+        const next = new URLSearchParams(params)
+        if (value === 'files') next.delete('tab')
+        else next.set('tab', value)
+        setParams(next)
+      }}
       catalogLink={isAdmin && (
         <Button asChild size="sm" variant="outline">
           <Link to="/runtime-assets/versions"><PackageOpen />{t('artifactCatalog.title')}</Link>
         </Button>
       )}
+      renderVersions={isAdmin ? (asset) => (
+        <Button asChild size="sm">
+          <Link to="/runtime-assets/versions" state={{ assetType: asset.type, assetName: asset.name }}>
+            {t('artifactCatalog.ops.openVersions')}<ArrowUpRight />
+          </Link>
+        </Button>
+      ) : undefined}
       overview={data}
       isLoading={isLoading}
       isError={isError}

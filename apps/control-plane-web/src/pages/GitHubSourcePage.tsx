@@ -1,3 +1,4 @@
+import { Link } from 'react-router'
 import { useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { FolderGit2, GitBranch, GitCommitHorizontal, Pause, Pencil, Play, RefreshCw, RotateCw } from 'lucide-react'
@@ -25,6 +26,7 @@ export default function GitHubSourcePage() {
 function SourceManager() {
   const { t } = useTranslation()
   const query = useGitHubSource()
+  const canRead = usePermissionsStore(s => s.hasPerm('workspace.read'))
   const toggle = useSaveGitHubSource()
   const sync = useSyncGitHubSource()
   const [editing, setEditing] = useState(false)
@@ -112,6 +114,13 @@ function SourceManager() {
               </p>
             )}
             <SourceDetails source={source} />
+            {source.state === 'ready' && !code && canRead && <div className="flex flex-wrap items-center justify-between gap-3 border-t pt-3">
+              <p className="text-sm text-muted-foreground">{t('gitRelease.sourceReady')}</p>
+              <div className="flex flex-wrap gap-2">
+                <Button size="sm" variant="outline" asChild><Link to="/gitops/workspaces">{t('nav.gitOpsWorkspace')}</Link></Button>
+                <Button size="sm" asChild><Link to="/gitops/imports">{t('nav.gitOpsImport')}</Link></Button>
+              </div>
+            </div>}
           </Panel>
           <Panel icon={<GitCommitHorizontal className="size-4" aria-hidden />}
             title={t(source.commit ? 'gitHubSource.version' : 'gitHubSource.noVersion')}>

@@ -1,3 +1,4 @@
+import { usePermissionsStore } from '@/stores/permissions'
 import { useState } from 'react'
 import { Link } from 'react-router'
 import { useTranslation } from 'react-i18next'
@@ -36,6 +37,7 @@ function EntrySources({ entry }: { entry: ImportEntry }) {
 interface ImportReviewProps { batchId: number; canWrite: boolean }
 
 export default function ImportReview({ batchId, canWrite }: ImportReviewProps) {
+  const canInspect = usePermissionsStore(s => s.hasPerm('instance.read'))
   const { t } = useTranslation()
   const [selected, setSelected] = useState<number[]>([])
   const [editing, setEditing] = useState<number | null>(null)
@@ -92,6 +94,9 @@ export default function ImportReview({ batchId, canWrite }: ImportReviewProps) {
       {confirmed && (
         <div role="status" className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-success-weak px-3 py-2 text-sm text-success-ink">
           {t(plugins ? 'gitOpsImport.plugins.confirmed' : 'gitOpsImport.confirmed', { count: chosenIds.length })}
+          {!plugins && canInspect && batch.instanceId && <Button asChild variant="outline" size="sm">
+            <Link to={`/gitops/managed?batchId=${batch.id}&instanceId=${batch.instanceId}`}>{t('nav.gitManaged')}<ArrowRight aria-hidden /></Link>
+          </Button>}
           {!plugins && workspaceId != null && Number.isSafeInteger(workspaceId) && workspaceId > 0 && (
             <Button asChild variant="outline" size="sm"><Link to={`/gitops/workspaces?workspaceId=${workspaceId}`}>{t('gitOpsImport.workspace')}<ArrowRight aria-hidden /></Link></Button>
           )}

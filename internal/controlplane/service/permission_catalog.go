@@ -106,6 +106,7 @@ var PermissionCatalog = []PermissionDomain{
 			{ID: "workspace.push", Label: "GitOps 工作区推送", Risk: true},
 			{ID: "release.read", Label: "发布清单读取"},
 			{ID: "release.write", Label: "发布清单生成", Risk: true},
+			{ID: "release.rollback", Label: "历史清单回退", Risk: true},
 			{ID: "network.read", Label: "网络读取"},
 			{ID: "network.manage", Label: "网络管理"},
 			{ID: "player.read", Label: "玩家读取"},

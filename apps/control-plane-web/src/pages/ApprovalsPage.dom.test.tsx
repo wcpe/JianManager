@@ -116,6 +116,30 @@ describe('ApprovalsPage（DOM）', () => {
     usePermissionsStore.setState({ isPlatformAdmin: true, loaded: true, nodes: new Set() })
   })
 
+  it('权限尚未加载时不把复核人的审批链接当成本人票据', async () => {
+    usePermissionsStore.setState({ loaded: false, isPlatformAdmin: false, nodes: new Set() })
+    mockList([])
+    renderWithProviders(<ApprovalsPage />, { route: '/approvals?view=all&ticket=73' })
+    await waitFor(() => expect(mockedApi.get).not.toHaveBeenCalled())
+  })
+
+  it('从交付批次进入本人审批时直接读取指定票据，并展开冻结信息', async () => {
+    mockedApi.get.mockResolvedValue({ data: ticket({ id: 73, action: 'gitops.delivery.apply' }) })
+    renderWithProviders(<ApprovalsPage />, { route: '/approvals?view=mine&ticket=73' })
+    expect(await screen.findByText('gitops.delivery.apply')).toBeVisible()
+    expect(mockedApi.get).toHaveBeenCalledWith('/approvals/own/73')
+    expect(screen.getByRole('button', { name: 'gitops.delivery.apply' })).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.queryByRole('button', { name: '批准' })).not.toBeInTheDocument()
+  })
+
+  it('交付票据即使在全部列表也不能由本人批准', () => {
+    const props = { items: [ticket({ action: 'gitops.delivery.apply' })], onApprove: vi.fn(), onReject: vi.fn() }
+    const { rerender } = renderWithProviders(<ApprovalListView {...props} viewerId={7} />)
+    expect(screen.queryByRole('button', { name: '批准' })).not.toBeInTheDocument()
+    rerender(<ApprovalListView {...props} viewerId={8} />)
+    expect(screen.getByRole('button', { name: '批准' })).toBeVisible()
+  })
+
   it('「全部」按 status=all 下发，不再被后端当作一个不存在的状态而返回空列表', async () => {
     // 这条守的是一个真实踩过的坑：后端缺省把 status 补成 pending，
     // 前端若传别的值又不被识别，「全部」就恒为空，界面表现为「点了全部之后列表空了」。

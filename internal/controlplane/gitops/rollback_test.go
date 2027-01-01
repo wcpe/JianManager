@@ -49,3 +49,28 @@ func TestValidateRollbackPathRejectsWorldPlayerAndBackup(t *testing.T) {
 	}
 	require.NoError(t, validateRollbackPath("artifact", "plugins/core.jar"))
 }
+
+func TestRollbackRejectsTraversalButAcceptsPaperConfiguration(t *testing.T) {
+	require.NoError(t, validateRollbackPath("config", "config/paper-world-defaults.yml"))
+	require.NoError(t, validateRollbackPath("config", "plugins/ExamplePlayer/config.yml"))
+	require.ErrorIs(t, validateRollbackPath("config", "plugins/ExamplePlayer/players/record.yml"), ErrRollbackPathForbidden)
+	for _, p := range []string{"config/../server.properties", "config/backup/data.yml", "config/world/file.yml", "config/players/a.yml", "config/../config/live.yml"} {
+		require.ErrorIs(t, validateRollbackPath("config", p), ErrRollbackPathForbidden)
+	}
+}
+
+func TestRollbackOrdersNeverInventGitCommits(t *testing.T) {
+	db := rollbackTestDB(t)
+	lock := model.ReleaseArtifactLock{ID: "l", Available: true}
+	require.NoError(t, db.Create(&lock).Error)
+	m := model.ReleaseManifest{Environment: "test", CreatedBy: 1, Revision: 1, State: ManifestStateVerified, SourceCommit: "1234567890123456789012345678901234567890", ArtifactLockID: lock.ID}
+	require.NoError(t, db.Create(&m).Error)
+	require.NoError(t, db.Create(&model.ReleaseManifestTargetSnapshot{ManifestID: m.ID, TargetID: 2}).Error)
+	require.NoError(t, db.Create(&model.ReleaseManifestItem{ManifestID: m.ID, TargetID: 2, Path: "server.properties", Kind: "config"}).Error)
+	s := NewRollbackService(db)
+	row, _, err := s.Create(t.Context(), 1, RollbackCreateRequest{Environment: "test", TargetManifestID: m.ID, TargetIDs: []uint{2}, IdempotencyKey: "unique-example"}, func(uint) bool { return true })
+	require.NoError(t, err)
+	require.Equal(t, m.SourceCommit, row.GitCommit)
+	_, err = s.Approve(t.Context(), 1, row.ID, 1, "review")
+	require.ErrorIs(t, err, ErrForbidden)
+}

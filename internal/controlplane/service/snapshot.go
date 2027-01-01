@@ -213,6 +213,8 @@ func (s *SnapshotService) Create(instanceID uint, name string, opts SnapshotCrea
 	work := func(ctx context.Context, stage func(int, string)) (string, error) {
 		defer s.clearSnapshotInFlight(snap.ID)
 		if err := s.runCreate(inst, snap, stage); err != nil {
+			// 任务中心只更新任务表，归档失败时还要结束快照自身的运行状态。
+			s.markSnapshotFailed(snap, err)
 			return "", err
 		}
 		return "", nil
@@ -299,10 +301,7 @@ func (s *SnapshotService) runCreate(inst *model.Instance, snap *model.InstanceSn
 
 // markSnapshotFailed 标记快照失败并记录原因。
 func (s *SnapshotService) markSnapshotFailed(snap *model.InstanceSnapshot, err error) {
-	reason := err.Error()
-	if len(reason) > 512 {
-		reason = reason[:512]
-	}
+	reason := trimUTF8Bytes(err.Error(), 512)
 	_ = s.db.Model(&model.InstanceSnapshot{}).Where("id = ?", snap.ID).
 		Updates(map[string]any{"state": model.SnapshotStateFailed, "failure_reason": reason}).Error
 }

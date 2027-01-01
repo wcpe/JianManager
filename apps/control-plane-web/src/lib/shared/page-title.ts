@@ -4,6 +4,12 @@
  * 纯函数，便于单测；子路由（如 /instances/:id）按首段归并到所属区。
  */
 
+const gitOpsTitles: Record<string, string> = {
+  guide: 'nav.gitGuide', fleet: 'nav.gitFleet', workbench: 'nav.releaseDesk', source: 'nav.gitHubSource', workspaces: 'nav.gitOpsWorkspace', imports: 'nav.gitOpsImport',
+  managed: 'nav.gitManaged', plugins: 'nav.gitPlugins', drift: 'nav.gitDrift',
+  manifests: 'nav.gitManifests', deliveries: 'nav.gitOpsDeliveries', rollback: 'nav.gitRollback',
+}
+
 /** 路由首段 → 标题 i18n key。与 `Workspace.tsx` 的路由表、`ConsoleSidebar` 的 nav.* 对齐。 */
 const SEGMENT_TITLE_KEYS: Record<string, string> = {
   monitor: 'nav.monitoring',
@@ -46,6 +52,7 @@ const SEGMENT_TITLE_KEYS: Record<string, string> = {
  */
 export function consoleTitleKey(pathname: string): string {
   const segs = pathname.split('/').filter(Boolean)
+  if (segs[0] === 'gitops') return gitOpsTitles[segs[1] ?? ''] ?? 'nav.workspaceGitOps'
   if (segs[0] === 'runtime-assets' && segs[1] === 'versions') return 'artifactCatalog.title'
   if (segs[0] === 'networks') return segs[1] === 'topology' ? 'nav.networkTopology' : 'nav.groupManagement'
   const seg = segs[0]

@@ -28,23 +28,30 @@ function trackReconcilePosts() {
 describe('RuntimeAssetsPage（mock 假后端）', () => {
   it('渲染 seed 的 JDK 矩阵与制品', async () => {
     loginMockUser()
-    renderWithProviders(<RuntimeAssetsPage />)
-
+    const user = userEvent.setup()
+    renderWithProviders(<RuntimeAssetsPage />, { route: '/runtime-assets' })
     expect(await screen.findByText('运行时与制品')).toBeInTheDocument()
-    // 两个区标题。
-    expect(screen.getByText('JDK 运行时')).toBeInTheDocument()
-    expect(screen.getByText('制品库')).toBeInTheDocument()
-    // seed 的 JDK 卡片（temurin 21 / 17）版本号与制品名（paper core）。
+    expect(screen.getByRole('tab', { name: '制品文件' })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.queryByText('制品存储对账')).not.toBeInTheDocument()
+    expect(screen.queryByText('21.0.3+9')).not.toBeInTheDocument()
+    const paperRow = screen.getByText('paper-1.20.4').closest('tr') as HTMLElement
+    expect(within(paperRow).getByRole('button', { name: '删除' })).toBeDisabled()
+    await user.click(screen.getByRole('tab', { name: 'JDK 运行时' }))
+    expect(window.location.search).toBe('?tab=runtimes')
+    expect(screen.queryByText('paper-1.20.4')).not.toBeInTheDocument()
     expect(screen.getByText('21.0.3+9')).toBeInTheDocument()
     expect(screen.getByText('17.0.11+9')).toBeInTheDocument()
-    expect(screen.getByText('paper-1.20.4')).toBeInTheDocument()
     // mock 必须镜像后端 direct / major 两类绑定语义，并渲染短 chip。
     expect(screen.getByText('survival-1')).toBeInTheDocument()
     expect(screen.getByText('lobby-proxy')).toBeInTheDocument()
     expect(screen.getByText('直接')).toBeInTheDocument()
     expect(screen.getByText('大版本')).toBeInTheDocument()
-    const paperRow = screen.getByText('paper-1.20.4').closest('tr') as HTMLElement
-    expect(within(paperRow).getByRole('button', { name: '删除' })).toBeDisabled()
+    await user.click(screen.getByRole('tab', { name: '存储对账' }))
+    expect(window.location.search).toBe('?tab=reconcile')
+    expect(await screen.findByText('制品存储对账')).toBeInTheDocument()
+    await user.click(screen.getByRole('tab', { name: '制品文件' }))
+    expect(window.location.search).toBe('')
+    expect(screen.getByText('paper-1.20.4')).toBeInTheDocument()
   })
 
   it('支持制品类型、仅被引用与关键字筛选，并展示 client-file 客户端路径', async () => {
@@ -57,7 +64,7 @@ describe('RuntimeAssetsPage（mock 假后端）', () => {
     expect(screen.getByText('lobby-client-config')).toBeInTheDocument()
     expect(screen.getByText(/config\/servers\.json/)).toBeInTheDocument()
 
-    await user.click(screen.getByRole('button', { name: 'client-file' }))
+    await user.click(screen.getByRole('button', { name: '客户端文件' }))
     expect(screen.queryByText('paper-1.20.4')).not.toBeInTheDocument()
     expect(screen.getByText('lobby-client-config')).toBeInTheDocument()
 
@@ -94,7 +101,7 @@ describe('RuntimeAssetsPage（mock 假后端）', () => {
     loginMockUser()
     const tracker = trackReconcilePosts()
     const user = userEvent.setup()
-    renderWithProviders(<RuntimeAssetsPage />)
+    renderWithProviders(<RuntimeAssetsPage />, { route: '/runtime-assets?tab=reconcile' })
 
     expect(await screen.findByText('制品存储对账')).toBeInTheDocument()
     const viewReport = await screen.findByRole('button', { name: '查看报告' })
@@ -124,7 +131,7 @@ describe('RuntimeAssetsPage（mock 假后端）', () => {
   it('删除一个 JDK 后，overview 联动移除该 JDK', async () => {
     loginMockUser()
     const user = userEvent.setup()
-    renderWithProviders(<RuntimeAssetsPage />)
+    renderWithProviders(<RuntimeAssetsPage />, { route: '/runtime-assets?tab=runtimes' })
 
     expect(await screen.findByText('17.0.11+9')).toBeInTheDocument()
 

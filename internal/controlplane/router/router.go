@@ -27,13 +27,15 @@ type Services struct {
 	Node  *service.NodeService
 	// DevMode 启动配置 server.dev_mode 的只读快照：true 时 MCP 审批豁免、
 	// 探针只读门禁放开。/auth/me 透传给页眉展示，运行时不可经 API 翻转。
-	DevMode bool
+	DevMode    bool
+	Deployment *service.Deployment
 	// PluginBridgeReady 报告插件桥是否可用（探针接入的能力前提）；nil 视为不可用。
 	PluginBridgeReady func() bool
 	// GitOps 只在控制面装配，管理请求和签名通知共用同一同步器。
 	GitOps *gitops.Service
 	// GitOpsWorkspace 提供操作员隔离的编辑空间、基线与密钥引用预检。
 	GitOpsWorkspace *gitops.WorkspaceService
+	ReleaseDesk     *service.ReleaseDesk
 	// GitOpsImportDrift 提供 P4 导入、采集、冲突裁决与漂移采样。
 	GitOpsImportDrift *gitops.ImportDriftService
 	// GitOpsManifest 提供 P5 不可变发布清单及验证。
@@ -363,7 +365,11 @@ func setupWithAccessLog(svcs *Services, jwtSecret string, access gin.LoggerConfi
 
 	// 服务器公开信息（/system/info）：开发模式徽标的数据源，登录前也可读。
 	// 只放「藏不住」的事实，敏感信息永不进这个响应（见 system_info.go）。
-	NewSystemInfoHandler(svcs.DevMode, version.Version).RegisterRoutes(api)
+	info := NewSystemInfoHandler(svcs.DevMode, version.Version)
+	if svcs.Deployment != nil {
+		info.deployment = svcs.Deployment.Role
+	}
+	info.RegisterRoutes(api)
 
 	// Agent 流式传输数据面：票据自身即完整凭据（HMAC 签名 + 一次性 + 实时重验），
 	// 故挂公开组而非 Agent 鉴权组；端点不接受任何路径/实例参数，无参数注入面。
@@ -424,6 +430,9 @@ func setupWithAccessLog(svcs *Services, jwtSecret string, access gin.LoggerConfi
 	if svcs.GitOps != nil {
 		registerGitOps(api, protected, svcs.GitOps, svcs.Audit)
 	}
+	if svcs.ReleaseDesk != nil {
+		registerReleaseDesk(protected, svcs.ReleaseDesk, svcs.Audit)
+	}
 	if svcs.GitOpsWorkspace != nil {
 		registerGitOpsWorkspace(protected, svcs.GitOpsWorkspace, svcs.Audit, svcs.Authz)
 	}
@@ -444,7 +453,7 @@ func setupWithAccessLog(svcs *Services, jwtSecret string, access gin.LoggerConfi
 		registerGitOpsManifest(protected, svcs.GitOpsManifest, svcs.Authz, svcs.Audit)
 	}
 	if svcs.GitOpsRollback != nil {
-		registerGitOpsRollback(protected, svcs.GitOpsRollback, svcs.Authz, svcs.Audit)
+		registerGitOpsRollback(protected, svcs.GitOpsRollback, svcs.Authz, svcs.Audit, svcs.UserToken)
 	}
 
 	// 权限树：seed 系统角色模板 + /auth/me 扩展 + /rbac 管理面
@@ -736,6 +745,7 @@ func setupWithAccessLog(svcs *Services, jwtSecret string, access gin.LoggerConfi
 			diagnostics := protected.Group(middleware.ProbeDiagnosticsPath)
 			query := probeDiagnosticsHandler(svcs.Business, svcs.Authz)
 			diagnostics.GET("", query)
+			protected.GET(middleware.RuntimePluginsPath, query)
 			for _, category := range middleware.ProbeDiagnosticsQueries() {
 				diagnostics.POST("/"+category, query)
 			}

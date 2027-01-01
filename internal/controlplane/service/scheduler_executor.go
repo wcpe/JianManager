@@ -82,6 +82,9 @@ func (e *ScheduleExecutorImpl) executeCommand(schedule *model.Schedule) error {
 		return fmt.Errorf("实例不存在: %w", err)
 	}
 
+	if e.instanceSvc.protects(&instance) && (deskEnvironment(&instance) != "prod" || productionCommand(schedule.Payload)) {
+		return ErrProductionConfirmation
+	}
 	var node model.Node
 	if err := e.db.First(&node, instance.NodeID).Error; err != nil {
 		return fmt.Errorf("节点不存在: %w", err)

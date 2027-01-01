@@ -21,6 +21,7 @@ import { copyToClipboard } from '@/lib/shared/clipboard'
  * 外壳直接传 `@/api/nodes` 的 `IssuedEnrollToken` 会结构兼容，故无需把该 API 类型迁进包。
  */
 export interface IssuedEnrollTokenView {
+  workerTLS?: boolean
   token: string
   /** 签发时指定的节点名（可空：留空则由 Worker 自动上报）。 */
   nodeName?: string
@@ -193,9 +194,10 @@ export interface AddNodeDialogProps {
   /** 签发在途：禁用提交按钮。 */
   issuing?: boolean
   pendingEnrollments?: ReactNode
+  secure?: boolean
 }
 
-export default function AddNodeDialog({ open, onClose, onIssue, onCopyResult, issuing = false, pendingEnrollments }: AddNodeDialogProps) {
+export default function AddNodeDialog({ open, onClose, onIssue, onCopyResult, issuing = false, pendingEnrollments, secure }: AddNodeDialogProps) {
   const { t } = useTranslation()
   const [nodeName, setNodeName] = useState('')
   const id = useId()
@@ -232,7 +234,7 @@ export default function AddNodeDialog({ open, onClose, onIssue, onCopyResult, is
             <DialogHeader>
               <DialogTitle>{t('nodes.enroll.addTitle', '添加节点')}</DialogTitle>
               <DialogDescription>
-                {t('nodes.enroll.addDesc', '签发一次性安装凭据，在目标机器粘贴执行一键命令即可自动注册上线。')}
+                {secure ? t('guide.tlsTip') : t('nodes.enroll.addDesc', '签发一次性安装凭据，在目标机器粘贴执行一键命令即可自动注册上线。')}
               </DialogDescription>
             </DialogHeader>
             <ScrollableDialogBody className="space-y-3 py-2">
@@ -273,16 +275,16 @@ export default function AddNodeDialog({ open, onClose, onIssue, onCopyResult, is
                 {t('common.cancel', '取消')}
               </Button>
               <Button type="submit" disabled={issuing || !validTTL}>
-                {t('nodes.enroll.generate', '生成一键命令')}
+                {secure ? t('guide.issue') : t('nodes.enroll.generate', '生成一键命令')}
               </Button>
             </DialogFooter>
           </form>
         ) : (
           <>
             <DialogHeader>
-              <DialogTitle>{t('nodes.enroll.resultTitle', '一键安装命令（仅此一次）')}</DialogTitle>
+              <DialogTitle>{issued.workerTLS ? t('guide.setup') : t('nodes.enroll.resultTitle', '一键安装命令（仅此一次）')}</DialogTitle>
               <DialogDescription>
-                {t('nodes.enroll.resultDesc', '请立即复制保存。凭据一次性且限时，关闭后无法再次查看完整命令。')}
+                {issued.workerTLS ? t('guide.tlsTip') : t('nodes.enroll.resultDesc', '请立即复制保存。凭据一次性且限时，关闭后无法再次查看完整命令。')}
               </DialogDescription>
             </DialogHeader>
             <ScrollableDialogBody className="space-y-3 py-1">
@@ -290,7 +292,7 @@ export default function AddNodeDialog({ open, onClose, onIssue, onCopyResult, is
                 {t('nodes.enroll.expiresAt', '过期时间')}: {new Date(issued.expiresAt).toLocaleString()}
                 {issued.nodeName && <> · {t('nodes.enroll.nodeName', '节点名')}: {issued.nodeName}</>}
               </div>
-              <Tabs defaultValue="auto" className="gap-3">
+              {issued.workerTLS ? <SecureConnect issued={issued} onCopyResult={onCopyResult} /> : <Tabs defaultValue="auto" className="gap-3">
                 <TabsList className="self-start">
                   <TabsTrigger value="auto">{t('nodes.enroll.tabAuto')}</TabsTrigger>
                   <TabsTrigger value="manual">{t('nodes.enroll.tabManual')}</TabsTrigger>
@@ -301,7 +303,7 @@ export default function AddNodeDialog({ open, onClose, onIssue, onCopyResult, is
                 <TabsContent value="manual">
                   <ManualConnectTab issued={issued} onCopyResult={onCopyResult} />
                 </TabsContent>
-              </Tabs>
+              </Tabs>}
             </ScrollableDialogBody>
             <DialogFooter>
               <Button onClick={handleClose}>{t('common.close', '关闭')}</Button>
@@ -311,4 +313,26 @@ export default function AddNodeDialog({ open, onClose, onIssue, onCopyResult, is
       </DialogContent>
     </Dialog>
   )
+}
+
+function SecureConnect({ issued, onCopyResult }: { issued: IssuedEnrollTokenView; onCopyResult?: (ok: boolean) => void }) {
+  const { t } = useTranslation()
+  const [privateCA, setPrivateCA] = useState(false)
+  const ca = privateCA ? ' --grpc-tls-ca-file panel-ca.pem' : ''
+  const flags = (quote: (v: string) => string) => ' --grpc-tls' + ca + ' --control-plane ' + quote(issued.controlPlaneGrpc) +
+    (issued.nodeName ? ' --name ' + quote(issued.nodeName) : '')
+  return <div className="space-y-3 text-sm">
+    <p>{t('guide.stepOne')}</p>
+    <code className="break-all">{issued.controlPlaneGrpc}</code>
+    <label className="flex items-center gap-2">
+      <input type="checkbox" checked={privateCA} onChange={e => setPrivateCA(e.target.checked)} />{t('guide.privateCA')}
+    </label>
+    {privateCA && <p>{t('guide.cafile')}</p>}
+    <p>{t('guide.stepTwo')}</p>
+    <CommandBlock title={t('nodes.enroll.linux')} command={'./worker' + flags(linuxArg)} onCopyResult={onCopyResult} />
+    <CommandBlock title={t('nodes.enroll.windows')} command={'.\\worker.exe' + flags(windowsArg)} onCopyResult={onCopyResult} />
+    <p>{t('guide.stepThree')}</p>
+    <CopyButton text={issued.token} label={t('guide.copyOnce')} onResult={onCopyResult} />
+    <p>{t('guide.stepFour')}</p>
+  </div>
 }

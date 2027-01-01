@@ -54,6 +54,8 @@ const ApprovalTTL = 24 * time.Hour
 
 // ApprovalService 审批票据服务。
 type ApprovalService struct {
+	// Terminal decisions never dispatch a delivery. Reconcile after commit, with a periodic retry.
+	reconcileDelivery func(uint) error
 	// 启动时装配，默认没有任何可自审的拓扑计划。
 	topologyReview *TopologyReleaseService
 	db             *gorm.DB
@@ -71,6 +73,14 @@ type ApprovalService struct {
 // NewApprovalService 创建审批服务。
 func NewApprovalService(db *gorm.DB) *ApprovalService {
 	return &ApprovalService{db: db, now: time.Now}
+}
+
+func (s *ApprovalService) notifyDelivery(id uint) {
+	if s.reconcileDelivery != nil {
+		if err := s.reconcileDelivery(id); err != nil {
+			slog.Warn("交付审批终态待重新对账", "ticketId", id)
+		}
+	}
 }
 
 // SetSettingsReader 注入平台设置读取器（approval.ticket_ttl）。
@@ -372,6 +382,7 @@ func (s *ApprovalService) Withdraw(id uint, applicantID uint) (*model.ApprovalTi
 	if res.RowsAffected == 0 {
 		return nil, ErrApprovalNotPending
 	}
+	s.notifyDelivery(id)
 	return s.GetApproval(id, &applicantID)
 }
 
@@ -413,11 +424,11 @@ func (s *ApprovalService) Decide(ctx context.Context, p DecideApprovalParams) (*
 	}
 	// 拓扑默认独立复核，单人维护仍要求平台管理员登录并逐单作出决定。
 	topologyAction := t.Action == model.TopologyApplyAction || t.Action == model.TopologyRollbackAction
-	if (topologyAction || t.Action == safeReleaseAction) && (p.ActorIsUserToken || p.ActorUserID == 0) {
+	if (topologyAction || t.Action == safeReleaseAction || t.Action == deliveryApprovalAction) && (p.ActorIsUserToken || p.ActorUserID == 0) {
 		return nil, ErrApprovalAgentCannotDecide
 	}
 	if p.ActorUserID != 0 && p.ActorUserID == t.ApplicantUserID {
-		if t.Action == safeReleaseAction || !p.ActorCanSelfDecide || (topologyAction && (!p.Approve || !s.topologyReview.canReviewOwn(&t))) {
+		if t.Action == safeReleaseAction || t.Action == deliveryApprovalAction || !p.ActorCanSelfDecide || (topologyAction && (!p.Approve || !s.topologyReview.canReviewOwn(&t))) {
 			return nil, ErrApprovalSelfDecision
 		}
 	}
@@ -452,6 +463,9 @@ func (s *ApprovalService) Decide(ctx context.Context, p DecideApprovalParams) (*
 	if res.RowsAffected == 0 {
 		// 并发：别人已经决策过了。CAS 生效，只允许一次。
 		return nil, ErrApprovalNotPending
+	}
+	if !p.Approve {
+		s.notifyDelivery(p.TicketID)
 	}
 	return s.GetApproval(p.TicketID, nil)
 }
@@ -542,6 +556,9 @@ func (s *ApprovalService) FinishExecution(ticketID, receiptID uint, execErr erro
 		// 票已不归本次执行管（已被标失败/已被重启收口）。以库内为准，不覆盖。
 		slog.Warn("审批：执行收尾时票据已不在 executing，跳过状态覆盖", "ticketId", ticketID)
 	}
+	if execErr != nil {
+		s.notifyDelivery(ticketID)
+	}
 	return nil
 }
 
@@ -551,6 +568,9 @@ func (s *ApprovalService) ExpireStale() (int64, error) {
 	res := s.db.Model(&model.ApprovalTicket{}).
 		Where("status = ? AND expires_at < ?", model.ApprovalStatusPending, now).
 		Updates(map[string]any{"status": model.ApprovalStatusExpired, "decided_at": now})
+	if res.Error == nil {
+		s.notifyDelivery(0)
+	}
 	return res.RowsAffected, res.Error
 }
 
@@ -668,6 +688,7 @@ func (s *ApprovalService) RecoverInterruptedExecutions() (int64, int64, error) {
 //
 // 幂等：只对 executing 生效；已被 finish 正常收口的不会被覆盖。
 func (s *ApprovalService) MarkExecutionPanicked(ticketID uint, panicValue string) error {
+	defer s.notifyDelivery(ticketID)
 	reason := truncateRunes("EXECUTION_PANIC: 执行中发生 panic（"+panicValue+"）；动作可能已部分生效，请人工核对", 500)
 	return s.db.Model(&model.ApprovalTicket{}).
 		Where("id = ? AND status = ?", ticketID, model.ApprovalStatusExecuting).
@@ -684,6 +705,7 @@ func (s *ApprovalService) isExpired(t *model.ApprovalTicket) bool {
 
 // expireTicket 把单张 pending 回写为 expired（CAS）。
 func (s *ApprovalService) expireTicket(id uint) error {
+	defer s.notifyDelivery(id)
 	return s.db.Model(&model.ApprovalTicket{}).
 		Where("id = ? AND status = ?", id, model.ApprovalStatusPending).
 		Updates(map[string]any{

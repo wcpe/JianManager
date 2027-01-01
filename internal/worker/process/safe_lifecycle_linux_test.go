@@ -17,7 +17,7 @@ import (
 )
 
 // 拉起真实守护进程和读标准输入的业务子进程，故障分支也仅清理本测试启动的进程。
-func launchSafeTarget(t *testing.T, command string) (*Manager, *workerpb.SafeStopRequest, string) {
+func launchSafeTarget(t *testing.T, command, stopCommand string) (*Manager, *workerpb.SafeStopRequest, string) {
 	t.Helper()
 	t.Setenv(adoptWrapperHelperEnv, "1")
 	t.Setenv(daemon.EnvCgroupIsolation, "0")
@@ -26,10 +26,10 @@ func launchSafeTarget(t *testing.T, command string) (*Manager, *workerpb.SafeSto
 	m := newDaemonTestManager(t, dir)
 	m.SetMemGuard(MemGuardConfig{Disabled: true})
 	const id = "safe-test"
-	require.NoError(t, m.Create(id, "测试", command, "stop", dir, nil, false, ProcessTypeDaemon, "", "", 0, 1))
+	require.NoError(t, m.Create(id, "测试", command, stopCommand, dir, nil, false, ProcessTypeDaemon, "", "", 0, 1))
 	m.SetServerPort(id, 25565)
 	inst := m.instances[id]
-	d := newDaemonStrategy(m, CommandSpec{UUID: id, WorkDir: dir, StartCommand: command, StopCommand: "stop", GracefulStopTimeoutSeconds: 1})
+	d := newDaemonStrategy(m, CommandSpec{UUID: id, WorkDir: dir, StartCommand: command, StopCommand: stopCommand, GracefulStopTimeoutSeconds: 1})
 	d.wrapperCommand = func(string) *exec.Cmd { return exec.Command(bin, "daemon") }
 	inst.strategy, inst.State = d, StateRunning
 	require.NoError(t, d.Start(context.Background()))
@@ -53,7 +53,7 @@ func launchSafeTarget(t *testing.T, command string) (*Manager, *workerpb.SafeSto
 }
 
 func TestSafeStopNeedsSameGenerationAndZeroPlayers(t *testing.T) {
-	m, req, file := launchSafeTarget(t, `read cmd; echo "$cmd" > stopped; echo "$JM_GAME_RUN_ID" > seen; exit 0`)
+	m, req, file := launchSafeTarget(t, `read cmd; echo "$cmd" > stopped; echo "$JM_GAME_RUN_ID" > seen; exit 0`, "stop")
 	ctx := context.Background()
 	empty := func(port int) bool { return port == 25565 }
 	orig := req.ExpectedProcessId
@@ -92,7 +92,7 @@ func TestSafeStopNeedsSameGenerationAndZeroPlayers(t *testing.T) {
 }
 
 func TestSafeStopNeverEscalatesOnTimeout(t *testing.T) {
-	m, req, file := launchSafeTarget(t, `read cmd; echo "$cmd" > stopped; sleep 20`)
+	m, req, file := launchSafeTarget(t, `read cmd; echo "$cmd" > stopped; sleep 20`, "stop")
 	ctx, cancel := context.WithTimeout(context.Background(), 600*time.Millisecond)
 	defer cancel()
 	_, err := m.StopSafelyContext(ctx, req, func(int) bool { return true })
@@ -103,4 +103,26 @@ func TestSafeStopNeverEscalatesOnTimeout(t *testing.T) {
 	rec := waitPIDRecord(t, m.pidDir, req.Target.InstanceUuid)
 	require.Never(t, func() bool { return !daemon.IsPIDAlive(rec.JavaPID) || !daemon.IsPIDAlive(rec.WrapperPID) },
 		1700*time.Millisecond, 50*time.Millisecond, "超出普通停止的一秒预算后仍然在运行")
+}
+
+// 代理进程只有在收到约定的 end 时才正常退出。使用真实守护进程核对退出凭据，
+// 不允许在协议层把普通停止或仅成功发出控制帧当作受控停服成功。
+func TestSafeStopVelocityEnd(t *testing.T) {
+	m, req, file := launchSafeTarget(t, `read cmd; echo "$cmd" > stopped; test "$cmd" = end`, "end")
+	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+	defer cancel()
+	_, err := m.StopSafelyContext(ctx, req, func(int) bool { return false })
+	require.ErrorIs(t, err, ErrSafeStopBlocked)
+	require.NoFileExists(t, file)
+	receipt, err := m.StopSafelyContext(ctx, req, func(int) bool { return true })
+	require.NoError(t, err)
+	require.Equal(t, "STOPPED", receipt.State)
+	require.Equal(t, req.ExpectedProcessId, receipt.ProcessId)
+	require.Equal(t, req.OperationId, receipt.StoppedOperationId)
+	data, err := os.ReadFile(file)
+	require.NoError(t, err)
+	require.Equal(t, "end\n", string(data))
+	confirmed, err := m.InspectSafeLifecycle(ctx, req.Target)
+	require.NoError(t, err)
+	require.Equal(t, receipt.StoppedOperationId, confirmed.StoppedOperationId)
 }

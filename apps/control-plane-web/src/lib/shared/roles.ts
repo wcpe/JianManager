@@ -151,6 +151,9 @@ export const DEFAULT_ROLE_NODES: Record<number, string[]> = {
 
 /** 目录中全部常见节点 id（权限 store 测试 / mock 用；不含后端动态扩展）。 */
 export const ALL_PERMISSION_NODE_IDS: string[] = [
+  'release.read',
+  'release.write',
+  'release.rollback',
   'workspace.read',
   'workspace.write',
   'workspace.push',

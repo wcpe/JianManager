@@ -108,6 +108,7 @@ export interface TerminalPaneProps {
   tokenError?: string
   /** 是否有 `terminal.access`（应用侧权限；无则命令栏禁用）。 */
   canAccessTerminal?: boolean
+  productionReadOnly?: boolean
   /** 
    * 在线玩家名册（命令补全的权威候选来源，应用侧 `useOnlinePlayers` 按本实例过滤后注入）。
    * 透传给 {@link InstanceConsoleView}；缺省即只用控制台输出解析出的 join/quit/list 名册兜底。
@@ -144,6 +145,7 @@ export function TerminalPane({
   isTokenLoading = false,
   tokenError,
   canAccessTerminal = true,
+  productionReadOnly = false,
   onlinePlayers,
   onNotify,
   historyBacktrack,
@@ -203,7 +205,7 @@ export function TerminalPane({
   // 无 terminal.access 时命令栏禁用（平台管理员 hasPerm 恒 true）。
   const phone = usePhoneScreen()
   const canStart = isStopped || status === 'CRASHED'
-  const disabledReason = !canAccessTerminal
+  const disabledReason = productionReadOnly ? t('desk.terminal') : !canAccessTerminal
     ? t('permissions.terminalDenied')
     : phone && isStopped
       ? t('instanceOps.stoppedPrompt')
@@ -290,7 +292,7 @@ export function TerminalPane({
             key={instanceId}
             instanceId={instanceId}
             fetchToken={canAttach && !tokenError ? fetchToken : undefined}
-            readOnly={!isRunning || !canAccessTerminal || !!tokenError}
+            readOnly={productionReadOnly || !isRunning || !canAccessTerminal || !!tokenError}
             isLoading={!status || isTokenLoading}
             inactiveOutput={!status ? undefined : !canAttach
               ? <div className="min-h-0 flex-1 overflow-hidden">{renderStoppedLogs?.({ instanceId, status })}</div>
@@ -347,6 +349,7 @@ export function TerminalPane({
               isTokenLoading={isTokenLoading}
               tokenError={tokenError}
               canAccessTerminal={canAccessTerminal}
+              productionReadOnly={productionReadOnly}
               onlinePlayers={onlinePlayers}
               onNotify={onNotify}
               historyBacktrack={historyBacktrack}

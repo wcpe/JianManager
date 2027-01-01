@@ -512,6 +512,29 @@ func runWorker(ctx context.Context, shutdown context.CancelFunc) error {
 		if err != nil {
 			return err
 		}
+	} else {
+		old, e := register.LoadBinding(etcDir)
+		if e != nil {
+			return e
+		}
+		dial, e := cfg.PanelDialer()
+		if e != nil {
+			return e
+		}
+		if old != nil {
+			if localIdentity == nil || old.ValidateDialer(cpAddr, dial) != nil {
+				return fmt.Errorf("节点身份或控制面绑定不匹配，拒绝自动切换")
+			}
+			binding = *old
+		} else {
+			binding, e = register.BindingFromDialer(cpAddr, dial)
+			if e != nil {
+				return e
+			}
+			if localIdentity != nil {
+				slog.Warn("旧节点首次升级，成功重连后固定当前面板绑定")
+			}
+		}
 	}
 
 	// 服务器工作目录根：默认数据根下 var/servers；配置 servers_dir 显式覆盖（兼容旧部署）。
@@ -1312,7 +1335,21 @@ func runWorker(ctx context.Context, shutdown context.CancelFunc) error {
 				defer ipcServer.Close()
 			}
 		} else {
+			if err := binding.ValidateDialer(cpAddr, dialer); err != nil {
+				return err
+			}
 			res, err = register.RegisterWithRetry(ctx, regCfg, 2*time.Second, 60*time.Second)
+			if err == nil {
+				if prev, e := register.LoadBinding(etcDir); e != nil {
+					return e
+				} else if prev == nil {
+					if e := register.SaveBinding(etcDir, binding); e != nil {
+						return e
+					}
+				} else if e := prev.ValidateDialer(cpAddr, dialer); e != nil {
+					return e
+				}
+			}
 		}
 		if err != nil {
 			return fmt.Errorf("注册到 Control Plane 失败: %w", err)

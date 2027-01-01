@@ -3,6 +3,10 @@ server:
   host: 0.0.0.0
   port: 8080
   dev_mode: true
+  # 开发测试与正式面板必须分别初始化数据根和数据库。正式面板使用 production、关闭开发模式并启用节点 TLS。
+  deployment: development
+  # 正式面板只配可信测试公钥。留空时拒绝晋级。
+  test_verify_key: ""
 
 grpc:
   port: 9100

@@ -13,9 +13,11 @@ import AddNodeDialog from '@/components/views/nodes/AddNodeDialog'
  */
 export default function AddNodeDialogContainer({
   open,
+  secure,
   onClose,
 }: {
   open: boolean
+  secure?: boolean
   onClose: () => void
 }) {
   const { t } = useTranslation()
@@ -24,6 +26,7 @@ export default function AddNodeDialogContainer({
   return (
     <AddNodeDialog
       open={open}
+      secure={secure}
       onClose={onClose}
       issuing={issue.isPending}
       pendingEnrollments={open && <PendingEnrollments disabled={issue.isPending} />}

@@ -1,6 +1,7 @@
 package router
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -13,8 +14,18 @@ import (
 	"github.com/wcpe/JianManager/internal/controlplane/service"
 )
 
-func registerGitOpsRollback(protected *gin.RouterGroup, svc *gitops.RollbackService, authz *service.AuthzService, audit *service.AuditService) {
+func registerGitOpsRollback(protected *gin.RouterGroup, svc *gitops.RollbackService, authz *service.AuthzService, audit *service.AuditService, tokens *service.UserTokenService) {
 	read := protected.Group("/gitops", middleware.RequirePerm("release.rollback"))
+	manage := func(c *gin.Context) func(uint) bool {
+		return func(id uint) bool { return canManageInstance(c, authz, id) }
+	}
+	reviewContext := func(c *gin.Context) context.Context {
+		access := getAccess(c)
+		if access != nil && access.Can("release.write") && access.Can("instance.read") {
+			return gitops.WithRollbackReviewer(c.Request.Context(), manage(c))
+		}
+		return c.Request.Context()
+	}
 	read.GET("/rollback-candidates", func(c *gin.Context) {
 		if !rollbackQueryClean(c, "environment", "instanceId", "page", "pageSize") {
 			rollbackError(c, gitops.ErrInvalidRequest)
@@ -38,7 +49,7 @@ func registerGitOpsRollback(protected *gin.RouterGroup, svc *gitops.RollbackServ
 				return
 			}
 		}
-		items, total, err := svc.Candidates(c.Request.Context(), currentUserID(c), c.Query("environment"), instanceID, page, pageSize)
+		items, total, err := svc.Candidates(manifestValidationContext(c, authz, false), currentUserID(c), c.Query("environment"), instanceID, page, pageSize)
 		if err != nil {
 			rollbackError(c, err)
 			return
@@ -46,7 +57,7 @@ func registerGitOpsRollback(protected *gin.RouterGroup, svc *gitops.RollbackServ
 		c.JSON(http.StatusOK, gin.H{"items": items, "total": total})
 	})
 	read.POST("/rollbacks", func(c *gin.Context) {
-		if getAccess(c) == nil || !getAccess(c).Can("workspace.write") {
+		if getAccess(c) == nil || !getAccess(c).Can("workspace.write") || !getAccess(c).Can("release.write") {
 			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "FORBIDDEN"})
 			return
 		}
@@ -55,8 +66,14 @@ func registerGitOpsRollback(protected *gin.RouterGroup, svc *gitops.RollbackServ
 			rollbackError(c, gitops.ErrInvalidRequest)
 			return
 		}
-		allowed := func(id uint) bool { return canAccessInstance(c, authz, id) }
-		out, reused, err := svc.Create(c.Request.Context(), currentUserID(c), in, allowed)
+		paired := in.HistoryDeliveryID != 0
+		if paired && (!jarHumanSession(c) || !canCreateArtifactLock(getAccess(c)) || len(in.TargetIDs) != 1 ||
+			!JarApplicantAuthorized(authz, currentUserID(c), in.TargetIDs[0])) {
+			rollbackError(c, gitops.ErrForbidden)
+			return
+		}
+		ctx, allowed := rollbackWriteContext(c, authz, tokens, true, paired)
+		out, reused, err := svc.Create(ctx, currentUserID(c), in, allowed)
 		if err != nil {
 			rollbackError(c, err)
 			return
@@ -80,7 +97,7 @@ func registerGitOpsRollback(protected *gin.RouterGroup, svc *gitops.RollbackServ
 			rollbackError(c, gitops.ErrInvalidRequest)
 			return
 		}
-		items, total, err := svc.List(c.Request.Context(), currentUserID(c), c.Query("state"), c.Query("environment"), page, pageSize)
+		items, total, err := svc.List(reviewContext(c), currentUserID(c), c.Query("state"), c.Query("environment"), page, pageSize)
 		if err != nil {
 			rollbackError(c, err)
 			return
@@ -93,14 +110,36 @@ func registerGitOpsRollback(protected *gin.RouterGroup, svc *gitops.RollbackServ
 			rollbackError(c, gitops.ErrInvalidRequest)
 			return
 		}
-		out, err := svc.Get(c.Request.Context(), currentUserID(c), id)
+		out, err := svc.Get(reviewContext(c), currentUserID(c), id)
 		if err != nil {
 			rollbackError(c, err)
 			return
 		}
 		c.JSON(http.StatusOK, out)
 	})
-	read.POST("/rollbacks/:id/approve", func(c *gin.Context) {
+	read.POST("/rollbacks/:id/execute", middleware.RequirePerm("release.write"), func(c *gin.Context) {
+		id, ok := rollbackID(c)
+		if !ok || c.Request.URL.RawQuery != "" || c.Request.ContentLength != 0 {
+			rollbackError(c, gitops.ErrInvalidRequest)
+			return
+		}
+		order, err := svc.Get(reviewContext(c), currentUserID(c), id)
+		if err != nil {
+			rollbackError(c, err)
+			return
+		}
+		ctx, allowed := rollbackWriteContext(c, authz, tokens, false, jarRollbackOrder(order))
+		out, err := svc.Execute(ctx, currentUserID(c), id, allowed)
+		if audit != nil {
+			audit.RecordResultSafe(currentUserID(c), "gitops.rollback.execute", "rollback_order", strconv.FormatUint(uint64(id), 10), "{}", c.ClientIP(), err == nil, "")
+		}
+		if err != nil {
+			rollbackError(c, err)
+			return
+		}
+		c.JSON(http.StatusOK, out)
+	})
+	read.POST("/rollbacks/:id/approve", middleware.RequirePerm("release.write"), func(c *gin.Context) {
 		id, ok := rollbackID(c)
 		if !ok {
 			rollbackError(c, gitops.ErrInvalidRequest)
@@ -114,13 +153,26 @@ func registerGitOpsRollback(protected *gin.RouterGroup, svc *gitops.RollbackServ
 			rollbackError(c, gitops.ErrInvalidRequest)
 			return
 		}
-		out, err := svc.Approve(c.Request.Context(), currentUserID(c), id, in.Revision, in.Comment)
+		order, err := svc.Get(reviewContext(c), currentUserID(c), id)
+		if err != nil {
+			rollbackError(c, err)
+			return
+		}
+		ctx, allowed := rollbackWriteContext(c, authz, tokens, false, jarRollbackOrder(order))
+		out, err := svc.Approve(ctx, currentUserID(c), id, in.Revision, in.Comment)
 		if err != nil {
 			rollbackError(c, err)
 			return
 		}
 		if audit != nil {
 			audit.RecordResultSafe(currentUserID(c), "gitops.rollback.approve", "rollback_order", strconv.FormatUint(uint64(id), 10), "{}", c.ClientIP(), true, "")
+		}
+		if out.ReplayManifestID != 0 {
+			out, err = svc.Execute(ctx, currentUserID(c), id, allowed)
+			if err != nil {
+				rollbackError(c, err)
+				return
+			}
 		}
 		c.JSON(http.StatusOK, out)
 	})
@@ -159,7 +211,7 @@ func registerGitOpsRollback(protected *gin.RouterGroup, svc *gitops.RollbackServ
 			rollbackError(c, gitops.ErrInvalidRequest)
 			return
 		}
-		rows, total, err := svc.Targets(c.Request.Context(), currentUserID(c), id, c.Query("state"), page, pageSize)
+		rows, total, err := svc.Targets(reviewContext(c), currentUserID(c), id, c.Query("state"), page, pageSize)
 		if err != nil {
 			rollbackError(c, err)
 			return
@@ -210,6 +262,10 @@ func rollbackError(c *gin.Context, err error) {
 	code := gitops.ErrorCode(err)
 	status := http.StatusBadGateway
 	switch code {
+	case gitops.ErrForbidden:
+		status = http.StatusForbidden
+	case gitops.ErrInputChanged, gitops.ErrSourceChanged:
+		status = http.StatusConflict
 	case gitops.ErrInvalidRequest:
 		status = http.StatusBadRequest
 	case gitops.ErrNotFound:

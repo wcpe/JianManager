@@ -4,6 +4,32 @@
 
 ---
 
+## 发布工作台（FR-602、FR-604、FR-605）
+
+下列接口相对于 `/api/v1/gitops/desk`，只接受人工登录会话。按实例重新验证权限。需要具备发布和实例读取权限。申请人需制品锁管理员、工作区、文件写入与实例操作权限。复核人需独立的审批决策、发布写入和该目标的管理及文件读取权限。
+
+| 请求 | 契约 |
+| --- | --- |
+| GET `/deployment` | 面板身份、Worker TLS、信任状态。仅平台管理员可看测试验收公钥 |
+| GET `/guide/:id` | 目标归属、最近完成快照、来源提交、本修订受管与采样计数、本人已验收测试及其回退 |
+| POST `/guide/:id/bind` | 管理员提交 nodeId、name、environment 和 platform，仅首次绑定已停服导入实例 |
+| GET `/guide/:id/inventory` | 返回相对候选 paths、jars 与 omitted，不读取正文 |
+| POST `/guide/:id/draft` | workspaceId、revision、nodeId、paths、jars。省略 digest 预览，携带相同请求及摘要重新读取确认 |
+| GET `/orders/:id/proof` | 本人已验证的 test 单返回 claims 与 signature，含文件变更摘要和插件引用，无配置正文 |
+| GET `/waves?target=...`、`/waves/:id` | 最近可见批次及有权查看的子单、position、confirmation |
+| POST `/waves` | kind、targets、size、reason。test 传 workspaceId 和 commit，promote 传 proof，rollback 只传 parentId、kind、size 和 reason |
+| POST `/waves/:id/:action` | approve、reject、pause、cancel、next 均核对 digest 与 position。next 还需完整 confirmation。执行结果以批次状态和子单回执为准 |
+| POST `/import` | multipart 首项 `meta` 含 workspaceId、revision、target、paths，随后按顺序重复 file。预览返回 items、ignored、digest。确认保存时重传相同输入并指定 digest 和 selected 仓库相对路径数组 |
+| GET `/versions/:id` | 个人工作区最近的提交、冻结摘要与时间 |
+| GET `/live/:id?path=...` | 读取单个允许的文本及其 SHA256。拒绝 JAR、未知目标、敏感内容和不完整读取 |
+| GET `/orders?target=...` | 按实例列出最近 60 条可见申请，不返回文件内容 |
+| GET `/orders/:id` | 查看受权的差异和确认摘要 |
+| POST `/orders` | target、kind、reason。test 或应急版本用 workspaceId 和 commit。应急单文件用 path、before、content、live。promote 传签名 proof，rollback 指定 parentId。人工维护使用 start、stop、restart |
+| POST `/orders/:id/:action` | approve、reject、cancel、execute、sync 需要原摘要 digest。execute 还需 confirmation 精确匹配当前实例名，串行认领并返回实际状态 |
+| POST `/orders/:id/backport` | digest、workspaceId、revision。生成个人草稿，不修改远端分支或运行文件 |
+
+复核只改变单据状态。读取响应中的 state 和 failure 判断执行结果，HTTP 200 本身不能证明生效。拒绝未授权、过期和版本冲突。控制面在启动时将失去执行者的记录转为待人工核对。详见[工作台规格](specs/release-workbench/spec.md)。
+
 ## 认证
 
 ### GET /api/v1/setup/status
@@ -1891,6 +1917,18 @@ Velocity 代理使用 `PUT` 和请求体 `{"versionId":12,"managedVelocity":true
 
 工作区管理、分支编辑、基线预览和密钥引用接口见 [GitOps 工作区契约](specs/gitops-workspace/api.md)。每个工作区绑定操作员 ID，文件写入携带 revision，`main/master` 分支拒绝推送；工作区根路径与实例运行目录、世界、备份和凭据目录隔离。密钥接口仅接受环境变量名并返回可用性，不返回环境变量值。
 
+### GitOps 历史清单回退（FR-605，P7）
+
+在 test 环境为单台 Velocity 交付受管 `velocity.toml` 时，可同时替换一个已安装的插件。使用 `GET /api/v1/gitops/manifests/:id/jar-options` 查询当前申请人的可选单插件锁。申请人调用 `POST /api/v1/gitops/deliveries`，在原有 `manifestId,targetIds,idempotencyKey` 之外提交 `mode="approval"`、`jarLockId` 和 `jarLockDigest`。服务端复核目录、制品、当前进程和原始文件摘要，冻结审批依据。交付票据的 `delivery` 摘要只展示清单、目标和必要制品信息，省略内部基线、原始冻结正文和存储位置。
+
+`GET /api/v1/gitops/rollback-candidates` 查询同一环境的历史清单。先在 Git 中提交并评审要恢复的配置，等来源同步、受管文件重新接管，再以 `POST /api/v1/gitops/rollbacks` 提交环境、历史清单编号、实例集合和幂等键。服务端按当前提交生成并核验重放清单。申请阶段不写实例文件。
+
+另一位复核人调用 `POST /api/v1/gitops/rollbacks/:id/approve` 后自动尝试交付。标准交付的审批要求仍然有效。中断后先查询原单及 `GET /api/v1/gitops/rollbacks/:id/targets`，按原单核对 `deliveryId`，必要时通过 `POST /api/v1/gitops/rollbacks/:id/execute` 继续。仅交付配置时不自动重启，批次成功后仍要区分磁盘读回和运行生效。
+
+联合回退请求还须携带候选返回的 `historyDeliveryId`。服务端从同一历史批次取得配置摘要和 JAR 锁。回退单通过复核后仍须单独批准交付票。执行会停启选定实例，完成两个文件的读回后再校验进程代次、插件运行版本和摘要。核对交付批次的 `jarReceipt` 与目标 `activated` 回执后，才能确认已生效。
+
+普通回退限 `test`、`dev` 的受管实例基础配置或插件配置。联合回退仅支持上述单目标范围。核心 JAR、拓扑、世界及玩家数据不在写入范围。完整权限、请求、状态和错误码见[回退接口契约](specs/release-rollback/api.md)。
+
 ### 受控发布与安全停服（FR-624）
 
 `POST /api/v1/gitops/safe-releases/preview` 预览单台后端停服、重启或已落盘 GitOps 批次生效，`POST /api/v1/gitops/safe-releases` 按预览摘要申请。以首次审批单号经 `GET /api/v1/gitops/safe-releases/:id` 查看执行状态。对子路径 `pause`、`retry`、`cancel`、`restore` 发起 POST 可暂停、继续、撤销或恢复，暂停以外的动作需独立复核。平台管理员人类 JWT 专用，详见 [请求、响应和错误](specs/safe-release/api.md)。
@@ -2038,6 +2076,14 @@ Velocity 代理使用 `PUT` 和请求体 `{"versionId":12,"managedVelocity":true
 - **关联 FR**: FR-052, FR-143
 - **权限**: 实例可访问（成员仅限有权实例）
 - **响应**: `[{ "name": "EssentialsX.jar", "dir": "plugins", "enabled": true, "size": 1024, "modTime": 1710000000, "version": "2.20.1", "author": "EssentialsX", "dependencies": ["Vault"] }]`
+
+### GET /api/v1/instances/:id/plugins/runtime
+
+查询当前运行实例的 ServerProbe 插件清单，无查询参数或请求体。需要登录会话同时拥有 `instance.read`、`monitor.read` 和目标实例的管理范围。自助令牌与 Agent 令牌不可用。沿用探针诊断的限流、禁止缓存和摘要审计。
+
+成功时返回 `{"instanceId":7,"pid":1234,"available":true,"plugins":[{"name":"Example","version":"1.2.0","enabled":true}]}`。其中 `pid` 是 JM 受管根进程，启用守护模式时可能与 JVM 不同。查询前后均核对实例与节点绑定、生命周期、根进程及唯一 JVM 的 PID 和启动时间。插件版本来自探针，不能用来证明 JAR 摘要。
+
+实例停服、进程不确定、探针不可用或返回不完整时，HTTP 200 返回 `{"instanceId":7,"pid":0,"available":false,"plugins":[]}`。不会回退到磁盘清单。参数非法返回 400，未登录返回 401，权限不足返回 403，实例不存在或不在管理范围返回 404。
 
 ### POST /api/v1/instances/:id/plugins
 - **描述**: 上传单服制品（multipart）。jar 制品先入制品库（FR-045，`type=plugin`，sha256 去重）再部署到目标目录；zip 资源包/数据包直接写入受控目录
@@ -3038,6 +3084,12 @@ Velocity 代理使用 `PUT` 和请求体 `{"versionId":12,"managedVelocity":true
 
 ### GET /api/v1/artifact-catalog/assets/:id
 - **响应**：资产的已登记版本和使用关系；资产不存在返回 `404`。
+
+### POST /api/v1/artifact-catalog/versions/:id/distribute
+
+FR-597。平台管理员选择目录版本编号，提交 `{nodeId:number}`。面板经 Worker 反向隧道将该版本分发到节点缓存，返回 `200 {nodeId:number,versionId:number,size:number,sha256:string}`。应逐项核对回执。此操作不写实例目录，不会安装或启用插件。运行中的插件名称、版本和启用状态另查 `GET /api/v1/instances/:id/plugins/runtime`。
+
+请求无效返回 400，非平台管理员返回 403，版本或节点缺失返回 404，节点不支持、资产不可用或摘要不符返回 422，传输失败返回 502，节点离线返回 503。回执丢失后先核对缓存，禁止以超时推断节点一定未写入。
 
 ### DELETE /api/v1/assets/:id
 - **补充语义**：存在服务端制品目录引用时返回 `409 ASSET_IN_USE`，错误原因标识为 `CATALOG_VERSION`。
