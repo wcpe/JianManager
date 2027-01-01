@@ -532,6 +532,7 @@ Control Plane 一台，Worker 多台：各 Worker 设相同 `JIANMANAGER_CONTROL
 
 ```bash
 : "${JIANMANAGER_JWT_SECRET:?请先配置会话密钥}"
+export JM_VERSION="$(node scripts/release-metadata.mjs --print-version)"
 export JM_IMAGE_TAG=vX.Y.Z
 export COMPOSE_FILE=docker-compose.ghcr.yml
 curl -fsSL "https://raw.githubusercontent.com/wcpe/JianManager/$JM_IMAGE_TAG/$COMPOSE_FILE" -o "$COMPOSE_FILE" &&
@@ -543,9 +544,11 @@ curl -fsSL "https://raw.githubusercontent.com/wcpe/JianManager/$JM_IMAGE_TAG/$CO
 ### 从源码构建
 
 在仓库根目录用 `docker-compose.yml` 构建，首次构建需要下载依赖。请先检查该文件的端口映射，限制管理台和 gRPC 的访问范围。
+源码 Compose 会把同一版本注入 Control Plane、Worker、内嵌 Worker 下载资产和 jmctl 清单，必须显式提供版本。构建前设置 JM_VERSION 为不带 v 的正式或开发版本。
 
 ```bash
 : "${JIANMANAGER_JWT_SECRET:?请先配置会话密钥}"
+export JM_VERSION="$(node scripts/release-metadata.mjs --print-version)"
 export COMPOSE_FILE=docker-compose.yml
 docker compose build
 ```
@@ -576,6 +579,10 @@ docker compose logs --tail 50 worker-01
 ### 升级与独立 CLI
 
 先安排维护窗口并备份数据，确认游戏已保存退出。预构建部署改为目标 `JM_IMAGE_TAG` 后运行 `docker compose pull`，本机构建部署切到目标源码后运行 `docker compose build`。再执行 `docker compose up -d` 和 `docker compose ps`，核对登录、节点身份、隧道和日志。切换镜像不会撤销已执行的数据库迁移。
+
+容器中的 Control Plane 和 Worker 禁止直接替换自身二进制，升级必须切换 Compose 的镜像标签或源码版本后重建。Worker 运行层使用带 glibc 的 Temurin 21 JRE，以兼容按 Foojay 下载的 glibc JDK。
+
+已有数据卷从旧开发配置升级到生产 Compose 前，先停止服务并备份整个数据卷。旧开发模式可能使用源码内置的客户端密钥加密 S3、助手和 MCP 凭据，生产模式不会自动解密这些旧密文。启动前必须按当前版本的迁移提示完成密钥迁移或重新录入并重新签发相关凭据。不要仅替换 JIANMANAGER_JWT_SECRET，它不负责这些客户端密文。迁移未完成时，生产容器应保持停止。
 
 只需远程运维时可单独运行 `jm` 镜像。将容器可访问的面板 HTTPS 基址和个人令牌分别注入当前终端的 `JM_URL`、`JM_TOKEN`，以下命令只引用变量名。
 

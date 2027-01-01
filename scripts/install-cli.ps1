@@ -24,6 +24,9 @@ function Assert-JmCliDirectory([string]$Directory) {
     if ($Directory -notmatch '^[A-Za-z]:\\' -or $Directory.Substring(2) -match '[:;\x00-\x1f%]') {
         throw 'Use a local installation path without PATH delimiters, stream names or variable expansions.'
     }
+    if ($Directory -match '^[A-Za-z]:\\?$') {
+        throw 'Use a child directory instead of a drive root.'
+    }
     for ($dir = [IO.DirectoryInfo]::new($Directory); $null -ne $dir; $dir = $dir.Parent) {
         if ($dir.Name -eq 'node_modules') { throw 'Use the package manager to update npm installations.' }
         if ($dir.Exists -and ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
@@ -204,7 +207,18 @@ function Install-JmCliFile([string]$Staged, [string]$Target, [string]$PriorHash,
     if ((Get-JmCliDigest $Staged) -cne $Expected) { throw 'Staged file changed during installation.' }
     if ($PriorHash) {
         if ((Get-JmCliDigest $Target) -cne $PriorHash) { throw 'Local file changed during installation.' }
-        [IO.File]::Replace($Staged, $Target, $backup)
+        try {
+            [IO.File]::Replace($Staged, $Target, $backup)
+        } catch {
+            # ReplaceFileW can move the old target to the backup and still fail.
+            # Register every observable backup before propagating the exception,
+            # so the outer rollback keeps the lock directory when state is unclear.
+            if ([IO.File]::Exists($backup)) {
+                $published.Add(@{ Path = $Target; Backup = $backup; Hash = $Expected })
+                $script:retain = $true
+            }
+            throw
+        }
     } else {
         [IO.File]::Move($Staged, $Target)
     }
@@ -294,6 +308,11 @@ try {
         $hash = $entries[0].Substring(0,64).ToLowerInvariant()
         $target = Join-Path $InstallDir "$name.exe"
         $receipt = Join-Path $InstallDir ".$name.install"
+        foreach ($shim in @("$name.ps1", "$name.cmd", "$name.bat", $name)) {
+            if (Test-Path -LiteralPath (Join-Path $InstallDir $shim)) {
+                throw "An existing $shim package-manager shim conflicts with the standalone $name. Choose a separate installation directory."
+            }
+        }
         if ((Test-Path -LiteralPath "$receipt.next") -or (Test-Path -LiteralPath "$receipt.previous")) {
             throw "Unfinished $name self-update. Preserve the recovery files before retrying."
         }

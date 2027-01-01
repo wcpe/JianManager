@@ -18,6 +18,8 @@ import (
 
 type receipt struct{ version, digest string }
 
+var ownedBackupDigest = regexp.MustCompile("^[0-9a-f]{64}$")
+
 func (r receipt) text() string { return r.version + " " + r.digest + "\n" }
 
 var receiptLine = regexp.MustCompile("^([0-9.]+) ([0-9a-f]{64})\n$")
@@ -100,6 +102,28 @@ func (i installation) verify() error {
 		return errors.New("独立安装收据已变化")
 	}
 	return verifyDigest(i.exe, i.current.digest)
+}
+
+func cleanupOwnedBackups(exe string) {
+	entries, err := os.ReadDir(filepath.Dir(exe))
+	if err != nil {
+		return
+	}
+	base := filepath.Base(exe)
+	for _, entry := range entries {
+		name := entry.Name()
+		if !strings.HasPrefix(name, base+".") || !strings.HasSuffix(name, ".old") {
+			continue
+		}
+		digest := strings.TrimSuffix(strings.TrimPrefix(name, base+"."), ".old")
+		if !ownedBackupDigest.MatchString(digest) {
+			continue
+		}
+		path := filepath.Join(filepath.Dir(exe), name)
+		if verifyDigest(path, digest) == nil {
+			_ = os.Remove(path)
+		}
+	}
 }
 
 func matchesBuild(info *buildinfo.BuildInfo, tool string) bool {

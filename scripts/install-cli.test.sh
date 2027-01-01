@@ -251,21 +251,66 @@ cmp first "$HOME/other"
 rm "$HOME/.profile"
 sh "$installer" --dir "$tmp/retry" --source "$src" --version 2.0.0
 test -s "$HOME/.profile"
-# Bash 的登录配置保留首选文件。Zsh 的两种入口均可直接找到同一目录。
+# Bash 的登录配置保留首选文件。Zsh 使用 ZDOTDIR 指向的配置目录。
 touch "$HOME/.bash_profile"
 cp "$HOME/.profile" saved-profile
 SHELL=/bin/bash sh "$installer" --dir "$tmp/retry" --source "$src" --version 2.0.0
-SHELL=/bin/zsh sh "$installer" --dir "$tmp/retry" --source "$src" --version 2.0.0
+mkdir -p "$tmp/zsh-config"
+rm -f "$HOME/.zprofile" "$HOME/.zshrc" "$tmp/zsh-config/.zprofile" "$tmp/zsh-config/.zshrc"
+ZDOTDIR="$tmp/zsh-config" SHELL=/bin/zsh sh "$installer" --dir "$tmp/retry" --source "$src" --version 2.0.0
 cmp saved-profile "$HOME/.profile"
-for profile in .bash_profile .bashrc .zprofile .zshrc; do
+for profile in .bash_profile .bashrc; do
     sh -eu -c '. "$HOME/$1"; test "$(command -v jm)" = "$2/jm"' sh "$profile" "$tmp/retry"
 done
+for profile in .zprofile .zshrc; do
+    sh -eu -c '. "$1/$2"; test "$(command -v jm)" = "$3/jm"' sh "$tmp/zsh-config" "$profile" "$tmp/retry"
+done
+test ! -e "$HOME/.zprofile" && test ! -e "$HOME/.zshrc"
 
 # 新增命令目录不得对所有账户可写。不能抹掉提交前外部写入的 shell 配置。
 mkdir shared
 chmod 777 shared
 deny --dir shared --source "$src" --version 2.0.0
 test ! -e shared/jm
+mkdir shared-parent
+chmod 777 shared-parent
+deny --dir shared-parent/nested --source "$src" --version 2.0.0
+test ! -e shared-parent/nested/jm
+mkdir private
+chmod 755 private
+sh "$installer" --dir private --source "$src" --version 2.0.0 --no-path
+test -x private/jm
+mkdir group-write
+chmod 775 group-write
+deny --dir group-write --source "$src" --version 2.0.0
+test ! -e group-write/jm
+
+# PATH 配置使用用户级锁，和 jmctl 的 PATH 写入协议串行。
+mkdir "$HOME/.jianmanager.path.lock"
+code=0
+sh "$installer" --dir "$tmp/path-lock" --source "$src" --version 2.0.0 || code=$?
+test "$code" -ne 0
+test -d "$HOME/.jianmanager.path.lock"
+rmdir "$HOME/.jianmanager.path.lock"
+sh "$installer" --dir "$tmp/path-lock" --source "$src" --version 2.0.0
+
+# 目标在检查后变成目录时，不能静默把程序写进 name/name。
+race="$tmp/race"
+cat > "$mock/ln" <<'MOCK'
+#!/bin/sh
+set -eu
+if [ "${2-}" = "$CLI_TEST_RACE_TARGET" ] && [ ! -e "$2" ]; then
+    mkdir -p "$2"
+fi
+exec /bin/ln "$@"
+MOCK
+chmod +x "$mock/ln"
+export CLI_TEST_RACE_TARGET="$race/jm"
+code=0
+sh "$installer" --dir "$race" --source "$src" --version 2.0.0 --no-path || code=$?
+test "$code" -ne 0
+test -d "$race/jm" && test ! -e "$race/jm/jm"
+rm "$mock/ln"
 cat > "$mock/cp" <<'MOCK'
 #!/bin/sh
 set -eu

@@ -3,6 +3,7 @@ package cliupdate
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -189,7 +190,11 @@ func identify(tool, built, exe string, full bool) (installation, error) {
 	if runtime.GOOS == "windows" {
 		ext = ".exe"
 	}
-	if filepath.Base(exe) != tool+ext || !validVersion(built) {
+	nameMatches := filepath.Base(exe) == tool+ext
+	if runtime.GOOS == "windows" {
+		nameMatches = strings.EqualFold(filepath.Base(exe), tool+ext)
+	}
+	if !nameMatches || !validVersion(built) {
 		return inst, errors.New("当前程序名称或构建版本不符合正式安装记录，请使用独立安装脚本")
 	}
 	if !supported(tool, runtime.GOOS, runtime.GOARCH) {
@@ -205,7 +210,11 @@ func identify(tool, built, exe string, full bool) (installation, error) {
 		return inst, errors.New("未找到匹配的独立安装收据，请使用原安装脚本或包管理器升级")
 	}
 	inst.current = r
-	return inst, inst.verify()
+	if err := inst.verify(); err != nil {
+		return inst, err
+	}
+	cleanupOwnedBackups(inst.exe)
+	return inst, nil
 }
 
 func supported(tool, osName, arch string) bool {
@@ -241,6 +250,11 @@ func (i installation) run(ctx context.Context, o options) (result, error) {
 	if err != nil {
 		return res, err
 	}
+	if o.check {
+		if err := verifySourceArtifact(ctx, src, i.asset, digest); err != nil {
+			return res, err
+		}
+	}
 	if !res.Available {
 		if digest != i.current.digest {
 			return res, errors.New("同版本发行摘要不符，拒绝覆盖")
@@ -258,4 +272,21 @@ func (i installation) run(ctx context.Context, o options) (result, error) {
 	}
 	res.Changed = true
 	return res, nil
+}
+
+func verifySourceArtifact(ctx context.Context, src source, name, want string) error {
+	stream, err := src.open(ctx, name, maxBinary)
+	if err != nil {
+		return fmt.Errorf("无法读取待更新制品 %s: %w", name, err)
+	}
+	defer stream.Close()
+	h := sha256.New()
+	n, err := io.Copy(h, io.LimitReader(stream, maxBinary+1))
+	if err != nil || n == 0 || n > maxBinary {
+		return fmt.Errorf("待更新制品 %s 大小或读取无效", name)
+	}
+	if fmt.Sprintf("%x", h.Sum(nil)) != want {
+		return fmt.Errorf("待更新制品 %s 摘要不匹配", name)
+	}
+	return nil
 }

@@ -180,6 +180,17 @@ func main(){
     [IO.File]::WriteAllText((Join-Path $custom 'jmctl.exe'), 'unexpected')
     Assert-Rejected 'local digest mismatch' { & $installer @next }
     Assert-Result ($env:Path -ceq $previousPath) 'NoPath preserved process PATH'
+    Assert-Rejected 'drive root installation' {
+        & $installer -Source $one -Version 1.2.3 -InstallDir ($env:SystemDrive + '\') -NoPath
+    }
+    $npmPrefix = Join-Path $work 'npm-prefix'
+    [void][IO.Directory]::CreateDirectory($npmPrefix)
+    $npmShim = Join-Path $npmPrefix 'jm.ps1'
+    [IO.File]::WriteAllText($npmShim, 'Write-Output npm-shim')
+    Assert-Rejected 'npm shim conflict' {
+        & $installer -Source $one -Version 1.2.3 -InstallDir $npmPrefix -NoPath
+    }
+    Assert-Result ([IO.File]::ReadAllText($npmShim) -ceq 'Write-Output npm-shim') 'npm shim preserved'
 
     # Evaluate the actual registry writer against an isolated temporary subkey.
     $functions = $block.Ast.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst]}, $true)

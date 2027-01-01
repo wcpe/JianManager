@@ -36,6 +36,10 @@ class ContainerDistribution(unittest.TestCase):
         for cp in (panel, build["services"]["control-plane"]):
             self.assertIn("${JIANMANAGER_JWT_SECRET:?", str(cp["environment"]))
             self.assertIn("JIANMANAGER_SERVER_DEV_MODE=false", cp["environment"])
+            self.assertIn("JIANMANAGER_CONTAINER_MODE=true", cp["environment"])
+        self.assertEqual(build["services"]["control-plane"]["build"]["args"]["VERSION"], "${JM_VERSION:-0.0.0-dev}")
+        self.assertEqual(build["services"]["worker-01"]["build"]["args"]["VERSION"], "${JM_VERSION:-0.0.0-dev}")
+        self.assertIn("JIANMANAGER_CONTAINER_MODE=true", build["services"]["worker-01"]["environment"])
 
     def test_native_matrix_and_publish_boundary(self):
         flow = load(".github/workflows/container-images.yml")
@@ -52,6 +56,7 @@ class ContainerDistribution(unittest.TestCase):
         publisher = load(".github/workflows/container-publish.yml")
         self.assertEqual(set(publisher["on"]), {"workflow_call"})
         publish = publisher["jobs"]["publish"]
+        self.assertEqual(publish["concurrency"]["group"], "jianmanager-ghcr-latest")
         self.assertEqual(publish["permissions"], {"contents": "read", "packages": "write"})
         for guard in ["inputs.version", "refs/tags/v", "wcpe/JianManager"]:
             self.assertIn(guard, publish["if"])
@@ -72,10 +77,12 @@ class ContainerDistribution(unittest.TestCase):
             self.assertIn("internal/version.Version=", recipe)
             self.assertIn(f'ENTRYPOINT ["/app/{role}"]', recipe)
         worker = (ROOT / "Dockerfile.worker").read_text(encoding="utf-8")
-        self.assertIn("openjdk21-jre", worker)
+        self.assertRegex(worker, r"(?:eclipse-temurin:21-jre|openjdk21-jre)")
         self.assertIn("scripts/container/mcbot.sh", worker)
         cp = (ROOT / "Dockerfile.control-plane").read_text(encoding="utf-8")
         self.assertIn("ENV JIANMANAGER_SERVER_DEV_MODE=false", cp)
+        self.assertIn("ENV JIANMANAGER_CONTAINER_MODE=true", cp)
+        self.assertIn("go run ./scripts/embed-worker-manifest.go", cp)
 
     @unittest.skipUnless(os.name == "posix" and shutil.which("bash"), "需要 Bash")
     def test_guards_reject_nonrelease_events_before_registry_access(self):
@@ -115,7 +122,9 @@ class ContainerDistribution(unittest.TestCase):
             for case, ok, pushes, tags in (("new", True, 6, 9), ("rerun", True, 0, 0),
                                            ("conflict", False, 0, 0), ("stale", True, 0, 0),
                                            ("inaccessible", False, 0, 0), ("partial", True, 0, 3),
-                                           ("different_payload", False, 0, 0)):
+                                           ("different_payload", False, 0, 0),
+                                           ("different_config", False, 0, 0),
+                                           ("blob_404", False, 0, 0)):
                 with self.subTest(case=case):
                     log = base / "calls"
                     log.write_text("")
@@ -175,7 +184,8 @@ else:
         print(json.dumps(dict(os="linux", architecture=arch, config=dict(Labels=label))))
     elif args[-1] == "--raw":
         if "@" in ref:
-            print(json.dumps(dict(config=dict(digest="sha256:"+"c"*64))))
+            config_digest = "sha256:" + ("z" if case == "different_config" else "c") * 64
+            print(json.dumps(dict(config=dict(digest=config_digest))))
         else:
             print(json.dumps(dict(manifests=entries)))
     elif args[-1] == "{{json .Manifest}}":
@@ -183,6 +193,8 @@ else:
             sys.exit("permission denied")
         if case == "new" or case == "partial" and ref.endswith(":1.2.3"):
             sys.exit("fixture: not found")
+        if case == "blob_404" and ref.endswith(":1.2.3"):
+            sys.exit("config blob sha256:missing: 404 Not Found")
         if ref.endswith("-amd64") or ref.endswith("-arm64"):
             print(json.dumps(dict(digest=entries[int(arch=="arm64")]["digest"])))
         else:

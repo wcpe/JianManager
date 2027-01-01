@@ -15,7 +15,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     concurrency:
-      group: jianmanager-ghcr-${{ github.ref }}
+      # 版本化标签可以各自幂等复核，但 latest 必须把三个镜像作为一个事务串行更新。
+      group: jianmanager-ghcr-latest
       cancel-in-progress: false
     permissions:
       contents: read

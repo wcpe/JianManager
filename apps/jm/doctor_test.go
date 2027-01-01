@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -29,6 +31,16 @@ func TestInstallChannel(t *testing.T) {
 		assert.Equal(t, want, installChannel(exe), "路径: %s", exe)
 	}
 	assert.Equal(t, "未知", installChannel(""), "空路径应为未知")
+	t.Run("standalone receipt", func(t *testing.T) {
+		dir := t.TempDir()
+		exe := filepath.Join(dir, "jm")
+		assert.NoError(t, os.WriteFile(filepath.Join(dir, ".jm.install"), []byte("1.2.3 "+"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"+"\n"), 0600))
+		assert.Equal(t, "JianManager 一键安装", installChannel(exe))
+	})
+	t.Run("container", func(t *testing.T) {
+		t.Setenv("JIANMANAGER_CLI_SOURCE", "container")
+		assert.Equal(t, "容器镜像", installChannel("/app/jm"))
+	})
 }
 
 // 令牌来源要能区分环境变量与钥匙串——排查「为什么用的是旧令牌」的关键。

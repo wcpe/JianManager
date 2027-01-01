@@ -29,12 +29,14 @@ FROM scratch AS prepared
 COPY --chmod=0755 worker mcbot /app/
 
 FROM ${JM_PAYLOAD} AS selected
-FROM alpine:3.21
-RUN apk --no-cache add ca-certificates openjdk21-jre && java -version
+FROM eclipse-temurin:21-jre
+RUN java -version
 WORKDIR /app
 COPY --from=selected /app/worker /app/mcbot ./
 COPY configs/worker.yml ./configs/
 RUN mkdir -p /app/servers /app/data
 EXPOSE 9101 9102
+ENV JIANMANAGER_CONTAINER_MODE=true
+ENV JIANMANAGER_CLI_SOURCE=container
 ENTRYPOINT ["/app/worker"]
 CMD ["configs/worker.yml"]

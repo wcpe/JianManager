@@ -27,6 +27,8 @@
 1. 在 npm 的包设置找到 Trusted Publisher，选择 GitHub Actions。Owner 填 `wcpe`，仓库填 `JianManager`，工作流文件名填 `release.yml`，Environment 留空。允许直接发布。工作流使用 GitHub 托管的 Linux 运行器，发布端使用 Node.js 24，npm 至少 11.5.1。
 2. 如果账号下尚无对应包且平台不提供预绑定，需先获得作用域与首发授权。由维护者在独立获批的首发流程中使用正式版本已经核验的归档初始化包，先平台包后主包。不得用占位内容抢占版本。没有配置好授权时，工作流会明确失败，不能把跳过当作发布成功。
 3. 在有效期内完成首次可信发布。按 npm 当前规则，新建的信任关系须在两天内完成首次成功发布，否则需重新配置。核实来源证明、不可变的仓库身份及包内容后，再按维护策略收紧长期令牌权限。可用支持 [npm trust](https://docs.npmjs.com/cli/v11/commands/npm-trust/) 的维护终端逐包核对，例如 `npm trust list @wcpe/jm`。
+
+发布首次版本前，在仓库设置中临时创建 Actions 变量 `NPM_TRUSTED_PUBLISHER_BOOTSTRAP=1`。该变量让首轮 npmjs 作业拒绝九个包全部复用已有摘要，确保本次至少有一个包实际完成 OIDC 发布。首轮全部包成功并核对来源证明后立即删除该变量。后续版本和失败后的重跑不应保留该变量，幂等校验会复用同摘要归档。
 4. 新版本发布后用 `npm view @wcpe/jm@X.Y.Z dist.integrity dist.attestations` 和对应的 `jmctl`、各分包命令复查。用空的临时前缀验证两个主包可解析同版本平台依赖，运行 `--version`、`--distribution-id`。先前版本的 OIDC 来源证明不能通过重跑同版本补发。
 
 ## GitHub Packages 和容器

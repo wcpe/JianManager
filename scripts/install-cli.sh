@@ -144,6 +144,16 @@ publish_file() {
     else
         ln "$stage/$1" "$dest/$1"
     fi
+    # ln/mv 到现有目录时，POSIX 工具会静默创建 dest/name/name。
+    # 只接受目标本身是本次暂存文件的硬链接，避免报告成功但 PATH 入口不可执行。
+    if [ -f "$dest/$1" ] && [ "$dest/$1" -ef "$stage/new-$1" ]; then
+        return
+    fi
+    nested="$dest/$1/$(basename "$stage/$1")"
+    if [ -f "$nested" ] && [ "$nested" -ef "$stage/new-$1" ]; then
+        rm -f "$nested" || true
+    fi
+    die "$1 发布期间目标变成目录或被其他进程替换"
 }
 
 cleanup() {
@@ -173,6 +183,9 @@ cleanup() {
     if [ "$keep" != yes ]; then
         for tool in $locked; do rmdir "$dest/.$tool.install.lock"; done
     fi
+    if [ "$path_locked" = yes ] && [ -n "$path_lock" ]; then
+        rmdir "$path_lock" 2>/dev/null || keep=yes
+    fi
     exit "$status"
 }
 
@@ -187,7 +200,9 @@ profile_entry() {
             if grep -Fqx "$line" "$profile"; then exit 0; fi
             original=$(digest "$profile") || exit 1
         fi
-        tmp_profile=$(mktemp "$HOME/.jm-path.XXXXXXXX") || exit 1
+        profile_dir=$(dirname "$profile")
+        [ -d "$profile_dir" ] && [ -w "$profile_dir" ] || exit 1
+        tmp_profile=$(mktemp "$profile_dir/.jm-path.XXXXXXXX") || exit 1
         trap 'rm -f "$tmp_profile"' EXIT
         if [ -n "$original" ]; then cp -p "$profile" "$tmp_profile" || exit 1; fi
         printf '\n%s\n' "$line" >> "$tmp_profile" || exit 1
@@ -201,6 +216,11 @@ profile_entry() {
     )
 }
 
+acquire_path_lock() {
+    path_lock="$HOME/.jianmanager.path.lock"
+    mkdir "$path_lock" 2>/dev/null || die "用户 PATH 正在被其他 JianManager 操作修改，请稍后重试"
+    path_locked=yes
+}
 configure_path() {
     quoted=$(printf '%s\n' "$dest" | sed "s/'/'\\\\''/g")
     line="case \":\${PATH-}:\" in *:'$quoted':*) ;; *) export PATH='$quoted'\${PATH:+:\$PATH} ;; esac # JianManager CLI PATH"
@@ -210,7 +230,11 @@ configure_path() {
             if [ -e "$HOME/.bash_profile" ]; then login="$HOME/.bash_profile"
             elif [ -e "$HOME/.bash_login" ]; then login="$HOME/.bash_login"; fi
             profile_entry "$login" && profile_entry "$HOME/.bashrc" || return 1;;
-        zsh) profile_entry "$HOME/.zprofile" && profile_entry "$HOME/.zshrc" || return 1;;
+        zsh)
+            zsh_dir=${ZDOTDIR:-$HOME}
+            case "$zsh_dir" in /*) ;; *) return 1;; esac
+            [ -d "$zsh_dir" ] || return 1
+            profile_entry "$zsh_dir/.zprofile" && profile_entry "$zsh_dir/.zshrc" || return 1;;
         *) profile_entry "$HOME/.profile" || return 1;;
     esac
     printf '请重新打开终端。当前终端可执行：export PATH=%s\n' "'$quoted'\${PATH:+:\$PATH}"
@@ -220,13 +244,32 @@ configure_path() {
 check_directory() {
     case "$dest" in /|*:*|*[[:cntrl:]]*) die '安装根无效，不能是根目录或包含冒号和控制字符';; esac
     [ ! -L "$dest" ] || die '安装根不能为链接'
-    if [ -d "$dest" ]; then
+    check_mode() {
         case "$os" in
-            linux) mode=$(stat -c %a "$dest");;
-            darwin) mode=$(stat -f '%Lp' "$dest");;
+            linux) mode=$(stat -c %a "$1");;
+            darwin) mode=$(stat -f '%Lp' "$1");;
         esac
-        case "$mode" in *[2367]) die '命令目录对其他账户可写，请改用私有目录';; esac
-    fi
+        case "$mode" in
+            1[0-7][0-7][0-7]) : ;;  # sticky 目录（例如 /tmp）由系统保护目录内条目
+            *)
+                perm=${mode#?}
+                if [ "${#mode}" -eq 4 ]; then perm=${perm#?}; fi
+                case "$perm" in *[2367]*) die "安装目录或父目录对其他账户可写：$1";; esac
+                ;;
+        esac
+    }
+    # 目标不存在时也检查已经存在的每一层父目录，防止把可写共享目录置于 PATH。
+    inspect=$dest
+    while :; do
+        if [ -e "$inspect" ]; then
+            [ -d "$inspect" ] && [ ! -L "$inspect" ] || die "安装路径不是普通目录：$inspect"
+            check_mode "$inspect"
+        fi
+        [ "$inspect" = "/" ] && break
+        next=$(dirname "$inspect")
+        [ "$next" = "$inspect" ] && break
+        inspect=$next
+    done
     parent=$dest
     while [ ! -d "$parent" ]; do
         [ ! -L "$parent" ] && [ ! -e "$parent" ] || die "安装路径不合法：$parent"
@@ -296,6 +339,8 @@ main() {
     stage=
     keep=no
     publishing=no
+    path_lock=
+    path_locked=no
     trap cleanup EXIT
     trap 'exit 1' HUP INT TERM
     for name in $tools; do
@@ -324,6 +369,7 @@ main() {
     publishing=no
     printf '已安装 %s v%s 到 %s\n' "$tools" "$version" "$dest"
     if [ "$update_path" = yes ]; then
+        acquire_path_lock
         SHELL=${SHELL-}
         configure_path || { printf '程序已安装，用户 PATH 未能更新。请核对登录配置后重新运行脚本。\n' >&2; exit 5; }
     fi

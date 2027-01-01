@@ -196,6 +196,8 @@ func installChannel(exe string) string {
 	// 统一成小写正斜杠便于跨平台匹配。
 	norm := strings.ToLower(strings.ReplaceAll(exe, "\\", "/"))
 	switch {
+	case os.Getenv("JIANMANAGER_CLI_SOURCE") == "container":
+		return "容器镜像"
 	case strings.Contains(norm, "/.pnpm/"):
 		return "pnpm（全局）"
 	case strings.Contains(norm, "/npm-global/"), strings.Contains(norm, "/node_modules/"), strings.Contains(norm, "/npm/"):
@@ -205,9 +207,25 @@ func installChannel(exe string) string {
 	case strings.Contains(norm, "/go/bin/"):
 		return "go install"
 	default:
+		if hasStandaloneReceipt(exe) {
+			return "JianManager 一键安装"
+		}
 		// 仓库内构建的产物（bin/jm.exe）或用户自行放置。
 		return "手动安装或本地构建"
 	}
+}
+
+func hasStandaloneReceipt(exe string) bool {
+	base := strings.TrimSuffix(filepath.Base(exe), filepath.Ext(exe))
+	if base != "jm" {
+		return false
+	}
+	data, err := os.ReadFile(filepath.Join(filepath.Dir(exe), ".jm.install"))
+	if err != nil {
+		return false
+	}
+	fields := strings.Fields(string(data))
+	return len(fields) == 2 && len(fields[1]) == 64 && strings.Trim(fields[1], "0123456789abcdef") == ""
 }
 
 // tokenSourceOf 说明当前令牌从哪来，排查「为什么用的是旧令牌」时的关键信息。

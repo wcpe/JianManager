@@ -59,11 +59,13 @@ class DistributionContract(unittest.TestCase):
             job = self.jobs[name]
             self.assertEqual(job["permissions"], {"contents": "read", permission: "write"})
             steps = job["steps"]
-            self.assertTrue(any(s.get("with", {}).get("pattern") == "binaries-*" for s in steps))
+            self.assertTrue(any(s.get("with", {}).get("name") == "npm-packs-${{ needs.metadata.outputs.version }}" for s in steps))
             self.assertTrue(any(s.get("with", {}).get("node-version") == "24" for s in steps))
             publishing = [s for s in steps if "--publish" in s.get("run", "")]
             self.assertEqual(len(publishing), 1)
             self.assertIn("--publish --registry " + registry, publishing[0]["run"])
+            if registry == "npmjs":
+                self.assertIn("NPM_TRUSTED_PUBLISHER_BOOTSTRAP", str(job))
             self.assertIn("needs.metadata.outputs.version", str(job))
             if registry == "npmjs":
                 self.assertNotIn("NODE_AUTH_TOKEN", str(job))
@@ -78,3 +80,34 @@ class DistributionContract(unittest.TestCase):
             self.assertTrue((Path(__file__).resolve().parent.parent / path).is_file())
             self.assertLess(commands.index(path), commands.index("sha256sum *"))
         self.assertLess(commands.index("--dry-run"), commands.index("gh release create"))
+
+    def test_release_reuses_matching_assets_and_rejects_mutation(self):
+        commands = "\n".join(step.get("run", "") for step in self.jobs["release"]["steps"])
+        self.assertIn("release_json=$(gh api", commands)
+        self.assertIn(".draft == false and .prerelease == false", commands)
+        self.assertIn("remote_assets=$(gh api --paginate", commands)
+        self.assertIn("正式 Release 资产摘要不一致或缺失", commands)
+        self.assertNotIn("gh release upload", commands)
+        self.assertNotIn("--clobber", commands)
+
+    def test_npm_publishers_consume_one_reviewed_archive(self):
+        release_steps = self.jobs["release"]["steps"]
+        self.assertIn("npm-packs-${{ needs.metadata.outputs.version }}", str(release_steps))
+        for name in ("npmjs", "github-npm"):
+            job = self.jobs[name]
+            self.assertTrue(any(s.get("with", {}).get("name", "").startswith("npm-packs-") for s in job["steps"]))
+            publish = [s for s in job["steps"] if "--publish" in s.get("run", "")]
+            self.assertEqual(len(publish), 1)
+            self.assertIn("--packs-dir npm-packs", publish[0]["run"])
+
+    def test_npm_publishers_reuse_one_reviewed_archive(self):
+        release_steps = self.jobs["release"]["steps"]
+        release_commands = "\n".join(step.get("run", "") for step in release_steps)
+        self.assertIn(".tmp/jm-npm-build/packs/manifest.json", release_commands)
+        self.assertIn("npm-packs-", str(release_steps))
+        self.assertIn("actions/upload-artifact@v7", str(release_steps))
+        for name in ("npmjs", "github-npm"):
+            commands = "\n".join(step.get("run", "") for step in self.jobs[name]["steps"])
+            self.assertIn("npm-packs-", str(self.jobs[name]["steps"]))
+            self.assertIn("--packs-dir npm-packs", commands)
+            self.assertNotIn("binaries-*", str(self.jobs[name]["steps"]))

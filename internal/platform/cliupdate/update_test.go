@@ -72,6 +72,23 @@ func TestStandaloneUpdatePreflight(t *testing.T) {
 	require.NoError(t, inst.verify())
 }
 
+func TestOfflineCheckRequiresArtifact(t *testing.T) {
+	inst, opts := testInstall(t)
+	require.NoError(t, os.Remove(filepath.Join(opts.source, inst.asset)))
+	opts.check = true
+	_, err := inst.run(t.Context(), opts)
+	require.ErrorContains(t, err, "待更新制品")
+}
+
+func TestCleanupOwnedBackups(t *testing.T) {
+	inst, _ := testInstall(t)
+	old := inst.exe + "." + inst.current.digest + ".old"
+	require.NoError(t, os.WriteFile(old, []byte("old"), 0755))
+	_, err := identify("jm", "1.2.3", inst.exe, false)
+	require.NoError(t, err)
+	require.NoFileExists(t, old)
+}
+
 func TestStandaloneEntryGuards(t *testing.T) {
 	for _, test := range []string{"npm", "managed", "full", "wrong-name", "receipt", "missing", "binary", "busy", "development"} {
 		t.Run(test, func(t *testing.T) {
@@ -233,14 +250,16 @@ func TestLatestPinsStableRelease(t *testing.T) {
 		paths = append(paths, r.URL.String())
 		require.Empty(t, r.Header.Get("Authorization"))
 		body := "{\"tag_name\":\"v1.3.0\"}"
-		if len(paths) > 1 {
+		if strings.Contains(r.URL.Path, "checksums.txt") {
 			body = hash("new") + "  " + inst.asset + "\n"
+		} else if len(paths) > 1 {
+			body = "new"
 		}
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
 	})}
 	_, err := inst.run(context.Background(), opts)
 	require.NoError(t, err)
-	require.Equal(t, []string{"https://api.github.com/repos/wcpe/JianManager/releases/latest", "https://github.com/wcpe/JianManager/releases/download/v1.3.0/checksums.txt"}, paths)
+	require.Equal(t, []string{"https://api.github.com/repos/wcpe/JianManager/releases/latest", "https://github.com/wcpe/JianManager/releases/download/v1.3.0/checksums.txt", "https://github.com/wcpe/JianManager/releases/download/v1.3.0/" + inst.asset}, paths)
 }
 
 func TestStandaloneRefusalJSON(t *testing.T) {

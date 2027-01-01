@@ -38,13 +38,20 @@ function main() {
     stdio: "inherit",
     env: { ...process.env, JIANMANAGER_CLI_SOURCE: "npm" },
   })
+  let stopping = false
+  const forward = signal => {
+    stopping = true
+    if (child.exitCode === null && child.signalCode === null) child.kill(signal)
+  }
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.once(signal, () => forward(signal))
   child.on("error", err => {
     process.stderr.write(tool + ": 启动平台程序失败，" + err.message + "\n")
     process.exitCode = 1
   })
   child.on("exit", (code, signal) => {
+    for (const name of ["SIGINT", "SIGTERM", "SIGHUP"]) process.removeAllListeners(name)
     if (signal !== null) process.kill(process.pid, signal)
-    else process.exitCode = code ?? 1
+    else process.exitCode = code ?? (stopping ? 143 : 1)
   })
 }
 

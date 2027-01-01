@@ -635,7 +635,21 @@ jobs:
         run: |
           set -euo pipefail
           node packages/jm-npm/scripts/build-npm-packages.js --dry-run
+          test -s .tmp/jm-npm-build/packs/manifest.json
+          npm_packs="${RUNNER_TEMP}/jm-npm-packs"
+          mkdir -p "${npm_packs}"
+          cp .tmp/jm-npm-build/packs/*.tgz .tmp/jm-npm-build/packs/manifest.json "${npm_packs}/"
+          test "$(find "${npm_packs}" -maxdepth 1 -name '*.tgz' | wc -l)" -eq 9
+          sha256sum "${npm_packs}"/*.tgz > "${npm_packs}/sha256sums.txt"
           cp scripts/install-cli.sh scripts/install-cli.ps1 dist/
+
+      - name: 上传已审核的 npm 归档
+        uses: actions/upload-artifact@v7
+        with:
+          name: npm-packs-${{ needs.metadata.outputs.version }}
+          path: ${{ runner.temp }}/jm-npm-packs/
+          if-no-files-found: error
+          retention-days: 1
 
       - name: 生成 checksums.txt（每件 sha256，ADR-036 §2）
         shell: bash
@@ -653,8 +667,44 @@ jobs:
           TAG_NAME: ${{ needs.metadata.outputs.release_tag }}
         run: |
           set -euo pipefail
-          if gh release view "${TAG_NAME}" --repo "${GITHUB_REPOSITORY}" > /dev/null 2>&1; then
-            gh release upload "${TAG_NAME}" dist/* --clobber --repo "${GITHUB_REPOSITORY}"
+          release_error="${RUNNER_TEMP}/release-lookup.err"
+          set +e
+          release_json=$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${TAG_NAME}" 2>"${release_error}")
+          release_status=$?
+          set -e
+          if [[ ${release_status} -ne 0 ]]; then
+            if ! grep -qiE 'HTTP 404|Not Found' "${release_error}"; then
+              cat "${release_error}" >&2
+              echo "无法确认正式 Release 是否存在，拒绝继续发布。" >&2
+              exit 1
+            fi
+            release_json=""
+          fi
+          if [[ -n "${release_json}" ]]; then
+            # 正式资产只能被同一组已核验摘要重用。禁止重跑时 clobber，避免
+            # client-updater 的构建时间变化后出现 Release 与 GHCR 内容分叉。
+            jq -e --arg tag "${TAG_NAME}" \
+              '.tag_name == $tag and .draft == false and .prerelease == false' \
+              <<<"${release_json}" >/dev/null
+            remote_assets=$(gh api --paginate \
+              "repos/${GITHUB_REPOSITORY}/releases/$(jq -er .id <<<"${release_json}")/assets" \
+              --jq '.[] | [.name, (.digest // "")] | @tsv')
+            local_names=$(find dist -maxdepth 1 -type f -printf '%f\n' | sort)
+            remote_names=$(cut -f1 <<<"${remote_assets}" | sort)
+            if ! diff -u <(printf '%s\n' "${local_names}") <(printf '%s\n' "${remote_names}"); then
+              echo "正式 Release 资产列表与本次构建不一致，拒绝继续。" >&2
+              exit 1
+            fi
+            while IFS= read -r file; do
+              name=$(basename "$file")
+              expected="sha256:$(sha256sum "$file" | cut -d' ' -f1)"
+              actual=$(awk -F '\t' -v name="$name" '$1 == name {print $2}' <<<"${remote_assets}")
+              [[ -n "$actual" && "$actual" == "$expected" ]] || {
+                echo "正式 Release 资产摘要不一致或缺失：$name" >&2
+                exit 1
+              }
+            done < <(find dist -maxdepth 1 -type f -print | sort)
+            echo "正式 Release 已存在且资产摘要一致，跳过覆盖。"
           else
             gh release create "${TAG_NAME}" dist/* \
               --title "${TAG_NAME}" \
@@ -681,13 +731,13 @@ jobs:
           package-manager-cache: false
       - uses: actions/download-artifact@v8
         with:
-          pattern: binaries-*
-          path: dist
-          merge-multiple: true
+          name: npm-packs-${{ needs.metadata.outputs.version }}
+          path: npm-packs
       - name: 用 GitHub Actions OIDC 发布到 npmjs.org
         env:
           JM_VERSION: ${{ needs.metadata.outputs.version }}
-        run: node packages/jm-npm/scripts/build-npm-packages.js --publish --registry npmjs
+          JM_NPM_BOOTSTRAP: ${{ vars.NPM_TRUSTED_PUBLISHER_BOOTSTRAP || '0' }}
+        run: node packages/jm-npm/scripts/build-npm-packages.js --publish --registry npmjs --packs-dir npm-packs
 
   github-npm:
     needs: [metadata, release]
@@ -707,14 +757,13 @@ jobs:
           package-manager-cache: false
       - uses: actions/download-artifact@v8
         with:
-          pattern: binaries-*
-          path: dist
-          merge-multiple: true
+          name: npm-packs-${{ needs.metadata.outputs.version }}
+          path: npm-packs
       - name: 用仓库授权发布到 GitHub Packages
         env:
           JM_VERSION: ${{ needs.metadata.outputs.version }}
           NODE_AUTH_TOKEN: ${{ github.token }}
-        run: node packages/jm-npm/scripts/build-npm-packages.js --publish --registry github
+        run: node packages/jm-npm/scripts/build-npm-packages.js --publish --registry github --packs-dir npm-packs
 
   ghcr:
     needs: [metadata, release, images]

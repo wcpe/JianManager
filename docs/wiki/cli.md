@@ -102,6 +102,25 @@ jmctl self-update
 - npm 和 GitHub Packages 用原安装命令升级，卸载用 `npm uninstall -g @wcpe/jm @wcpe/jmctl`。手动安装的独立工具需自行校验、替换或移除。
 - 移除脚本安装的独立工具前，先确认程序位置和归属，再删除对应的程序和安装记录。若目录已无其他命令需要，可从 Windows 用户 PATH 中移除该项，或从 shell 启动配置中移除对应的 `# JianManager CLI PATH` 行。保留部署目录、服务和数据。
 
+### 独立 jmctl 与受管 jmctl 共存
+
+面板部署也会带一份受管的 jmctl 应急工具。PR #281 的 PATH 配置可能把受管部署根放在独立 CLI 前面。先安装独立 CLI、再部署面板后，裸执行 jmctl self-update 可能命中受管副本并正确拒绝替换。
+
+先确认当前命中路径，再选择升级对象。
+
+~~~powershell
+Get-Command jmctl -All
+& "$env:LOCALAPPDATA\Programs\JianManager\bin\jmctl.exe" self-update --check
+~~~
+
+~~~sh
+type -a jmctl
+"$HOME/.local/bin/jmctl" self-update --check
+~~~
+
+只有带有 .jmctl.install 收据的独立 CLI 才能使用 jmctl self-update。受管部署使用 jmctl upgrade。如果两个安装操作需要同时配置当前用户 PATH，请串行执行并重新打开终端，再用上面的命令复核独立程序和受管程序的完整路径。不要用同名命令猜测升级对象。
+
+
 ## 安装和登录 jm
 
 选一种方式[安装 `jm`](#安装命令行工具) 后，将示例地址替换为面板基址，保留 HTTPS，不加 `/api/v1`。

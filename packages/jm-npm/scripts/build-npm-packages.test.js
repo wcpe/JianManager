@@ -28,7 +28,28 @@ test("两份主包使用 wcpe 作用域、明确原仓库并完整锁定平台",
   }
 })
 
-const { buildPackages, packPackages, publishAll, publishEnv, parseArgs, npm, publishedIntegrity, publishArgs } = require("./build-npm-packages.js")
+const { buildPackages, packPackages, loadPackedPackages, publishAll, publishEnv, parseArgs, npm, publishedIntegrity, publishArgs } = require("./build-npm-packages.js")
+
+function syntheticBinary(tool, id) {
+  const [platform, arch] = id.split("-")
+  let data
+  if (platform === "linux") {
+    data = Buffer.alloc(64)
+    Buffer.from([0x7f, 0x45, 0x4c, 0x46, 2, 1]).copy(data)
+    data.writeUInt16LE(arch === "x64" ? 62 : 183, 18)
+  } else if (platform === "win32") {
+    data = Buffer.alloc(128)
+    data[0] = 0x4d; data[1] = 0x5a
+    data.writeUInt32LE(64, 0x3c)
+    Buffer.from("PE\0\0").copy(data, 64)
+    data.writeUInt16LE(0x8664, 68)
+  } else {
+    data = Buffer.alloc(64)
+    data.writeUInt32LE(0xfeedfacf, 0)
+    data.writeUInt32LE(arch === "x64" ? 0x01000007 : 0x0100000c, 4)
+  }
+  return Buffer.concat([data, Buffer.from("github.com/wcpe/JianManager/apps/" + tool + " " + version)])
+}
 
 function fixture(t) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "jm npm 测试 "))
@@ -39,7 +60,7 @@ function fixture(t) {
     for (const platform of platforms) {
       const name = platform.replace("win32", "windows").replace("x64", "amd64")
       const ext = platform.startsWith("win32-") ? ".exe" : ""
-      fs.writeFileSync(path.join(dist, tool + "-" + name + ext), platform, { mode: 0o644 })
+      fs.writeFileSync(path.join(dist, tool + "-" + name + ext), syntheticBinary(tool, platform), { mode: 0o644 })
     }
   }
   return { tmp, dist, output: path.join(tmp, "output"), version }
@@ -49,6 +70,14 @@ test("两个入口从同一个发行目录制包，分包名称与实际制品�
   const opts = fixture(t)
   const packages = buildPackages(opts)
   assert.equal(packages.length, 9)
+  const packed = packPackages(packages, opts.output, { npm_config_cache: path.join(opts.tmp, "cache") })
+  const loaded = loadPackedPackages(path.join(opts.output, "packs"), version)
+  assert.deepEqual(loaded.map(item => item.name), packed.map(item => item.name))
+  const manifestPath = path.join(opts.output, "packs", "manifest.json")
+  const manifest = JSON.parse(fs.readFileSync(manifestPath))
+  manifest[0].file = "wrong.tgz"
+  fs.writeFileSync(manifestPath, JSON.stringify(manifest))
+  assert.throws(() => loadPackedPackages(path.join(opts.output, "packs"), version), /格式无效/)
   for (const { manifest, dir } of packages) {
     const json = JSON.parse(fs.readFileSync(path.join(dir, "package.json")))
     assert.deepEqual(json, manifest)
@@ -64,7 +93,8 @@ test("两个入口从同一个发行目录制包，分包名称与实际制品�
       assert.deepEqual(json.os, [platform])
       assert.deepEqual(json.cpu, [arch])
       const bin = path.join(dir, "bin", tool + (platform === "win32" ? ".exe" : ""))
-      assert.equal(fs.readFileSync(bin, "utf8"), platform + "-" + arch)
+      assert.ok(fs.readFileSync(bin).includes(Buffer.from("github.com/wcpe/JianManager/apps/" + tool)))
+      assert.ok(fs.readFileSync(bin).includes(Buffer.from(version)))
       if (process.platform !== "win32") assert.ok(fs.statSync(bin).mode & 0o111)
     }
   }
@@ -72,23 +102,28 @@ test("两个入口从同一个发行目录制包，分包名称与实际制品�
   fs.writeFileSync(missing, "")
   assert.throws(() => buildPackages(opts), /jmctl-linux-amd64/)
   fs.unlinkSync(missing)
-  assert.throws(() => buildPackages(opts), /jmctl-linux-amd64/)
+  fs.writeFileSync(missing, syntheticBinary("jmctl", "linux-x64"))
+  fs.writeFileSync(path.join(opts.dist, "jm-linux-amd64"), syntheticBinary("jmctl", "linux-x64"))
+  assert.throws(() => buildPackages(opts), /入口或版本|平台或架构/)
 })
 
 test("使用主包和原生分包归档做离线安装，校验参数、退出码、来源标识和版本一致性", t => {
   const opts = fixture(t)
   const fixtureCode = [
     "package main", 'import ("os";"fmt")',
-    'func main() { fmt.Print(os.Getenv("JIANMANAGER_CLI_SOURCE"), "|", os.Args[1], "|", os.Args[2]); os.Exit(17) }',
+    'const identity = "github.com/wcpe/JianManager/apps/jm"',
+    'const buildVersion = "1.2.3"',
+    'func main() { fmt.Print(identity, buildVersion, os.Getenv("JIANMANAGER_CLI_SOURCE"), "|", os.Args[1], "|", os.Args[2]); os.Exit(17) }',
   ].join("\n")
-  fs.writeFileSync(path.join(opts.tmp, "fake.go"), fixtureCode)
-  const bin = path.join(opts.tmp, "fake" + (process.platform === "win32" ? ".exe" : ""))
-  execFileSync("go", ["build", "-ldflags", "-s -w", "-o", bin, "fake.go"], {
-    cwd: opts.tmp, env: { ...process.env, GOWORK: "off", GOPROXY: "off", CGO_ENABLED: "0" },
-  })
   const id = process.platform + "-" + process.arch
   for (const [tool, platforms] of Object.entries(matrix)) {
     if (!platforms.includes(id)) continue
+    const source = path.join(opts.tmp, tool + ".go")
+    const bin = path.join(opts.tmp, tool + (process.platform === "win32" ? ".exe" : ""))
+    fs.writeFileSync(source, fixtureCode.replace("apps/jm", "apps/" + tool))
+    execFileSync("go", ["build", "-ldflags", "-s -w", "-o", bin, path.basename(source)], {
+      cwd: opts.tmp, env: { ...process.env, GOWORK: "off", GOPROXY: "off", CGO_ENABLED: "0" },
+    })
     const file = tool + "-" + id.replace("win32", "windows").replace("x64", "amd64")
     const artifact = path.join(opts.dist, file + (process.platform === "win32" ? ".exe" : ""))
     fs.copyFileSync(bin, artifact)
@@ -117,7 +152,7 @@ test("使用主包和原生分包归档做离线安装，校验参数、退出�
       { cwd: prefix, encoding: "utf8" })
     const result = check()
     assert.equal(result.status, 17, result.stderr)
-    assert.equal(result.stdout, "npm|one two|参数")
+    assert.equal(result.stdout, "github.com/wcpe/JianManager/apps/" + tool + "1.2.3npm|one two|参数")
     const shim = path.join(prefix, "node_modules", ".bin", tool + (process.platform === "win32" ? ".cmd" : ""))
     assert.ok(fs.existsSync(shim))
     if (process.platform !== "win32") fs.accessSync(shim, fs.constants.X_OK)
@@ -156,6 +191,20 @@ test("发布前检查全部包，遇到同版本异内容时拒绝，重跑只�
   await publishAll(packs, lookup, push)
   assert.deepEqual(sent, [])
   await assert.rejects(publishAll(packs, async () => null, async () => {}, async () => {}), /摘要无法核实/)
+})
+
+test("publishAll 返回实际发布和幂等跳过的清单", async () => {
+  const packs = [
+    { name: "@wcpe/jm-linux-x64", integrity: "sha512-a", version },
+    { name: "@wcpe/jm", integrity: "sha512-b", version },
+  ]
+  const sent = []
+  const remote = new Map([[packs[0].name, packs[0].integrity]])
+  const result = await publishAll(packs, async pkg => remote.get(pkg.name) || null,
+    async pkg => { sent.push(pkg.name); remote.set(pkg.name, pkg.integrity) }, async () => {})
+  assert.deepEqual(result.skipped.map(pkg => pkg.name), [packs[0].name])
+  assert.deepEqual(result.published.map(pkg => pkg.name), [packs[1].name])
+  assert.deepEqual(sent, [packs[1].name])
 })
 
 test("严格区分 npm OIDC 和 GitHub Packages 认证，错误选项、非正式标签不得发布", () => {
@@ -227,4 +276,26 @@ test("GitHub 未提供 SRI 时只允许同站归档，复核长度与 SHA-512", 
   await assert.rejects(read("https://registry.example/fixture"), /归档/)
   pkg.size--
   await assert.rejects(read(url), /长度/)
+})
+
+test("GitHub 归档允许受限 HTTPS 重定向并清除跨域凭据", async () => {
+  const bytes = Buffer.from("redirect-fixture")
+  const pkg = { name: "@wcpe/jm", version, size: bytes.length }
+  const source = "https://npm.pkg.github.com/download/@wcpe/jm/fixture"
+  const target = "https://objects.githubusercontent.com/jm-fixture"
+  let calls = []
+  const result = await publishedIntegrity(pkg, "github", { NODE_AUTH_TOKEN: "secret" }, async (url, options) => {
+    calls.push({ url, authorization: options.headers.authorization })
+    if (url === "https://npm.pkg.github.com/@wcpe%2fjm") {
+      return { status: 200, ok: true, json: async () => ({ versions: { [version]: { dist: { tarball: source } } } }) }
+    }
+    if (url === source) return { status: 302, ok: false, headers: { get: name => name === "location" ? target : null } }
+    return { status: 200, ok: true, body: [bytes] }
+  })
+  assert.equal(result, "sha512-" + createHash("sha512").update(bytes).digest("base64"))
+  assert.equal(calls.at(-1).authorization, undefined)
+  await assert.rejects(publishedIntegrity(pkg, "github", { NODE_AUTH_TOKEN: "secret" }, async (url, options) => {
+    if (url.endsWith("@wcpe%2fjm")) return { status: 200, ok: true, json: async () => ({ versions: { [version]: { dist: { tarball: source } } } }) }
+    return { status: 302, ok: false, headers: { get: () => "http://evil.example/file" } }
+  }), /来源不符/)
 })
