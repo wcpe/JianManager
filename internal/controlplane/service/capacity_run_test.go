@@ -77,11 +77,10 @@ func TestCapacityServiceCancel(t *testing.T) {
 	}, 3*time.Second, time.Millisecond)
 	_, err = svc.Cancel(run.RunID, "预算超限")
 	require.NoError(t, err)
-	require.Eventually(t, func() bool {
-		svc.mu.Lock()
-		defer svc.mu.Unlock()
-		return svc.active[run.RunID] == nil
-	}, 3*time.Second, time.Millisecond)
+	svc.mu.Lock()
+	stopped := svc.active[run.RunID] == nil
+	svc.mu.Unlock()
+	require.True(t, stopped)
 	finished := waitCapacityRun(t, svc, run.RunID)
 	require.Equal(t, model.CapacityRunCancelled, finished.State)
 	require.Equal(t, "预算超限", finished.CancelReason)
@@ -195,4 +194,59 @@ func TestCapacityTaskCancelBeforeStart(t *testing.T) {
 	require.Equal(t, "用户取消", row.CancelReason)
 	require.Nil(t, row.StartedAt)
 	require.ErrorIs(t, tasks.Cancel(nil, run.TaskID), ErrTaskAlreadyTerminal)
+}
+
+func TestCapacityLegacyCancel(t *testing.T) {
+	for _, state := range []model.TaskState{"", model.TaskStateCanceled, model.TaskStateSucceeded} {
+		t.Run(string(state), func(t *testing.T) {
+			db := newCapacityRunTestDB(t)
+			require.NoError(t, db.AutoMigrate(&model.Task{}))
+			svc := NewCapacityService(db, NewTaskService(db))
+			row := model.CapacityRun{RunID: "legacy", TaskID: "job", IdemKey: "legacy", State: model.CapacityRunRunning}
+			require.NoError(t, db.Create(&row).Error)
+			if state != "" {
+				require.NoError(t, db.Create(&model.Task{TaskID: row.TaskID, Kind: model.TaskKindCapacityRun, State: state}).Error)
+			}
+			_, e := svc.Cancel(row.RunID, "stopped")
+			if state == model.TaskStateSucceeded {
+				require.ErrorIs(t, e, ErrTaskAlreadyTerminal)
+				return
+			}
+			require.NoError(t, e)
+			saved, e := svc.Get(row.RunID)
+			require.NoError(t, e)
+			require.Equal(t, model.CapacityRunCancelled, saved.State)
+		})
+	}
+}
+
+func TestCapacityResumeWaitsForCompletedIndexes(t *testing.T) {
+	db := newCapacityRunTestDB(t)
+	svc := NewCapacityService(db, nil)
+	prev := model.CapacityRun{RunID: "previous", TaskID: "job", IdemKey: "previous", State: model.CapacityRunCancelled, Scenario: "sample", Parameters: "{}", LogicalInstances: 3}
+	require.NoError(t, db.Create(&prev).Error)
+	active := &capacityExecution{done: make(chan struct{})}
+	svc.active[prev.RunID] = active
+	result := make(chan *model.CapacityRun, 1)
+	go func() { next, _, _ := svc.Resume(prev.RunID, 1); result <- next }()
+	select {
+	case <-result:
+		t.Fatal("不能在旧结果保存前续跑")
+	case <-time.After(20 * time.Millisecond):
+	}
+	svc.persistCapacityResults(&prev, []int{0, 2})
+	svc.finishCancelled(&prev, 2, 0, 0)
+	close(active.done)
+	var next *model.CapacityRun
+	select {
+	case next = <-result:
+	case <-time.After(3 * time.Second):
+		t.Fatal("续跑超时")
+	}
+	require.NotNil(t, next)
+	final := waitCapacityRun(t, svc, next.RunID)
+	require.Equal(t, 3, final.Succeeded)
+	var sample model.CapacityMetricSample
+	require.NoError(t, db.Where("capacity_run_id=?", next.ID).Take(&sample).Error)
+	require.EqualValues(t, 1, sample.QueryCount)
 }

@@ -160,12 +160,17 @@ type CapacityReport struct {
 }
 
 // CapacityService 实现逻辑实例夹具、并发边界、背压和容量报告。
+type capacityExecution struct {
+	cancel context.CancelFunc
+	done   chan struct{}
+}
+
 type CapacityService struct {
 	db    *gorm.DB
 	tasks *TaskService
 
 	mu     sync.Mutex
-	active map[string]context.CancelFunc
+	active map[string]*capacityExecution
 	idemMu sync.Mutex
 
 	cacheMu       sync.Mutex
@@ -181,7 +186,7 @@ type capacityPreviewCacheEntry struct {
 
 // NewCapacityService 创建逻辑容量服务。
 func NewCapacityService(db *gorm.DB, tasks *TaskService) *CapacityService {
-	svc := &CapacityService{db: db, tasks: tasks, active: make(map[string]context.CancelFunc), previewCache: make(map[string]capacityPreviewCacheEntry)}
+	svc := &CapacityService{db: db, tasks: tasks, active: make(map[string]*capacityExecution), previewCache: make(map[string]capacityPreviewCacheEntry)}
 	if tasks != nil {
 		// 任务中心已校验任务归属，仍由容量服务统一终止执行，避免只更改任务外观。
 		tasks.cancelCapacity = func(taskID string) error {
@@ -252,6 +257,9 @@ func (s *CapacityService) Resume(runID string, createdBy uint) (*model.CapacityR
 	if err != nil {
 		return nil, false, err
 	}
+	if previous.State == model.CapacityRunCancelled {
+		s.waitForCapacity(previous.RunID, false)
+	}
 	if !previous.State.IsTerminal() {
 		return previous, true, nil
 	}
@@ -297,11 +305,17 @@ func (s *CapacityService) execute(id uint) {
 		return
 	}
 	s.mu.Lock()
-	s.active[run.RunID] = cancel
+	if s.active[run.RunID] != nil {
+		s.mu.Unlock()
+		return
+	}
+	active := &capacityExecution{cancel: cancel, done: make(chan struct{})}
+	s.active[run.RunID] = active
 	s.mu.Unlock()
 	defer func() {
 		s.mu.Lock()
 		delete(s.active, run.RunID)
+		close(active.done)
 		s.mu.Unlock()
 	}()
 	now := time.Now().UTC()
@@ -480,6 +494,9 @@ func (s *CapacityService) execute(id uint) {
 	}
 	result := s.db.Model(&run).Where("state=?", model.CapacityRunRunning).Updates(map[string]any{"state": state, "succeeded": succeeded, "failed": failed, "error_count": errorsCount, "finished_at": finished})
 	if result.Error != nil || result.RowsAffected != 1 {
+		if result.Error == nil {
+			s.finishCancelled(&run, int(succeeded), int(failed), int(errorsCount))
+		}
 		return
 	}
 	if s.tasks != nil {
@@ -527,6 +544,9 @@ func (s *CapacityService) finishFailed(run *model.CapacityRun, reason string, su
 	finished := time.Now().UTC()
 	res := s.db.Model(run).Where("state=?", model.CapacityRunRunning).Updates(map[string]any{"state": model.CapacityRunFailed, "succeeded": succeeded, "failed": failed, "error_count": errorsCount, "last_error": reason, "finished_at": finished})
 	if res.Error != nil || res.RowsAffected != 1 {
+		if res.Error == nil {
+			s.finishCancelled(run, succeeded, failed, errorsCount)
+		}
 		return
 	}
 	if s.tasks != nil {
@@ -571,6 +591,20 @@ func (s *CapacityService) List(q CapacityRunListQuery) (CapacityRunListResult, e
 	return CapacityRunListResult{Items: items, Total: total}, nil
 }
 
+// 取消后续跑必须等执行协程保存已完成索引，不能持有活动表锁或数据库事务等待。
+func (s *CapacityService) waitForCapacity(id string, stop bool) {
+	s.mu.Lock()
+	active := s.active[id]
+	s.mu.Unlock()
+	if active == nil {
+		return
+	}
+	if stop {
+		active.cancel()
+	}
+	<-active.done
+}
+
 func (s *CapacityService) Cancel(runID, reason string) (*model.CapacityRun, error) {
 	run, err := s.Get(runID)
 	if err != nil {
@@ -583,7 +617,11 @@ func (s *CapacityService) Cancel(runID, reason string) (*model.CapacityRun, erro
 		reason = "用户取消"
 	}
 	// 先持久化取消状态和原因，再通知执行协程。完成和取消只能有一方拿到终态。
+	s.mu.Lock()
+	idle := s.active[run.RunID] == nil
+	s.mu.Unlock()
 	var job model.Task
+	notify := false
 	err = s.db.Transaction(func(tx *gorm.DB) error {
 		res := tx.Model(run).Where("state IN ?", []model.CapacityRunState{model.CapacityRunPending, model.CapacityRunRunning}).
 			Updates(map[string]any{"state": model.CapacityRunCancelled, "cancel_reason": reason, "finished_at": time.Now().UTC()})
@@ -596,8 +634,17 @@ func (s *CapacityService) Cancel(runID, reason string) (*model.CapacityRun, erro
 		if s.tasks == nil {
 			return nil
 		}
-		if e := tx.Where("task_id=? AND kind=?", run.TaskID, model.TaskKindCapacityRun).Take(&job).Error; e != nil {
+		if e := tx.Where("task_id=?", run.TaskID).Take(&job).Error; e != nil {
+			if idle && errors.Is(e, gorm.ErrRecordNotFound) {
+				return nil
+			}
 			return e
+		}
+		if job.Kind != model.TaskKindCapacityRun {
+			return ErrTaskNotFound
+		}
+		if idle && job.State == model.TaskStateCanceled {
+			return nil
 		}
 		changed := tx.Model(&job).Where("state IN ?", []model.TaskState{model.TaskStatePending, model.TaskStateRunning}).Updates(map[string]any{"state": model.TaskStateCanceled, "cancel_requested": true})
 		if changed.Error != nil {
@@ -606,17 +653,14 @@ func (s *CapacityService) Cancel(runID, reason string) (*model.CapacityRun, erro
 		if changed.RowsAffected != 1 {
 			return ErrTaskAlreadyTerminal
 		}
+		notify = true
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	s.mu.Lock()
-	if cancel := s.active[run.RunID]; cancel != nil {
-		cancel()
-	}
-	s.mu.Unlock()
-	if s.tasks != nil {
+	s.waitForCapacity(run.RunID, true)
+	if notify {
 		s.tasks.finalizeTerminal(&job)
 	}
 	return s.Get(runID)
