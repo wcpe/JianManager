@@ -516,6 +516,12 @@ MCP 工具 node_mcbot_check 与 node_mcbot_update 要求 node.operate 及目标�
 - **权限**: `instance:read`（且须可访问该实例）
 - **说明**: 详情/单查响应增 `capabilities` —— 按当前 `(type, role)` 现算的实例能力画像（FR-445/ADR-091，结构见 `model.InstanceCapabilityProfile`：`type`/`role`/`mcSemantics`/有序 `capabilities[]`/各能力 `sources`）。**不落库、不缓存**，仅在详情/单查路径填充（列表响应不带）；前端据此显隐详情页 Tab。Tab 显隐只由 `capabilities` 决定，`mcSemantics` 只影响同一 Tab 内字段取舍。MCP `agent_get_instance` 同源透出。
 
+### MCP 更新 daemon 内存预算
+
+`instance_update_config` 接受可选整数 `daemonMemoryMb`（MiB），沿用 `instance.configure` 和现有实例范围、审批及租约检查。只对 daemon 实例开放。正值不得小于启动命令里可解析的 `-Xmx`。缺省保留原值，零清除显式声明。负数、小数、字符串和溢出值均拒绝。
+
+直接执行成功时返回 `id`、`daemonMemoryMb` 和 `effectiveOnNextStart: true`，不返回其他环境变量。下次启动按声明加四分之一向上取整核算硬限。Docker 仍使用 `memLimitMb`。本字段仅在 MCP 工具中提供。
+
 ### PUT /api/v1/instances/:id
 - 只提交改动的字段。可选的 `name` 不能全为空白，最多 128 个字符。
 - 搬迁中或搬迁失败时拒绝更新，返回 409 `IMPORT_NOT_READY`。

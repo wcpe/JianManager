@@ -916,10 +916,12 @@ var ErrInstanceTagsChanged = errors.New("实例标签已变化，请刷新后重
 // tags 用于环境/标签多维分组：写入前规范化（去空/去重/保序），
 // 环境维度复用 `env:` 前缀标签，不单独建字段。
 type UpdateInstanceFields struct {
-	ServerPort   *int
-	QueryPort    *int
-	Name         *string
-	StartCommand *string
+	// DaemonMemoryMB 仅修改单实例 daemon 内存声明（MiB），0 恢复自动估算。
+	DaemonMemoryMB *int64
+	ServerPort     *int
+	QueryPort      *int
+	Name           *string
+	StartCommand   *string
 	// LaunchSpec MC 结构化启动规格 JSON（配置源明面化：startup.launchSpec 内联项写入）。
 	// nil=不变；写入仅更新持久化字段并同步 Worker 下次启动规格，不在 Update 内重派生 start_command
 	// （start_command 由 Create 派生，二者保持一致由调用方负责）。
@@ -1050,6 +1052,20 @@ func (s *InstanceService) Update(id uint, f UpdateInstanceFields) (*model.Instan
 			return nil, fmt.Errorf("%w: %s（合法值 auto/utf8/gbk）", ErrInvalidConsoleEncoding, *f.ConsoleEncoding)
 		}
 		updates["console_encoding"] = normalizeConsoleEncoding(*f.ConsoleEncoding)
+	}
+	if f.DaemonMemoryMB != nil {
+		if f.EnvVars != nil {
+			return nil, fmt.Errorf("daemonMemoryMb 与 envVars 不可同时更新")
+		}
+		command, ok := updates["start_command"].(string)
+		if !ok {
+			command = instance.StartCommand
+		}
+		env, err := patchDaemonMemory(instance, command, *f.DaemonMemoryMB)
+		if err != nil {
+			return nil, err
+		}
+		f.EnvVars = &env
 	}
 	if f.EnvVars != nil {
 		raw, err := json.Marshal(*f.EnvVars)

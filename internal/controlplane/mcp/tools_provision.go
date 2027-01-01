@@ -169,9 +169,10 @@ func init() {
 							"enum":        []string{"minecraft_java", "generic"},
 							"description": "实例类型：minecraft_java MC Java 服务端 / generic 通用二进制。与 role 独立——把 beacon 实例改回可加载探针的 MC 服务端需同时传 type=minecraft_java；role=beacon 时本字段被强制归一为 generic",
 						},
-						"cpuLimit":    map[string]any{"type": "number"},
-						"memLimitMb":  map[string]any{"type": "number"},
-						"diskLimitMb": map[string]any{"type": "number"},
+						"cpuLimit":       map[string]any{"type": "number"},
+						"memLimitMb":     map[string]any{"type": "number"},
+						"daemonMemoryMb": map[string]any{"type": "integer", "minimum": 0, "description": "仅 daemon 实例，单位 MiB。下次启动生效，硬限为声明值加四分之一向上取整。0 恢复自动估算。"},
+						"diskLimitMb":    map[string]any{"type": "number"},
 					},
 					"required": []string{"id"},
 				},
@@ -522,6 +523,13 @@ func execInstanceUpdateConfig(ctx context.Context, deps ToolDeps, p *service.Age
 			f.CPULimit = &n
 		}
 	}
+	if v, ok := args["daemonMemoryMb"]; ok {
+		n, err := service.ParseDaemonMemoryMB(v)
+		if err != nil {
+			return toolErr(err.Error())
+		}
+		f.DaemonMemoryMB = &n
+	}
 	if v, ok := args["memLimitMb"]; ok {
 		if n, e := toInt64(v); e == nil {
 			f.MemLimitMB = &n
@@ -540,6 +548,9 @@ func execInstanceUpdateConfig(ctx context.Context, deps ToolDeps, p *service.Age
 	inst, err := deps.Instance.Update(id, f)
 	if err != nil {
 		return toolErr("更新配置失败: " + err.Error())
+	}
+	if f.DaemonMemoryMB != nil {
+		return toolOK(map[string]any{"id": id, "daemonMemoryMb": *f.DaemonMemoryMB, "effectiveOnNextStart": true})
 	}
 	return toolOK(inst)
 }

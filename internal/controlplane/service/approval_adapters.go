@@ -781,6 +781,13 @@ func payloadUintSlice(p map[string]any, key string) ([]uint, error) {
 // 不能用零值填充——那会把「没打算改的字段」清空。
 func updateFieldsFromPayload(p map[string]any) (UpdateInstanceFields, error) {
 	var f UpdateInstanceFields
+	if v, ok := p["daemonMemoryMb"]; ok {
+		n, err := ParseDaemonMemoryMB(v)
+		if err != nil {
+			return f, err
+		}
+		f.DaemonMemoryMB = &n
+	}
 	if v, ok := p["name"]; ok {
 		s, ok := v.(string)
 		if !ok {
