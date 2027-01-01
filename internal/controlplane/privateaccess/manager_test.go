@@ -242,6 +242,28 @@ func TestPolicyRevocationSurvivesRestart(t *testing.T) {
 	require.True(t, m.BlockEgress())
 	other := New(dir, false, true)
 	defer other.Close()
-	require.Eventually(t, func() bool { return other.Start(t.Context(), http.NotFoundHandler()) == nil }, time.Second, 20*time.Millisecond)
+	require.NoError(t, other.Start(t.Context(), http.NotFoundHandler()))
 	require.True(t, other.BlockEgress())
+}
+
+func TestAddressReleasedBeforeImmediateRestart(t *testing.T) {
+	dir := t.TempDir()
+	m := New(dir, false, true)
+	defer m.Close()
+	require.NoError(t, m.Start(t.Context(), http.NotFoundHandler()))
+	p := sample(t)
+	require.NoError(t, m.Stage(4, 0, p))
+	require.NoError(t, m.Change(context.WithValue(t.Context(), sessionKey{}, m.live.Load().trial), 4, 1, "confirm", ""))
+	m.Close()
+	// A failed bind must allow retry on the same manager, without changing
+	// the saved identity or bypassing transport policy.
+	occupied, e := net.Listen("tcp", p.addr())
+	require.NoError(t, e)
+	defer occupied.Close()
+	next := New(dir, false, true)
+	defer next.Close()
+	require.ErrorIs(t, next.Start(t.Context(), http.NotFoundHandler()), ErrUnavailable)
+	require.NoError(t, occupied.Close())
+	require.NoError(t, next.Start(t.Context(), http.NotFoundHandler()))
+	require.Equal(t, ReadOnly, next.MCPMode())
 }

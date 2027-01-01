@@ -168,6 +168,20 @@ func networks(values []string) ([]netip.Prefix, error) {
 }
 
 type routes struct{ active, trial *route }
+
+// Keep the socket as well as the server. Serve may not yet have registered
+// its listener when a staged address is cancelled or the manager closes.
+type privateListener struct {
+	socket net.Listener
+	server *http.Server
+}
+
+func (l *privateListener) release() {
+	_ = l.socket.Close()
+	// Draining established connections must never hold the manager lock.
+	go l.server.Close()
+}
+
 type Manager struct {
 	// Changes to listeners and durable profiles are serialized. No lock is held
 	// while serving requests. Closing old listeners happens after publishing.
@@ -181,14 +195,14 @@ type Manager struct {
 	timer              *time.Timer
 	ca                 *authority
 	web                http.Handler
-	listeners          map[string]*http.Server
+	listeners          map[string]*privateListener
 	live               atomic.Pointer[routes]
 	failed             bool
 	policyChanged      chan struct{}
 }
 
 func New(dir string, dev, ready bool) *Manager {
-	m := &Manager{dir: dir, dev: dev, ready: ready, listeners: map[string]*http.Server{}}
+	m := &Manager{dir: dir, dev: dev, ready: ready, listeners: map[string]*privateListener{}}
 	m.policyChanged = make(chan struct{})
 	m.live.Store(&routes{})
 	return m
@@ -227,6 +241,12 @@ func (m *Manager) Start(ctx context.Context, web http.Handler) error {
 		return ErrConflict
 	}
 	m.web = web
+	started := false
+	defer func() {
+		if !started {
+			m.web = nil
+		}
+	}()
 	raw, e := readPrivate(m.file())
 	if e != nil && !errors.Is(e, os.ErrNotExist) {
 		return ErrIdentity
@@ -246,6 +266,7 @@ func (m *Manager) Start(ctx context.Context, web http.Handler) error {
 		m.live.Store(&routes{active: r})
 		m.rev = saved.Revision
 	}
+	started = true
 	go func() {
 		t := time.NewTicker(time.Hour)
 		defer t.Stop()
@@ -298,8 +319,9 @@ func (m *Manager) prepare(p Profile) (*route, error) {
 		}
 		return r.cert, nil
 	}}
-	m.listeners[addr] = srv
-	go func() { _ = srv.Serve(tls.NewListener(ln, conf)) }()
+	socket := tls.NewListener(ln, conf)
+	m.listeners[addr] = &privateListener{socket: socket, server: srv}
+	go func() { _ = srv.Serve(socket) }()
 	return r, nil
 }
 
@@ -468,7 +490,7 @@ func (m *Manager) retire(old, next *route) {
 	addr := old.profile.addr()
 	if s := m.listeners[addr]; s != nil {
 		delete(m.listeners, addr)
-		go s.Close()
+		s.release()
 	}
 }
 
@@ -558,7 +580,7 @@ func (m *Manager) Close() {
 	}
 	m.live.Store(&routes{})
 	for _, s := range m.listeners {
-		go s.Close()
+		s.release()
 	}
 }
 
