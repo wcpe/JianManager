@@ -314,6 +314,43 @@ describe('GitOps 导入与漂移', () => {
     expect(diff.items).toMatchObject([{ path: entry.repoPath, before: 'view-distance=10\n', after: 'view-distance=8\n' }])
   }, 20_000)
 
+  it('受管基准差异需明确确认，提交时绑定用户审阅的旧版本', async () => {
+    loginMockUserAs(ROLE_PLATFORM_ADMIN)
+    await flushAuthDynamicImports()
+    const writes: unknown[] = []
+    const previousCommit = 'c'.repeat(40)
+    const previousHash = 'd'.repeat(64)
+    const repoPath = 'environments/test/instances/sample/files/server.properties'
+    const old = {
+      id: 8, instanceId: 7, path: entry.targetPath, environment: 'test', repoPath, batchId: 9, entryId: 11,
+      sourceId: 1, bindingRevision: 4, sourceCommit: previousCommit, sourceTree: 'e'.repeat(40),
+      expectedHash: previousHash, createdBy: 1, createdAt: now,
+    }
+    server.use(
+      http.get(API(`${route}/15`), () => HttpResponse.json({
+        ...preview, sourceType: 'instance_git', instanceId: 7, environment: 'test', state: 'confirmed', workspaceId: 42,
+        entries: [{ ...entry, repoPath, state: 'confirmed', selected: true, sourceKind: 'instance_git' }],
+      })),
+      http.get(API('/gitops/managed-files/7'), () => HttpResponse.json({ items: [old] })),
+      http.post(API('/gitops/managed-files/7/adopt'), async ({ request }) => {
+        writes.push(await request.json())
+        return HttpResponse.json({ ...old, expectedHash: hash, sourceCommit: commit })
+      }),
+    )
+    const user = renderPage(`${route}?batchId=15`)
+    await user.click(await screen.findByRole('tab', { name: '受管文件' }))
+    change('实例编号', '7')
+    await user.click(await screen.findByRole('button', { name: '更新受管基准' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(dialog).toHaveTextContent(previousHash.slice(0, 12))
+    expect(dialog).toHaveTextContent(hash.slice(0, 12))
+    expect(writes).toEqual([])
+    await user.click(button('确认更新基准'))
+    await waitFor(() => expect(writes).toEqual([{
+      batchId: 15, entryId: 51, sourceCommit: commit, previousId: 8, previousEntryId: 11, previousCommit, previousHash,
+    }]))
+  })
+
   it('受管文件只展示已确认条目，不自动接管；接管需要显式确认', async () => {
     loginMockUserAs(ROLE_PLATFORM_ADMIN)
     await flushAuthDynamicImports()

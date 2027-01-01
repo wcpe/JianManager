@@ -322,12 +322,22 @@ func (h importHandler) adoptManagedFile(c *gin.Context) {
 		EntryID      uint   `json:"entryId"`
 		SourceCommit string `json:"sourceCommit"`
 	}
-	if !decodeImportJSON(c, map[string]any{"batchId": &in.BatchID, "entryId": &in.EntryID, "sourceCommit": &in.SourceCommit}) || in.BatchID == 0 || in.EntryID == 0 || in.SourceCommit == "" {
+	var old gitops.ManagedFileBaseline
+	fields := map[string]any{"batchId": &in.BatchID, "entryId": &in.EntryID, "sourceCommit": &in.SourceCommit,
+		"previousId": &old.ID, "previousEntryId": &old.EntryID, "previousCommit": &old.Commit, "previousHash": &old.Hash}
+	if !decodeImportJSON(c, fields) || in.BatchID == 0 || in.EntryID == 0 || in.SourceCommit == "" || len(fields) != 0 && len(fields) != 4 {
 		gitopsImportError(c, gitops.ErrInvalidRequest)
 		return
 	}
 	c.Set(importAuditTarget, c.Param("instanceId"))
-	out, err := h.svc.AdoptManagedFile(h.importContext(c), currentUserID(c), id, in.BatchID, in.EntryID, in.SourceCommit)
+	var out gitops.ManagedFileResponse
+	var err error
+	if len(fields) == 0 {
+		c.Set("managedRefresh", true)
+		out, err = h.svc.RefreshManagedFile(h.importContext(c), currentUserID(c), id, in.BatchID, in.EntryID, in.SourceCommit, old)
+	} else {
+		out, err = h.svc.AdoptManagedFile(h.importContext(c), currentUserID(c), id, in.BatchID, in.EntryID, in.SourceCommit)
+	}
 	if err != nil {
 		gitopsImportError(c, err)
 		return
@@ -387,6 +397,9 @@ func importAudit(audit *service.AuditService) gin.HandlerFunc {
 			action, target = "gitops.plugins.adopt", "instance"
 		case "/api/v1/gitops/managed-files/:instanceId/adopt":
 			action, target = "gitops.managed_file.adopt", "instance"
+			if c.GetBool("managedRefresh") {
+				action = "gitops.managed_file.refresh"
+			}
 		case "/api/v1/gitops/managed-files/:instanceId/release":
 			action, target = "gitops.managed_file.release", "instance"
 		default:

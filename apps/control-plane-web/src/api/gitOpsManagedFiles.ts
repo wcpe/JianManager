@@ -20,7 +20,7 @@ export interface ManagedFile {
 }
 
 const managedKey = (instanceId: number) => ['gitops', 'managed-files', instanceId] as const
-const MANAGED_ERRORS = new Set(['FORBIDDEN', 'UNAUTHORIZED', 'NOT_FOUND', 'SOURCE_CHANGED', 'ALLOWLIST_VIOLATION', 'INVALID_REQUEST'])
+const MANAGED_ERRORS = new Set(['FORBIDDEN', 'UNAUTHORIZED', 'NOT_FOUND', 'SOURCE_CHANGED', 'WORKER_UNAVAILABLE', 'COLLECTION_IN_PROGRESS', 'ALLOWLIST_VIOLATION', 'INVALID_REQUEST'])
 
 /** 只按固定错误码展示接管失败原因，不暴露控制面或仓库响应正文。 */
 export function managedFileErrorCode(error: unknown) {
@@ -39,16 +39,25 @@ export function useManagedFiles(instanceId: number | null) {
   })
 }
 
+export function managedUpdateUncertain(error: unknown) {
+  return isAxiosError(error) && (!error.response || error.response.status === 504)
+}
+
 export function useAdoptManagedFile() {
   const client = useQueryClient()
   return useMutation({
-    mutationFn: async (input: { instanceId: number; batchId: number; entryId: number; sourceCommit: string }) => (
+    retry: false,
+    mutationFn: async (input: { instanceId: number; batchId: number; entryId: number; sourceCommit: string; previous?: ManagedFile }) => (
       await api.post<ManagedFile>(`/gitops/managed-files/${input.instanceId}/adopt`, {
         batchId: input.batchId, entryId: input.entryId, sourceCommit: input.sourceCommit,
-      })
+        ...(input.previous && {
+          previousId: input.previous.id, previousEntryId: input.previous.entryId,
+          previousCommit: input.previous.sourceCommit, previousHash: input.previous.expectedHash,
+        }),
+      }, { timeout: 300_000 })
     ).data,
-    onSuccess: async file => {
-      await client.invalidateQueries({ queryKey: managedKey(file.instanceId) })
+    onSettled: async (_file, _error, input) => {
+      await client.invalidateQueries({ queryKey: managedKey(input.instanceId) })
       await client.invalidateQueries({ queryKey: ['gitops', 'drift'] })
     },
   })

@@ -66,7 +66,7 @@ func (s *ImportDriftService) ListManagedFiles(ctx context.Context, instanceID ui
 // AdoptManagedFile 只接管已确认批次中的实例条目，并以当前 Git 绑定提交重读最终仓库文件。
 // 草稿、采样快照、旧层正文和手工正文都不能自行证明唯一来源。
 func (s *ImportDriftService) AdoptManagedFile(ctx context.Context, ownerID, instanceID, batchID, entryID uint, sourceCommit string) (ManagedFileResponse, error) {
-	rows, err := s.adoptFiles(ctx, ownerID, instanceID, batchID, []uint{entryID}, sourceCommit, false)
+	rows, err := s.adoptFiles(ctx, ownerID, instanceID, batchID, []uint{entryID}, sourceCommit, false, nil)
 	if err != nil {
 		return ManagedFileResponse{}, err
 	}
@@ -75,10 +75,10 @@ func (s *ImportDriftService) AdoptManagedFile(ctx context.Context, ownerID, inst
 
 // AdoptPluginFiles 在一次源读取和事务中接管同一批次选中的插件配置。
 func (s *ImportDriftService) AdoptPluginFiles(ctx context.Context, ownerID, instanceID, batchID uint, entryIDs []uint, sourceCommit string) ([]ManagedFileResponse, error) {
-	return s.adoptFiles(ctx, ownerID, instanceID, batchID, entryIDs, sourceCommit, true)
+	return s.adoptFiles(ctx, ownerID, instanceID, batchID, entryIDs, sourceCommit, true, nil)
 }
 
-func (s *ImportDriftService) adoptFiles(ctx context.Context, ownerID, instanceID, batchID uint, entryIDs []uint, sourceCommit string, pluginsOnly bool) ([]ManagedFileResponse, error) {
+func (s *ImportDriftService) adoptFiles(ctx context.Context, ownerID, instanceID, batchID uint, entryIDs []uint, sourceCommit string, pluginsOnly bool, previous *ManagedFileBaseline) ([]ManagedFileResponse, error) {
 	if ownerID == 0 || instanceID == 0 || batchID == 0 || len(entryIDs) == 0 || len(entryIDs) > gitopsconfig.MaxFiles || !objectID.MatchString(sourceCommit) {
 		return nil, ErrInvalidRequest
 	}
@@ -88,6 +88,9 @@ func (s *ImportDriftService) adoptFiles(ctx context.Context, ownerID, instanceID
 	}
 	plugins := batch.SourceType == ImportSourcePluginGit
 	bound := batch.SourceType == ImportSourceInstanceGit || plugins
+	if previous != nil && (batch.SourceType != ImportSourceInstanceGit || batch.Environment != "test" && batch.Environment != "dev" || len(entryIDs) != 1 || !previous.valid()) {
+		return nil, ErrInvalidRequest
+	}
 	if pluginsOnly && !plugins || batch.State != ImportStateConfirmed || batch.WorkspaceID == 0 {
 		return nil, ErrNotFound
 	}
@@ -184,6 +187,25 @@ func (s *ImportDriftService) adoptFiles(ctx context.Context, ownerID, instanceID
 	if _, _, err = s.authorizedImport(ctx, ownerID, batchID); err != nil {
 		return nil, err
 	}
+	var proof *baselineProof
+	if previous != nil {
+		if source.State != "ready" || previous.Hash == rows[0].ExpectedHash || previous.Commit == source.Commit {
+			return nil, ErrSourceChanged
+		}
+		claim, done, err := s.sampling.claim(ctx, ownerID, []uint{instanceID})
+		if err != nil {
+			return nil, err
+		}
+		defer done()
+		proof, err = s.readBaseline(claim, rows[0], *previous)
+		if err != nil {
+			return nil, err
+		}
+		if _, _, err = s.authorizedImport(claim, ownerID, batchID); err != nil {
+			return nil, err
+		}
+		db = s.db.WithContext(claim)
+	}
 	out := make([]ManagedFileResponse, 0, len(rows))
 	err = db.Transaction(func(tx *gorm.DB) error {
 		if bound {
@@ -191,7 +213,7 @@ func (s *ImportDriftService) adoptFiles(ctx context.Context, ownerID, instanceID
 			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&latest, source.ID).Error; err != nil {
 				return err
 			}
-			if latest.GitOpsBinding != source.GitOpsBinding || latest.Commit != source.Commit || latest.Tree != source.Tree {
+			if proof != nil && latest.State != "ready" || latest.GitOpsBinding != source.GitOpsBinding || latest.Commit != source.Commit || latest.Tree != source.Tree {
 				return ErrSourceChanged
 			}
 			cur, err := instanceBinding(tx, instanceID, true)
@@ -201,7 +223,12 @@ func (s *ImportDriftService) adoptFiles(ctx context.Context, ownerID, instanceID
 		}
 		for i := range rows {
 			row := &rows[i]
-			if err := persistManaged(tx, row, batch.SourceType, semantics[row.Path]); err != nil {
+			if proof != nil {
+				if err := s.verifyBaseline(tx, proof, batch, *row); err != nil {
+					return err
+				}
+			}
+			if err := persistManaged(tx, row, batch.SourceType, semantics[row.Path], proof); err != nil {
 				return err
 			}
 			out = append(out, managedFileResponse(*row))
@@ -214,22 +241,25 @@ func (s *ImportDriftService) adoptFiles(ctx context.Context, ownerID, instanceID
 	return out, nil
 }
 
-func persistManaged(tx *gorm.DB, row *model.GitOpsManagedFile, sourceType, semantic string) error {
+func persistManaged(tx *gorm.DB, row *model.GitOpsManagedFile, sourceType, semantic string, proof *baselineProof) error {
 	instanceID := row.InstanceID
 	pluginEntry := sourceType == ImportSourcePluginGit
 	bound := pluginEntry || sourceType == ImportSourceInstanceGit
 	var current model.GitOpsManagedFile
 	err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("instance_id = ? AND path = ?", instanceID, row.Path).First(&current).Error
+	if proof != nil && (err != nil || !proof.previous.matches(current) || current.BatchID >= row.BatchID) {
+		return ErrSourceChanged
+	}
 	switch {
 	case err == nil:
-		if current.SourceID != row.SourceID || current.BindingRevision != row.BindingRevision || current.RepoPath != row.RepoPath || current.Environment != row.Environment || (!pluginEntry && current.ExpectedHash != row.ExpectedHash) {
+		if current.SourceID != row.SourceID || current.BindingRevision != row.BindingRevision || current.RepoPath != row.RepoPath || current.Environment != row.Environment || (!pluginEntry && proof == nil && current.ExpectedHash != row.ExpectedHash) {
 			return ErrSourceChanged
 		}
 		if current.BatchID == row.BatchID && current.EntryID == row.EntryID && current.SourceCommit == row.SourceCommit && current.SourceTree == row.SourceTree {
 			*row = current
 			return nil
 		}
-		// 基础配置仅接续相同内容。插件配置可以接续新批次中重新审核的字段。
+		// 基础配置变更必须携带旧绑定与本次实测凭据。插件配置按字段复核。
 		// 新批次仍须完成预览和确认，提交切换后重新采样。
 		if !bound || !pluginEntry && current.SourceCommit == row.SourceCommit || pluginEntry && current.BatchID >= row.BatchID {
 			return ErrSourceChanged
@@ -238,7 +268,7 @@ func persistManaged(tx *gorm.DB, row *model.GitOpsManagedFile, sourceType, seman
 		if err := tx.Where("id = ? AND instance_id = ? AND source_type = ? AND state = ?", current.BatchID, instanceID, sourceType, ImportStateConfirmed).First(&previous).Error; err != nil || previous.SourceCommit != current.SourceCommit || previous.SourceTree != current.SourceTree {
 			return ErrSourceChanged
 		}
-		if err := importCAS(tx.Model(&current).Where("source_commit = ? AND entry_id = ?", current.SourceCommit, current.EntryID).
+		if err := importCAS(tx.Model(&current).Where("source_commit = ? AND entry_id = ? AND expected_hash = ?", current.SourceCommit, current.EntryID, current.ExpectedHash).
 			Updates(map[string]any{"batch_id": row.BatchID, "entry_id": row.EntryID, "source_commit": row.SourceCommit, "source_tree": row.SourceTree, "expected_hash": row.ExpectedHash, "plugin_plan": row.PluginPlan, "plugin_baseline": row.PluginBaseline})); err != nil {
 			return err
 		}
