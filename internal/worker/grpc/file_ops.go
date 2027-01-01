@@ -253,6 +253,10 @@ func (s *Server) WriteFile(ctx context.Context, req *workerpb.WriteFileRequest) 
 		return nil, err
 	}
 
+	// 文件编辑器与配置同步可能写同一路径，共用写锁使读后校验覆盖两条写入路径。
+	unlock := globalPathWriteLocks.lock(writeLockKey(inst.UUID, path))
+	defer unlock()
+
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return &workerpb.WriteFileResponse{Success: false, Error: fmt.Sprintf("创建目录失败: %v", err)}, nil

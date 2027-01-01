@@ -150,6 +150,13 @@ func (s *Server) WriteConfig(ctx context.Context, req *workerpb.WriteConfigReque
 	unlock := globalPathWriteLocks.lock(writeLockKey(inst.UUID, path))
 	defer unlock()
 
+	// 读取后到拿到写锁前，管理员可能已把代理入口收紧。旧快照不得覆盖新配置。
+	if req.ExpectedBaseSha256 != nil && !matchesConfigBase(path, req.GetExpectedBaseSha256()) {
+		return &workerpb.WriteConfigResponse{
+			Error: "配置已变化或无法核对，请重新读取后再同步", ErrorCode: "CAS_CONFLICT",
+		}, nil
+	}
+
 	// 写前快照（仅原文件存在且内容不同）。
 	backupRel, backupCreated, err := writeSnapshot(inst.WorkDir, path, payload, defaultBackupRetention)
 	if err != nil {
