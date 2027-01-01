@@ -4,21 +4,17 @@ import (
 	"testing"
 	"time"
 
-	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 
 	"github.com/wcpe/JianManager/internal/controlplane/model"
+	"github.com/wcpe/JianManager/internal/testutil/memdb"
 )
 
 func newCapacityRunTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
-	db, err := gorm.Open(sqlite.Open("file:"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{})
-	require.NoError(t, err)
+	db := memdb.Open(t)
 	require.NoError(t, db.AutoMigrate(&model.CapacityRun{}, &model.CapacityMetricSample{}))
-	if sqlDB, err := db.DB(); err == nil {
-		t.Cleanup(func() { _ = sqlDB.Close() })
-	}
 	return db
 }
 
@@ -198,7 +194,7 @@ func TestCapacityTaskCancelBeforeStart(t *testing.T) {
 
 func TestCapacityLegacyCancel(t *testing.T) {
 	for _, state := range []model.TaskState{"", model.TaskStateCanceled, model.TaskStateSucceeded} {
-		t.Run(string(state), func(t *testing.T) {
+		t.Run("old-"+string(state), func(t *testing.T) {
 			db := newCapacityRunTestDB(t)
 			require.NoError(t, db.AutoMigrate(&model.Task{}))
 			svc := NewCapacityService(db, NewTaskService(db))
