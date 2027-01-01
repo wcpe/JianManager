@@ -15,6 +15,11 @@ export function useSidebarDragScroll(ref: RefObject<HTMLDivElement | null>, drag
       speed = 0
     }
     const scroll = (now: number) => {
+      // 当前帧的时间戳可能早于本帧内的拖动事件。等时钟前进后再判断是否到达边界。
+      if (now <= last) {
+        frame = requestAnimationFrame(scroll)
+        return
+      }
       const before = list.scrollTop
       list.scrollTop += Math.sign(speed) * Math.ceil(Math.abs(speed) * Math.min(40, now - last))
       last = now
