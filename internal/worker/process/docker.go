@@ -7,19 +7,19 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/netip"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/docker/docker/api/types"
-	containertypes "github.com/docker/docker/api/types/container"
-	imagetypes "github.com/docker/docker/api/types/image"
-	"github.com/docker/docker/api/types/mount"
-	"github.com/docker/docker/client"
-	"github.com/docker/docker/errdefs"
-	"github.com/docker/docker/pkg/stdcopy"
-	"github.com/docker/go-connections/nat"
+	"github.com/containerd/errdefs"
+	"github.com/moby/moby/api/pkg/stdcopy"
+	containertypes "github.com/moby/moby/api/types/container"
+	imagetypes "github.com/moby/moby/api/types/image"
+	"github.com/moby/moby/api/types/mount"
+	"github.com/moby/moby/api/types/network"
+	"github.com/moby/moby/client"
 )
 
 // containerWorkDir 是实例工作目录在容器内的固定挂载点。
@@ -42,12 +42,12 @@ type dockerStrategy struct {
 	spec CommandSpec
 	mgr  *Manager
 
-	cli         client.APIClient
+	cli         dockerAPI
 	containerID string
 	// newClient 构造 Docker 客户端；默认 dockerClientFromEnv，测试可注入 fake。
-	newClient func() (client.APIClient, error)
+	newClient func() (dockerAPI, error)
 	// attach 是与容器 stdin/stdout/stderr 的劫持连接（tty=false 时为多路复用流）。
-	attach *types.HijackedResponse
+	attach *client.HijackedResponse
 	state  InstanceState
 	// crashCount 记录连续崩溃次数，用于指数退避（语义同 direct 策略）。
 	crashCount int
@@ -91,12 +91,12 @@ func (d *dockerStrategy) containerName() string {
 }
 
 // dockerClientFromEnv 从环境（FromEnv，含 DOCKER_HOST）创建本机 Docker 客户端。
-func dockerClientFromEnv() (client.APIClient, error) {
-	cli, err := client.NewClientWithOpts(client.FromEnv, client.WithAPIVersionNegotiation())
+func dockerClientFromEnv() (dockerAPI, error) {
+	cli, err := client.NewClientWithOpts(client.FromEnv)
 	if err != nil {
 		return nil, fmt.Errorf("连接本机 Docker 守护进程失败（请确认已安装并运行 Docker）: %w", err)
 	}
-	return cli, nil
+	return engineClient{cli}, nil
 }
 
 // CheckDockerAvailable 探测本机 Docker 守护进程可用性：连客户端 + ServerVersion。
@@ -107,7 +107,7 @@ func CheckDockerAvailable(ctx context.Context) (string, error) {
 		return "", err
 	}
 	defer cli.Close()
-	v, err := cli.ServerVersion(ctx)
+	v, err := cli.ServerVersion(ctx, client.ServerVersionOptions{})
 	if err != nil {
 		return "", fmt.Errorf("连接本机 Docker 守护进程失败: %w", err)
 	}
@@ -203,7 +203,7 @@ func (d *dockerStrategy) Start(ctx context.Context) error {
 		}}
 	}
 
-	created, err := d.cli.ContainerCreate(ctx, cfg, hostCfg, nil, nil, d.containerName())
+	created, err := d.cli.ContainerCreate(ctx, client.ContainerCreateOptions{Config: cfg, HostConfig: hostCfg, Name: d.containerName()})
 	if err != nil {
 		d.state = StateCrashed
 		return fmt.Errorf("创建容器失败: %w", err)
@@ -218,7 +218,7 @@ func (d *dockerStrategy) Start(ctx context.Context) error {
 	d.containerID = created.ID
 
 	// attach 必须在 start 前建立，否则会丢失容器启动初期的输出。
-	attach, err := d.cli.ContainerAttach(ctx, d.containerID, containertypes.AttachOptions{
+	attach, err := d.cli.ContainerAttach(ctx, d.containerID, client.ContainerAttachOptions{
 		Stream: true,
 		Stdin:  true,
 		Stdout: true,
@@ -240,7 +240,7 @@ func (d *dockerStrategy) Start(ctx context.Context) error {
 		d.state = StateCrashed
 		return fmt.Errorf("记录容器启动信息失败: %w", err)
 	}
-	if err := d.cli.ContainerStart(ctx, d.containerID, containertypes.StartOptions{}); err != nil {
+	if err := d.cli.ContainerStart(ctx, d.containerID, client.ContainerStartOptions{}); err != nil {
 		// 不重放启动。按本次创建返回的 ID 复核，不能以请求取消推断新容器没有运行。
 		d.state = StateStarting
 		state := d.confirmStartLocked()
@@ -291,14 +291,14 @@ func (d *dockerStrategy) confirmStartLocked() InstanceState {
 	case errdefs.IsNotFound(err):
 		d.mgr.forgetDockerRun(d.containerID)
 		d.containerID = ""
-	case err != nil || info.ContainerJSONBase == nil || info.State == nil:
+	case err != nil || info.State == nil:
 		return StateStarting
 	case info.State.Running:
 		d.activateLocked()
 		return StateRunning
 	case info.State.Status == "created":
 		// 删除未启动的创建结果时禁止强制删除。若并发启动已占用，等下次核对。
-		err = d.cli.ContainerRemove(ctx, d.containerID, containertypes.RemoveOptions{})
+		err = d.cli.ContainerRemove(ctx, d.containerID, client.ContainerRemoveOptions{})
 		if err != nil && !errdefs.IsNotFound(err) {
 			return StateStarting
 		}
@@ -366,7 +366,7 @@ func (d *dockerStrategy) pipeOutput(r io.Reader) {
 }
 
 // waitLoop 等待容器退出并按需触发指数退避重启（语义同 direct.waitLoop）。
-func (d *dockerStrategy) waitLoop(cli client.APIClient, containerID string) {
+func (d *dockerStrategy) waitLoop(cli dockerAPI, containerID string) {
 	defer d.wg.Done()
 
 	statusCh, errCh := cli.ContainerWait(context.Background(), containerID, containertypes.WaitConditionNotRunning)
@@ -458,7 +458,7 @@ func (d *dockerStrategy) Stop() error {
 	}
 
 	timeout := int(dockerStopGracePeriod.Seconds())
-	if err := cli.ContainerStop(context.Background(), containerID, containertypes.StopOptions{Timeout: &timeout}); err != nil {
+	if err := cli.ContainerStop(context.Background(), containerID, client.ContainerStopOptions{Timeout: &timeout}); err != nil {
 		return fmt.Errorf("停止容器失败: %w", err)
 	}
 	return nil
@@ -481,7 +481,7 @@ func (d *dockerStrategy) Kill() error {
 	if err := cli.ContainerKill(context.Background(), containerID, "SIGKILL"); err != nil {
 		slog.Debug("ContainerKill 失败（可能已退出）", "instanceId", d.spec.UUID, "err", err)
 	}
-	if err := cli.ContainerRemove(context.Background(), containerID, containertypes.RemoveOptions{Force: true}); err != nil && !errdefs.IsNotFound(err) {
+	if err := cli.ContainerRemove(context.Background(), containerID, client.ContainerRemoveOptions{Force: true}); err != nil && !errdefs.IsNotFound(err) {
 		return err
 	}
 	d.mgr.forgetDockerRun(containerID)
@@ -543,7 +543,7 @@ func (d *dockerStrategy) GetPID() int {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	info, err := cli.ContainerInspect(ctx, containerID)
-	if err != nil || info.ContainerJSONBase == nil || info.State == nil {
+	if err != nil || info.State == nil {
 		return 0
 	}
 	return info.State.Pid
@@ -554,7 +554,7 @@ func (d *dockerStrategy) GetPID() int {
 // ContainerInspect 而非 Wait 结果：Docker 的 Wait 只给退出码（OOM 被杀恒为 137），
 // 与普通 SIGKILL/`exit 137` 无法区分；State.OOMKilled 才是权威标记。
 // Inspect 失败时返回 false（宁可漏标一次归因，也不误报 OOM）。
-func (d *dockerStrategy) containerOOMKilled(cli client.APIClient, containerID string) bool {
+func (d *dockerStrategy) containerOOMKilled(cli dockerAPI, containerID string) bool {
 	if cli == nil || containerID == "" {
 		return false
 	}
@@ -628,14 +628,14 @@ func dockerContainerRunning(ctx context.Context, name string) (bool, error) {
 		return false, err
 	}
 	defer cli.Close()
-	containers, err := cli.ContainerList(ctx, containertypes.ListOptions{All: true})
+	containers, err := cli.ContainerList(ctx, client.ContainerListOptions{All: true})
 	if err != nil {
 		return false, err
 	}
 	for _, c := range containers {
 		for _, n := range c.Names {
 			if strings.TrimPrefix(n, "/") == name {
-				return strings.EqualFold(c.State, "running"), nil
+				return strings.EqualFold(string(c.State), "running"), nil
 			}
 		}
 	}
@@ -659,7 +659,7 @@ func verifyDetachedDocker(m *Manager, uuid string) error {
 // removeExistingContainer 只清理由本实例创建且已经停止的旧容器。即使查询后
 // 容器恰好被拉起，非强制删除也会被 Docker 拒绝。调用方持有 d.mu。
 func (d *dockerStrategy) removeExistingContainer(ctx context.Context) error {
-	containers, err := d.cli.ContainerList(ctx, containertypes.ListOptions{All: true})
+	containers, err := d.cli.ContainerList(ctx, client.ContainerListOptions{All: true})
 	if err != nil {
 		return fmt.Errorf("核对同名容器失败: %w", err)
 	}
@@ -679,7 +679,7 @@ func (d *dockerStrategy) removeExistingContainer(ctx context.Context) error {
 			if c.State != "exited" && c.State != "dead" && c.State != "created" {
 				return fmt.Errorf("同名容器 %s 尚未退出，请先核对运行状态", d.containerName())
 			}
-			if err := d.cli.ContainerRemove(ctx, c.ID, containertypes.RemoveOptions{}); err != nil && !errdefs.IsNotFound(err) {
+			if err := d.cli.ContainerRemove(ctx, c.ID, client.ContainerRemoveOptions{}); err != nil && !errdefs.IsNotFound(err) {
 				return fmt.Errorf("清理已停止容器失败: %w", err)
 			}
 			d.mgr.forgetDockerRun(c.ID)
@@ -719,9 +719,9 @@ func applyResourceLimits(hostCfg *containertypes.HostConfig, cpuLimit float64, m
 // portConfig 把端口映射转为 Docker 的 ExposedPorts 与 PortBindings。
 // 每条映射把容器内端口发布到宿主端口（宿主端口来自端口池）。
 // 协议默认 tcp；MC query 等 UDP 端口由调用方在映射中显式标注。
-func portConfig(mappings []PortMapping) (nat.PortSet, nat.PortMap) {
-	exposed := nat.PortSet{}
-	bindings := nat.PortMap{}
+func portConfig(mappings []PortMapping) (network.PortSet, network.PortMap) {
+	exposed := network.PortSet{}
+	bindings := network.PortMap{}
 	for _, pm := range mappings {
 		if pm.ContainerPort <= 0 || pm.HostPort <= 0 {
 			continue
@@ -730,27 +730,27 @@ func portConfig(mappings []PortMapping) (nat.PortSet, nat.PortMap) {
 		if proto == "" {
 			proto = "tcp"
 		}
-		port, err := nat.NewPort(proto, strconv.Itoa(pm.ContainerPort))
+		port, err := network.ParsePort(strconv.Itoa(pm.ContainerPort) + "/" + proto)
 		if err != nil {
 			continue
 		}
 		exposed[port] = struct{}{}
-		bindings[port] = []nat.PortBinding{{HostIP: "0.0.0.0", HostPort: strconv.Itoa(pm.HostPort)}}
+		bindings[port] = []network.PortBinding{{HostIP: netip.IPv4Unspecified(), HostPort: strconv.Itoa(pm.HostPort)}}
 	}
 	return exposed, bindings
 }
 
 // ensureImage 确保镜像在本地存在，缺失则从 registry 拉取。
 // 拉取流必须读尽（drain）才算完成，否则 Docker 守护进程可能中断拉取。
-func ensureImage(ctx context.Context, cli client.APIClient, ref string) error {
-	images, err := cli.ImageList(ctx, imagetypes.ListOptions{})
+func ensureImage(ctx context.Context, cli dockerAPI, ref string) error {
+	images, err := cli.ImageList(ctx, client.ImageListOptions{})
 	if err != nil {
 		return fmt.Errorf("列出本地镜像失败: %w", err)
 	}
 	if imagePresent(images, ref) {
 		return nil
 	}
-	rc, err := cli.ImagePull(ctx, ref, imagetypes.PullOptions{})
+	rc, err := cli.ImagePull(ctx, ref, client.ImagePullOptions{})
 	if err != nil {
 		return fmt.Errorf("拉取镜像失败: %w", err)
 	}

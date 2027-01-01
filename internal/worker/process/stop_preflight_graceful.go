@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
-	containertypes "github.com/docker/docker/api/types/container"
-	"github.com/docker/docker/errdefs"
+	"github.com/containerd/errdefs"
+	containertypes "github.com/moby/moby/api/types/container"
 
 	"github.com/wcpe/JianManager/internal/worker/daemon"
 )
@@ -100,7 +100,7 @@ func inspectManagedDocker(ctx context.Context, d *dockerStrategy, target *StopTa
 		target.ContainerStopped = true
 		return true
 	}
-	if err != nil || info.ContainerJSONBase == nil || info.ID == "" || (id != "" && info.ID != id) ||
+	if err != nil || info.ID == "" || (id != "" && info.ID != id) ||
 		strings.TrimPrefix(info.Name, "/") != d.containerName() || info.Config == nil ||
 		info.Config.Labels[containerManagedLabelKey] != containerManagedLabelValue ||
 		info.Config.Labels[containerInstanceLabelKey] != target.ID ||

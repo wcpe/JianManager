@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	containertypes "github.com/docker/docker/api/types/container"
-	"github.com/docker/docker/api/types/mount"
+	containertypes "github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/mount"
 	"github.com/stretchr/testify/require"
 )
 
@@ -167,11 +167,9 @@ func TestDockerPreflightRechecksOriginalID(t *testing.T) {
 				return
 			}
 			_ = json.NewEncoder(w).Encode(containertypes.InspectResponse{
-				ContainerJSONBase: &containertypes.ContainerJSONBase{
-					ID: id, Name: "/" + containerNamePrefix + "server-a", State: state,
-					HostConfig: &containertypes.HostConfig{RestartPolicy: containertypes.RestartPolicy{Name: policy}},
-				},
-				Config: &containertypes.Config{Labels: labels},
+				ID: id, Name: "/" + containerNamePrefix + "server-a", State: state,
+				HostConfig: &containertypes.HostConfig{RestartPolicy: containertypes.RestartPolicy{Name: policy}},
+				Config:     &containertypes.Config{Labels: labels},
 			})
 		default:
 			t.Errorf("预检未按原 ID 查询: %s", r.URL.Path)

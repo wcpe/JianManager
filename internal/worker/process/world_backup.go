@@ -7,8 +7,8 @@ import (
 	"path/filepath"
 	"sync"
 
-	containertypes "github.com/docker/docker/api/types/container"
-	"github.com/docker/docker/errdefs"
+	"github.com/containerd/errdefs"
+	containertypes "github.com/moby/moby/api/types/container"
 	psproc "github.com/shirou/gopsutil/v4/process"
 
 	"github.com/wcpe/JianManager/internal/worker/daemon"
@@ -102,7 +102,7 @@ func (m *Manager) CheckWorldBackupStopped(ctx context.Context, uuid string) erro
 			return nil
 		}
 		// 空策略也可能来自不完整的检查结果，只有明确禁用自动重启才可采集。
-		if err != nil || info.ContainerJSONBase == nil || info.HostConfig == nil || info.HostConfig.RestartPolicy.Name != containertypes.RestartPolicyDisabled {
+		if err != nil || info.HostConfig == nil || info.HostConfig.RestartPolicy.Name != containertypes.RestartPolicyDisabled {
 			return ErrWorldBackupNotStopped
 		}
 		state := info.State

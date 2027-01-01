@@ -12,7 +12,7 @@ import (
 	"runtime"
 	"strings"
 
-	"github.com/docker/docker/client"
+	"github.com/moby/moby/client"
 )
 
 // 每个容器单独记录，旧代的退出回执只能清理自己的文件。容器 ID 来自引擎，

@@ -4,7 +4,7 @@
 
 ## 在本地检查
 
-使用 Node.js 22 和 Corepack。站点是独立的 pnpm 工作区，在仓库根目录执行以下命令。
+使用 Node.js 22.13 或更高版本和 Corepack。站点是独立的 pnpm 工作区，在仓库根目录执行以下命令。
 
 ```bash
 cd website

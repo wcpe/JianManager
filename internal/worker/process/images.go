@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"io"
 
-	imagetypes "github.com/docker/docker/api/types/image"
-	"github.com/docker/docker/client"
+	imagetypes "github.com/moby/moby/api/types/image"
+	"github.com/moby/moby/client"
 )
 
 // ImageSummary 是 Worker 本机一个 Docker 镜像的精简描述。
@@ -19,15 +19,15 @@ type ImageSummary struct {
 
 // dockerImageClient 抽象镜像管理所需的 Docker API 子集，便于测试注入 fake。
 type dockerImageClient interface {
-	ImageList(ctx context.Context, options imagetypes.ListOptions) ([]imagetypes.Summary, error)
-	ImagePull(ctx context.Context, ref string, options imagetypes.PullOptions) (io.ReadCloser, error)
-	ImageRemove(ctx context.Context, image string, options imagetypes.RemoveOptions) ([]imagetypes.DeleteResponse, error)
+	ImageList(ctx context.Context, options client.ImageListOptions) ([]imagetypes.Summary, error)
+	ImagePull(ctx context.Context, ref string, options client.ImagePullOptions) (io.ReadCloser, error)
+	ImageRemove(ctx context.Context, image string, options client.ImageRemoveOptions) ([]imagetypes.DeleteResponse, error)
 	Close() error
 }
 
 // newImageClient 构造镜像管理用的 Docker 客户端；默认 FromEnv，测试可覆盖。
 var newImageClient = func() (dockerImageClient, error) {
-	cli, err := client.NewClientWithOpts(client.FromEnv, client.WithAPIVersionNegotiation())
+	cli, err := dockerClientFromEnv()
 	if err != nil {
 		return nil, fmt.Errorf("连接本机 Docker 守护进程失败（请确认已安装并运行 Docker）: %w", err)
 	}
@@ -43,7 +43,7 @@ func ListDockerImages(ctx context.Context) ([]ImageSummary, error) {
 	}
 	defer cli.Close()
 
-	summaries, err := cli.ImageList(ctx, imagetypes.ListOptions{})
+	summaries, err := cli.ImageList(ctx, client.ImageListOptions{})
 	if err != nil {
 		return nil, fmt.Errorf("列出镜像失败: %w", err)
 	}
@@ -68,7 +68,7 @@ func PullDockerImage(ctx context.Context, ref string) error {
 	}
 	defer cli.Close()
 
-	rc, err := cli.ImagePull(ctx, ref, imagetypes.PullOptions{})
+	rc, err := cli.ImagePull(ctx, ref, client.ImagePullOptions{})
 	if err != nil {
 		return fmt.Errorf("拉取镜像失败: %w", err)
 	}
@@ -87,7 +87,7 @@ func RemoveDockerImage(ctx context.Context, ref string, force bool) error {
 	}
 	defer cli.Close()
 
-	if _, err := cli.ImageRemove(ctx, ref, imagetypes.RemoveOptions{Force: force}); err != nil {
+	if _, err := cli.ImageRemove(ctx, ref, client.ImageRemoveOptions{Force: force}); err != nil {
 		return fmt.Errorf("删除镜像失败: %w", err)
 	}
 	return nil

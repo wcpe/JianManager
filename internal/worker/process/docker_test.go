@@ -2,6 +2,7 @@ package process
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"io"
@@ -13,21 +14,18 @@ import (
 	"testing"
 	"time"
 
-	"github.com/docker/docker/api/types"
-	containertypes "github.com/docker/docker/api/types/container"
-	imagetypes "github.com/docker/docker/api/types/image"
-	networktypes "github.com/docker/docker/api/types/network"
-	"github.com/docker/docker/client"
-	"github.com/docker/docker/pkg/stdcopy"
-	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
+	"github.com/moby/moby/api/pkg/stdcopy"
+	containertypes "github.com/moby/moby/api/types/container"
+	imagetypes "github.com/moby/moby/api/types/image"
+	"github.com/moby/moby/client"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-// fakeDockerClient 是 client.APIClient 的测试替身：嵌入接口（未实现方法调用会 panic，
+// fakeDockerClient 是 dockerAPI 的测试替身：嵌入接口（未实现方法调用会 panic，
 // 但测试只触发被覆盖的方法），仅实现 dockerStrategy 用到的容器/镜像 API。
 type fakeDockerClient struct {
-	client.APIClient
+	dockerAPI
 
 	mu sync.Mutex
 
@@ -56,13 +54,13 @@ func newFakeDockerClient() *fakeDockerClient {
 	}
 }
 
-func (f *fakeDockerClient) ImageList(_ context.Context, _ imagetypes.ListOptions) ([]imagetypes.Summary, error) {
+func (f *fakeDockerClient) ImageList(_ context.Context, _ client.ImageListOptions) ([]imagetypes.Summary, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.images, nil
 }
 
-func (f *fakeDockerClient) ImagePull(_ context.Context, ref string, _ imagetypes.PullOptions) (io.ReadCloser, error) {
+func (f *fakeDockerClient) ImagePull(_ context.Context, ref string, _ client.ImagePullOptions) (io.ReadCloser, error) {
 	f.mu.Lock()
 	f.pulled = append(f.pulled, ref)
 	// 拉取后视为本地已具备该镜像。
@@ -75,35 +73,36 @@ func (f *fakeDockerClient) ImagePull(_ context.Context, ref string, _ imagetypes
 	return io.NopCloser(strings.NewReader("pull-progress")), nil
 }
 
-func (f *fakeDockerClient) ContainerList(_ context.Context, _ containertypes.ListOptions) ([]containertypes.Summary, error) {
+func (f *fakeDockerClient) ContainerList(_ context.Context, _ client.ContainerListOptions) ([]containertypes.Summary, error) {
 	return nil, nil
 }
 
-func (f *fakeDockerClient) ContainerCreate(_ context.Context, config *containertypes.Config, hostConfig *containertypes.HostConfig, _ *networktypes.NetworkingConfig, _ *ocispec.Platform, name string) (containertypes.CreateResponse, error) {
+func (f *fakeDockerClient) ContainerCreate(_ context.Context, opts client.ContainerCreateOptions) (client.ContainerCreateResult, error) {
+	name, config, hostConfig := opts.Name, opts.Config, opts.HostConfig
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.createName = name
 	f.createConfig = config
 	f.createHost = hostConfig
-	return containertypes.CreateResponse{ID: "fakecontainerid0001"}, nil
+	return client.ContainerCreateResult{ID: "fakecontainerid0001"}, nil
 }
 
-func (f *fakeDockerClient) ContainerAttach(_ context.Context, _ string, _ containertypes.AttachOptions) (types.HijackedResponse, error) {
-	client, server := net.Pipe()
+func (f *fakeDockerClient) ContainerAttach(_ context.Context, _ string, _ client.ContainerAttachOptions) (client.HijackedResponse, error) {
+	conn, server := net.Pipe()
 	f.mu.Lock()
 	f.attachConn = server
 	f.mu.Unlock()
-	return types.NewHijackedResponse(client, "application/vnd.docker.multiplexed-stream"), nil
+	return client.NewHijackedResponse(conn, "application/vnd.docker.multiplexed-stream"), nil
 }
 
-func (f *fakeDockerClient) ContainerStart(_ context.Context, _ string, _ containertypes.StartOptions) error {
+func (f *fakeDockerClient) ContainerStart(_ context.Context, _ string, _ client.ContainerStartOptions) error {
 	f.mu.Lock()
 	f.started = true
 	f.mu.Unlock()
 	return nil
 }
 
-func (f *fakeDockerClient) ContainerStop(_ context.Context, _ string, _ containertypes.StopOptions) error {
+func (f *fakeDockerClient) ContainerStop(_ context.Context, _ string, _ client.ContainerStopOptions) error {
 	f.mu.Lock()
 	f.stopped = true
 	f.mu.Unlock()
@@ -118,7 +117,7 @@ func (f *fakeDockerClient) ContainerKill(_ context.Context, _ string, _ string) 
 	return nil
 }
 
-func (f *fakeDockerClient) ContainerRemove(_ context.Context, _ string, _ containertypes.RemoveOptions) error {
+func (f *fakeDockerClient) ContainerRemove(_ context.Context, _ string, _ client.ContainerRemoveOptions) error {
 	f.mu.Lock()
 	f.removed = true
 	f.mu.Unlock()
@@ -131,7 +130,7 @@ func (f *fakeDockerClient) ContainerWait(_ context.Context, _ string, _ containe
 
 func (f *fakeDockerClient) ContainerInspect(_ context.Context, _ string) (containertypes.InspectResponse, error) {
 	return containertypes.InspectResponse{
-		ContainerJSONBase: &containertypes.ContainerJSONBase{State: &containertypes.State{Pid: 4242}},
+		State: &containertypes.State{Pid: 4242},
 	}, nil
 }
 
@@ -151,10 +150,9 @@ func (f *fakeDockerClient) statsBody() string {
 	}`
 }
 
-func (f *fakeDockerClient) ContainerStats(_ context.Context, _ string, _ bool) (containertypes.StatsResponseReader, error) {
-	return containertypes.StatsResponseReader{
-		Body:   io.NopCloser(strings.NewReader(f.statsBody())),
-		OSType: "linux",
+func (f *fakeDockerClient) ContainerStats(_ context.Context, _ string, _ bool) (client.ContainerStatsResult, error) {
+	return client.ContainerStatsResult{
+		Body: io.NopCloser(strings.NewReader(f.statsBody())),
 	}, nil
 }
 
@@ -171,7 +169,7 @@ func (f *fakeDockerClient) signalExit(code int64) {
 // newDockerStrategyWithFake 构造一个注入了 fake 客户端的 docker 策略。
 func newDockerStrategyWithFake(mgr *Manager, spec CommandSpec, fake *fakeDockerClient) *dockerStrategy {
 	d := newDockerStrategy(mgr, spec)
-	d.newClient = func() (client.APIClient, error) { return fake, nil }
+	d.newClient = func() (dockerAPI, error) { return fake, nil }
 	return d
 }
 
@@ -304,8 +302,10 @@ func TestDockerStrategy_OutputDemuxToManager(t *testing.T) {
 	t.Cleanup(func() { _ = d.Close() })
 
 	// 容器侧用 stdcopy 帧写一行 stdout。
-	stdoutW := stdcopy.NewStdWriter(fake.attachConn, stdcopy.Stdout)
-	_, err := stdoutW.Write([]byte("[Server] Done!\n"))
+	payload := []byte("[Server] Done!\n")
+	frame := []byte{byte(stdcopy.Stdout), 0, 0, 0}
+	frame = binary.BigEndian.AppendUint32(frame, uint32(len(payload)))
+	_, err := fake.attachConn.Write(append(frame, payload...))
 	require.NoError(t, err)
 
 	assert.Eventually(t, func() bool {
@@ -511,7 +511,7 @@ type dockerReceiptClient struct {
 	created     int
 }
 
-func (f *dockerReceiptClient) ContainerStart(context.Context, string, containertypes.StartOptions) error {
+func (f *dockerReceiptClient) ContainerStart(context.Context, string, client.ContainerStartOptions) error {
 	f.created++
 	if f.onStart != nil {
 		f.onStart()
@@ -531,14 +531,14 @@ func (f *dockerReceiptClient) ContainerInspect(ctx context.Context, id string) (
 	if f.uncertain || id != "fakecontainerid0001" {
 		return containertypes.InspectResponse{}, errors.New("no reply")
 	}
-	return containertypes.InspectResponse{ContainerJSONBase: &containertypes.ContainerJSONBase{State: &containertypes.State{Running: true, Pid: 4242}}}, nil
+	return containertypes.InspectResponse{State: &containertypes.State{Running: true, Pid: 4242}}, nil
 }
 
-func (f *dockerReceiptClient) ContainerList(context.Context, containertypes.ListOptions) ([]containertypes.Summary, error) {
+func (f *dockerReceiptClient) ContainerList(context.Context, client.ContainerListOptions) ([]containertypes.Summary, error) {
 	return f.items, nil
 }
 
-func (f *dockerReceiptClient) ContainerRemove(ctx context.Context, id string, opts containertypes.RemoveOptions) error {
+func (f *dockerReceiptClient) ContainerRemove(ctx context.Context, id string, opts client.ContainerRemoveOptions) error {
 	f.force = opts.Force
 	if f.removeErr != nil {
 		return f.removeErr
@@ -551,7 +551,7 @@ func prepareReceiptDocker(t *testing.T) (*Manager, *dockerStrategy, *dockerRecei
 	m := NewManager(t.TempDir())
 	f := &dockerReceiptClient{fakeDockerClient: newFakeDockerClient()}
 	d := newDockerStrategy(m, CommandSpec{UUID: "container-test", Image: "example:latest", ProcessType: ProcessTypeDocker})
-	d.newClient = func() (client.APIClient, error) { return f, nil }
+	d.newClient = func() (dockerAPI, error) { return f, nil }
 	m.instances[d.spec.UUID] = &Instance{UUID: d.spec.UUID, Name: "test", State: StateStopped, processType: ProcessTypeDocker, strategy: d}
 	t.Cleanup(func() {
 		_ = d.Close()
@@ -630,7 +630,7 @@ func TestDockerStartKeepsActiveOrUnrelatedContainer(t *testing.T) {
 				labels[containerManagedLabelKey] = containerManagedLabelValue
 				labels[containerInstanceLabelKey] = tc.owner
 			}
-			f.items = []containertypes.Summary{{ID: "old-container", Names: []string{"/" + d.containerName()}, State: tc.state, Labels: labels}}
+			f.items = []containertypes.Summary{{ID: "old-container", Names: []string{"/" + d.containerName()}, State: containertypes.ContainerState(tc.state), Labels: labels}}
 			err := m.Start(d.spec.UUID)
 			if tc.restart {
 				require.NoError(t, err)

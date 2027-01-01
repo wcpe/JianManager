@@ -17,15 +17,14 @@ import (
 	"testing"
 	"time"
 
-	containertypes "github.com/docker/docker/api/types/container"
-	"github.com/docker/docker/client"
-	"github.com/docker/go-connections/nat"
+	"github.com/moby/moby/api/types/network"
+	"github.com/moby/moby/client"
 	"github.com/stretchr/testify/require"
 )
 
-func mustPort(t *testing.T, p string) nat.Port {
+func mustPort(t *testing.T, p string) network.Port {
 	t.Helper()
-	port, err := nat.NewPort(strings.SplitN(p, "/", 2)[1], strings.SplitN(p, "/", 2)[0])
+	port, err := network.ParsePort(p)
 	require.NoError(t, err)
 	return port
 }
@@ -196,10 +195,10 @@ func requirePortPublished(t *testing.T, d *dockerStrategy, containerPort, hostPo
 
 func requireContainerGone(t *testing.T, name string) {
 	t.Helper()
-	cli, err := client.NewClientWithOpts(client.FromEnv, client.WithAPIVersionNegotiation())
+	cli, err := dockerClientFromEnv()
 	require.NoError(t, err)
 	defer cli.Close()
-	containers, err := cli.ContainerList(context.Background(), containertypes.ListOptions{All: true})
+	containers, err := cli.ContainerList(context.Background(), client.ContainerListOptions{All: true})
 	require.NoError(t, err)
 	for _, c := range containers {
 		for _, n := range c.Names {

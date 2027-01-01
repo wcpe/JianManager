@@ -4,13 +4,14 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"github.com/moby/moby/client"
 	"net/http"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	containertypes "github.com/docker/docker/api/types/container"
+	containertypes "github.com/moby/moby/api/types/container"
 	"github.com/stretchr/testify/require"
 )
 
@@ -20,7 +21,7 @@ type stopRecoveryDocker struct {
 	removedID string
 }
 
-func (f *stopRecoveryDocker) ContainerRemove(_ context.Context, id string, _ containertypes.RemoveOptions) error {
+func (f *stopRecoveryDocker) ContainerRemove(_ context.Context, id string, _ client.ContainerRemoveOptions) error {
 	f.removedID = id
 	return f.removeErr
 }

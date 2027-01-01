@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/moby/moby/client"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -12,7 +13,6 @@ import (
 	"sync"
 	"time"
 
-	containertypes "github.com/docker/docker/api/types/container"
 	psproc "github.com/shirou/gopsutil/v4/process"
 
 	"github.com/wcpe/JianManager/internal/worker/daemon"
@@ -1079,7 +1079,7 @@ func listManagedContainers(ctx context.Context) ([]ManagedContainer, error) {
 		return nil, err
 	}
 	defer cli.Close()
-	containers, err := cli.ContainerList(ctx, containertypes.ListOptions{All: true})
+	containers, err := cli.ContainerList(ctx, client.ContainerListOptions{All: true})
 	if err != nil {
 		return nil, err
 	}
@@ -1099,7 +1099,7 @@ func listManagedContainers(ctx context.Context) ([]ManagedContainer, error) {
 			out = append(out, ManagedContainer{
 				UUID:    uuid,
 				Name:    trimmed,
-				Running: strings.EqualFold(c.State, "running"),
+				Running: strings.EqualFold(string(c.State), "running"),
 				// 受管标签证据（N5）：供归属复核把强归属与「仅名字形似」区分开。
 				ManagedLabel:      c.Labels[containerManagedLabelKey] == containerManagedLabelValue,
 				LabelInstanceUUID: c.Labels[containerInstanceLabelKey],
@@ -1116,14 +1116,14 @@ func removeManagedContainer(ctx context.Context, name string) error {
 		return err
 	}
 	defer cli.Close()
-	containers, err := cli.ContainerList(ctx, containertypes.ListOptions{All: true})
+	containers, err := cli.ContainerList(ctx, client.ContainerListOptions{All: true})
 	if err != nil {
 		return err
 	}
 	for _, c := range containers {
 		for _, n := range c.Names {
 			if strings.TrimPrefix(n, "/") == name {
-				return cli.ContainerRemove(ctx, c.ID, containertypes.RemoveOptions{Force: true})
+				return cli.ContainerRemove(ctx, c.ID, client.ContainerRemoveOptions{Force: true})
 			}
 		}
 	}

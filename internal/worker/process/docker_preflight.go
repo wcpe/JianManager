@@ -12,11 +12,10 @@ import (
 	"strings"
 	"time"
 
-	containertypes "github.com/docker/docker/api/types/container"
-	"github.com/docker/docker/api/types/filters"
-	"github.com/docker/docker/api/types/mount"
-	"github.com/docker/docker/client"
-	"github.com/docker/docker/errdefs"
+	"github.com/containerd/errdefs"
+	containertypes "github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/mount"
+	"github.com/moby/moby/client"
 )
 
 // 旧版本没有容器启动记录。清单只提示可能漏掉了哪些实例，不能证明实例已退出。
@@ -103,13 +102,13 @@ func localDockerEndpoint(host string) bool {
 
 // Docker 的不同种类过滤条件按交集计算。分别按名称和平台标签查询，
 // 才能同时覆盖未加标签的旧容器及被改名的带标签容器。
-func listDockerStopContainers(ctx context.Context, cli client.APIClient) ([]containertypes.Summary, error) {
+func listDockerStopContainers(ctx context.Context, cli dockerAPI) ([]containertypes.Summary, error) {
 	var result []containertypes.Summary
-	for _, filter := range []filters.KeyValuePair{
-		filters.Arg("name", containerNamePrefix), filters.Arg("label", containerManagedLabelKey+"="+containerManagedLabelValue),
+	for _, filter := range []client.Filters{
+		make(client.Filters).Add("name", containerNamePrefix), make(client.Filters).Add("label", containerManagedLabelKey+"="+containerManagedLabelValue),
 	} {
-		list, err := cli.ContainerList(ctx, containertypes.ListOptions{
-			All: true, Limit: maxScannedContainers + 1, Filters: filters.NewArgs(filter),
+		list, err := cli.ContainerList(ctx, client.ContainerListOptions{
+			All: true, Limit: maxScannedContainers + 1, Filters: filter,
 		})
 		if err != nil && len(result) > 0 {
 			return nil, errors.New("Docker 容器清单复核中断")
@@ -246,7 +245,7 @@ func (m *Manager) checkDockerStop(ctx context.Context, entries []os.DirEntry, e 
 }
 
 func (r dockerRun) stopped(info containertypes.InspectResponse) bool {
-	if info.ContainerJSONBase == nil || info.ID != r.Container || info.State == nil || info.Config == nil ||
+	if info.ID != r.Container || info.State == nil || info.Config == nil ||
 		info.HostConfig == nil || info.HostConfig.RestartPolicy.Name != containertypes.RestartPolicyDisabled ||
 		strings.TrimPrefix(info.Name, "/") != containerNamePrefix+r.Instance ||
 		info.Config.Labels[containerManagedLabelKey] != containerManagedLabelValue ||

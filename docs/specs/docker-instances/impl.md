@@ -8,7 +8,7 @@
 
 ## 设计要点（详见 ADR-019）
 
-- Worker 经本机 Docker 守护进程（`github.com/docker/docker/client`，FromEnv 自动发现）管容器；CP 不直连 Docker，容器/镜像操作经 gRPC 委托 Worker。
+- Worker 经本机 Docker 守护进程（`github.com/moby/moby/client`，FromEnv 自动发现）管容器；CP 不直连 Docker，容器/镜像操作经 gRPC 委托 Worker。
 - 一个实例 ⇄ 一个容器（命名 `jianmanager-<uuid>`）；`tty=false` + 三路 attach，stdout/stderr 经 `stdcopy` 解复用接终端与日志采集。
 - 工作目录（ADR-010 数据根宿主绝对路径）bind-mount 到容器 `/data`；端口经 `PortBindings` 把容器内端口（MC 约定 25565）发布到 FR-032 端口池分配的宿主端口。
 - docker 模式不叠 daemon wrapper（隔离由 Docker 守护进程提供）；JDK 随镜像提供，不注入宿主 JAVA_HOME。
@@ -21,7 +21,7 @@
 - [x] 本 spec（impl.md + api.md）。
 
 ### 2. dockerStrategy 真实现（worker）
-- [x] `go get github.com/docker/docker/client`（主模块 `github.com/docker/docker`），`go mod tidy`。
+- [x] `go get github.com/moby/moby/client` 与 `github.com/moby/moby/api`，`go mod tidy`。
 - [x] `process/docker.go`：create/start/stop/kill/exec 经 Docker SDK；缺镜像自动拉取（`ensureImage`）。
 - [x] `CommandSpec` 加 `Image`/`PortMappings`；`Instance` 加同字段；`Manager.SetDockerConfig` 透传；`newStrategy` 路由 docker → `dockerStrategy`。
 - [x] 容器输出经 `stdcopy.StdCopy` 解复用路由到 `onOutput`；stdin 经 attach 写入。

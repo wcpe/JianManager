@@ -3,11 +3,12 @@ package process
 import (
 	"context"
 	"errors"
+	"github.com/moby/moby/client"
 	"io"
 	"strings"
 	"testing"
 
-	imagetypes "github.com/docker/docker/api/types/image"
+	imagetypes "github.com/moby/moby/api/types/image"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -23,11 +24,11 @@ type fakeImageClient struct {
 	closeCalled bool
 }
 
-func (f *fakeImageClient) ImageList(_ context.Context, _ imagetypes.ListOptions) ([]imagetypes.Summary, error) {
+func (f *fakeImageClient) ImageList(_ context.Context, _ client.ImageListOptions) ([]imagetypes.Summary, error) {
 	return f.images, f.listErr
 }
 
-func (f *fakeImageClient) ImagePull(_ context.Context, ref string, _ imagetypes.PullOptions) (io.ReadCloser, error) {
+func (f *fakeImageClient) ImagePull(_ context.Context, ref string, _ client.ImagePullOptions) (io.ReadCloser, error) {
 	if f.pullErr != nil {
 		return nil, f.pullErr
 	}
@@ -35,7 +36,7 @@ func (f *fakeImageClient) ImagePull(_ context.Context, ref string, _ imagetypes.
 	return io.NopCloser(strings.NewReader("progress")), nil
 }
 
-func (f *fakeImageClient) ImageRemove(_ context.Context, ref string, _ imagetypes.RemoveOptions) ([]imagetypes.DeleteResponse, error) {
+func (f *fakeImageClient) ImageRemove(_ context.Context, ref string, _ client.ImageRemoveOptions) ([]imagetypes.DeleteResponse, error) {
 	if f.removeErr != nil {
 		return nil, f.removeErr
 	}
