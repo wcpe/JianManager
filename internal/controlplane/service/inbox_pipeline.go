@@ -320,8 +320,8 @@ func (v *inboxView) releases() error {
 				it.State, it.Priority = "unconfirmed", 1
 			}
 		}
-		// 审批人只能看核验结论。校验关联任务的终态不会授予任务详情、跳转或通知访问权。
-		if !found && b.Verification != nil && !mine && !a.IsPlatformAdmin && a.Can("release.read") {
+		// 没有任务读取权限时只看核验结论。校验关联任务的终态不会授予任务详情、跳转或通知访问权。
+		if !found && b.Verification != nil && a.Can("release.read") {
 			var linked model.Task
 			if err := v.db.Select("state").Where("task_id=? AND kind=? AND created_by=?", b.TaskID, TaskKindGitOpsDelivery, b.CreatedBy).Take(&linked).Error; err == nil {
 				found = true

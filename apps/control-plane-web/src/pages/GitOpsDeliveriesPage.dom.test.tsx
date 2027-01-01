@@ -24,7 +24,7 @@ const batch = {
 }
 const targets = [
   { id: 1, batchId: 7, targetId: 31, state: 'failed', currentStep: 'apply', retryCount: 2, lastError: 'WORKER_UNAVAILABLE', createdAt: batch.createdAt, updatedAt: batch.updatedAt },
-  { id: 2, batchId: 7, targetId: 32, state: 'activated', currentStep: 'activate', retryCount: 0, createdAt: batch.createdAt, updatedAt: batch.updatedAt },
+  { id: 2, batchId: 7, targetId: 32, state: 'activated', currentStep: '', servingConfirmed: true, expectedDigest: 'a'.repeat(64), appliedDigest: 'a'.repeat(64), retryCount: 0, createdAt: batch.createdAt, updatedAt: batch.updatedAt },
 ]
 
 function allow(...nodes: string[]) {
@@ -115,7 +115,7 @@ describe('GitOps 发布看板', () => {
     server.use(
       http.get(API('/gitops/deliveries/7'), () => HttpResponse.json({ ...batch, state: 'succeeded' })),
       http.get(API('/gitops/deliveries/7/targets'), () => HttpResponse.json({
-        items: [{ ...targets[1], currentStep: '', expectedDigest: digest, appliedDigest: digest }], total: 1,
+        items: [{ ...targets[1], servingConfirmed: false, currentStep: '', expectedDigest: digest, appliedDigest: digest }], total: 1,
       })),
       http.get(API('/gitops/deliveries/7/events'), () => HttpResponse.json({
         items: [{ id: 4, kind: 'delivery.target_activated', payload: JSON.stringify({ activation: 'disk_written_pending_restart' }) }],
@@ -146,7 +146,7 @@ describe('GitOps 发布看板', () => {
   it('读回尚未生效、多文件都不提供单文件撤管入口', async () => {
     server.use(
       http.get(API('/gitops/deliveries/7/targets'), () => HttpResponse.json({ items: [
-        { ...targets[0], state: 'readback_ok', currentStep: '' }, targets[1],
+        { ...targets[0], state: 'readback_ok', currentStep: '', expectedDigest: 'a'.repeat(64), appliedDigest: 'a'.repeat(64) }, { ...targets[1], servingConfirmed: false },
       ], total: 2 })),
       http.get(API('/gitops/deliveries/7/steps'), () => HttpResponse.json({ items: [
         { id: 2, targetId: 2, name: 'activate', state: 'succeeded', attempt: 1, receipt: 'activated:2' },
@@ -154,8 +154,8 @@ describe('GitOps 发布看板', () => {
     )
     renderWithProviders(<GitOpsDeliveriesPage />, { route: '/gitops/deliveries?deliveryId=7' })
     expect(await screen.findByText(/已核验磁盘内容/)).toBeVisible()
-    await screen.findByText('成功')
-    expect(screen.getByText('已确认生效 1')).toBeVisible()
+    expect(await screen.findByText('运行生效待核验')).toBeVisible()
+    expect(screen.getByText('已确认生效 0')).toBeVisible()
     expect(screen.getByText('仅磁盘核验 1')).toBeVisible()
     expect(screen.queryByRole('button', { name: '撤管预览' })).not.toBeInTheDocument()
   })

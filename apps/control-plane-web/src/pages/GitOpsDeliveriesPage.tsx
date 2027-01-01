@@ -251,18 +251,18 @@ function DeliveryDetail({ id, canWrite, canReclaim }: { id: number; canWrite: bo
   const targetRows = useMemo(() => (targetQ.data?.items ?? []).map(row => {
     if (proof) return { ...row, state: proof.kind }
     if (row.state !== 'activated' && row.state !== 'readback_ok') return row
-    const legacy = !combined && row.state === 'activated' && !row.servingConfirmed && state === 'succeeded'
-    if (unverified || legacy || (state === 'succeeded' && (!row.expectedDigest || row.expectedDigest !== row.appliedDigest))) {
+    const legacy = !combined && row.state === 'activated' && !row.servingConfirmed
+    if (unverified || legacy || (!/^[a-f0-9]{64}$/.test(row.expectedDigest ?? '') || row.expectedDigest !== row.appliedDigest)) {
       return { ...row, state: 'unverified' }
     }
     return row
-  }), [targetQ.data?.items, unverified, proof, combined, state])
+  }), [targetQ.data?.items, unverified, proof, combined])
   const targets = useMemo(() => targetRows.filter(target =>
     (!targetFilter || target.state === targetFilter || !!proof && targetStates.includes(targetFilter as GitOpsDeliveryTargetState)) && (!targetId || String(target.targetId) === targetId)),
   [targetRows, targetFilter, targetId, proof])
   const filteredSteps = (stepsQ.data ?? []).filter(step => targets.some(target => target.id === step.targetId))
     .map(step => targets.some(row => row.id === step.targetId && row.state === 'unverified') && step.name === 'activate' && step.state === 'succeeded' ? { ...step, state: 'unverified', receipt: undefined } : step)
-    .map(step => step.name === 'activate' && targets.some(row => row.id === step.targetId && row.servingConfirmed)
+    .map(step => step.name === 'activate' && targets.some(row => row.id === step.targetId && row.state === 'activated' && row.servingConfirmed)
       ? { ...step, state: 'succeeded', receipt: 'serving_confirmed' } : step)
     .map(step => proof && step.name === 'activate' ? {
       ...step, state: proof.kind === 'runtime_verified' ? 'succeeded' : 'skipped', receipt: proof.kind,

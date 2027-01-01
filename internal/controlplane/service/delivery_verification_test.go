@@ -175,3 +175,34 @@ func TestMissingPreimageCannotProveRuntime(t *testing.T) {
 	require.NoError(t, db.Transaction(func(tx *gorm.DB) error { return saveVerification(tx, b, proof) }))
 	require.ErrorIs(t, db.Transaction(func(tx *gorm.DB) error { return saveVerification(tx, b, proof) }), ErrDeliveryBatchState)
 }
+
+func TestVerifiedPipelineDoesNotExposeTask(t *testing.T) {
+	db := testdb.New(t)
+	now := time.Now()
+	owner := uint(7)
+	digest := strings.Repeat("c", 64)
+	target := model.Instance{Name: "example", UUID: uuid.NewString(), Tags: `["environment:test","namespace:test"]`}
+	require.NoError(t, db.Create(&target).Error)
+	require.NoError(t, db.Create(&model.GroupInstance{GroupID: 3, InstanceID: target.ID}).Error)
+	start := now.Add(-time.Minute)
+	b := model.DeliveryBatch{UUID: uuid.NewString(), CreatedBy: owner, State: model.DeliveryBatchSucceeded, Mode: "auto", ManifestDigest: digest, TaskID: "example", UpdatedAt: now.Add(-2 * time.Minute),
+		Verification: &model.DeliveryVerification{Kind: runtimeVerified, CheckedAt: now, ManifestDigest: digest, Generation: digest, ProcessStartedAt: &start, ObservedMax: 60, FileCount: 1, TargetCount: 1}}
+	require.NoError(t, db.Create(&b).Error)
+	require.NoError(t, db.Create(&model.Task{TaskID: b.TaskID, CreatedBy: owner, Kind: TaskKindGitOpsDelivery, State: model.TaskStateSucceeded}).Error)
+	require.NoError(t, db.Create(&model.DeliveryTarget{BatchID: b.ID, TargetID: target.ID, State: model.DeliveryTargetStateReadbackOK, ExpectedDigest: digest, AppliedDigest: digest}).Error)
+	scope := InboxScope{Access: &UserAccess{UserID: owner, Nodes: map[string]struct{}{"release.read": {}, "instance.read": {}}, AccessibleGroups: map[uint]struct{}{3: {}}}, Auth: NewAuthzService(db)}
+	feed := NewNotificationFeedService(db, NewNotificationService(db), NewAlertService(db))
+	out, e := feed.Inbox(t.Context(), scope, InboxFilter{View: "pipelines"})
+	require.NoError(t, e)
+	require.Len(t, out.Items, 1)
+	item := out.Items[0]
+	require.Equal(t, runtimeVerified, item.State)
+	require.Equal(t, 60, item.MaxPlayers)
+	for _, step := range item.Steps {
+		require.NotContains(t, step.Href, "/tasks")
+	}
+	scope.Access.UserID = 8
+	out, e = feed.Inbox(t.Context(), scope, InboxFilter{View: "pipelines"})
+	require.NoError(t, e)
+	require.Empty(t, out.Items)
+}
