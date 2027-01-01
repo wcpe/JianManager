@@ -202,16 +202,30 @@ func runJmctlInstall(args []string) error {
 	}
 
 	rememberDeployment(result.Root)
+	pathErr := configureInstalledPath(result.Root)
+	if pathErr == nil {
+		result.PathConfigured = true
+	}
 	next := "程序与配置已就位，可使用 cp apply 或 worker apply 注册服务，指定 --dir " + quoteInstallRoot(root)
 	var nextArgs []string
 	if o.apply {
 		if err = lease.materialized(root); err != nil {
 			return fmt.Errorf("%w: 服务登记前无法复核安装根: %w", errPartial, err)
 		}
-		next, nextArgs, err = applyInstallation(root, o.mode, o.worker)
+		next, nextArgs, err = applyInstalledInstallation(root, o.mode, o.worker)
 		if err != nil {
+			if pathErr != nil {
+				return fmt.Errorf("%w: 文件已安装，但 PATH 未更新且服务阶段未完成。PATH: %v。服务: %w", errPartial, pathErr, err)
+			}
 			return fmt.Errorf("%w: 文件已安装，服务阶段未完成，可原位续办。%w", errPartial, err)
 		}
+	}
+	if pathErr != nil {
+		serviceStatus := "未请求服务登记"
+		if o.apply {
+			serviceStatus = "服务已完成"
+		}
+		return fmt.Errorf("%w: 文件已安装，%s，但当前用户 PATH 未更新: %v。请在其他安装操作结束后重试，或手动将安装目录加入 PATH", errPartial, serviceStatus, pathErr)
 	}
 	if o.json {
 		return printJSONValue(struct {
@@ -276,3 +290,5 @@ func applyInstallation(root string, mode InstallMode, worker string) (string, []
 	}
 	return strings.Join(next, "\n"), nextArgs, nil
 }
+
+var applyInstalledInstallation = applyInstallation

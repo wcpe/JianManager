@@ -254,7 +254,9 @@ describe('日志六模块正式行为回归', () => {
     renderWithProviders(<LogsPage />)
     await screen.findByText('原始日志-1')
     await chooseExport('导出所选时间段')
-    fireEvent.change(screen.getByLabelText('开始时间（UTC）'), { target: { value: '2027-01-01T00:00' } })
+    // 固定两个端点，避免默认结束时间随系统时钟跨过测试用的开始时间。
+    fireEvent.change(screen.getByLabelText('开始时间（UTC）'), { target: { value: '2026-10-21T10:01' } })
+    fireEvent.change(screen.getByLabelText('结束时间（UTC）'), { target: { value: '2026-10-21T10:00' } })
     expect(screen.getByRole('button', { name: '导出该时间段' })).toBeDisabled()
     await userEvent.setup().click(screen.getByRole('button', { name: '取消' }))
     expect(exports).toBe(0)

@@ -326,7 +326,9 @@ direct 在更新启动规格后仍需保留旧进程组，核实退出后才能�
 
 托管依据来自目标的受保护服务配置与部署记录，不能由远端请求指定。第一版兼容矩阵如下：V1 CP 与 V1 Worker 支持受管 IPC 和停机流程。V1 CP 与未受管但同版本 Worker 只允许沿旧契约维护并显示未受管，不能宣称支持本机 IPC。旧 CP 与 V1 Worker、V1 CP 与历史旧 Worker 均按历史版本只读处理，除非预检确认两端协议和服务入口达到 V1 最低版本。已标明受管但记录异常时拒绝替换，提示诊断。手动运行、SSH 脚本及原有服务没有受管标记时继续原有行为。普通服务重启仍按第 7 节执行。
 
-安装根工具用于整套管理，节点版本目录的 `bin/jmctl` 用于本机救援。保留未受管节点的[原同步路径](../../../internal/worker/grpc/selfupdate_ops.go)，不得指向安装根。默认不修改系统 PATH。
+安装根工具用于整套管理，节点版本目录的 `bin/jmctl` 用于本机救援。保留未受管节点的[原同步路径](../../../internal/worker/grpc/selfupdate_ops.go)，不得指向安装根。安装成功后只把安装根幂等加入当前用户 PATH，不修改系统 PATH，也不加入节点版本目录。Windows 写入 HKCU 环境变量，Linux 写入当前用户 `~/.profile` 受管理区块。
+
+独立 CLI 安装器与部署程序在读改写 PATH 前独占创建同一用户锁目录。Windows 固定使用 `%LOCALAPPDATA%\JianManager\.jianmanager.path.lock`，Linux 使用 `$HOME/.jianmanager.path.lock`。其他进程持锁时保留已有条目，提示稍后重试。只有成功获取锁的进程负责在完成或出错后释放锁。
 
 ### 8.2 自动识别旧部署
 
