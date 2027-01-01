@@ -100,7 +100,7 @@ export default function WorkspaceCardBody({ instanceId, type, persistTerminal = 
     case 'bot':
       // Bot 段分栏（Bot 表 / 运行概览），列表在卡内滚；overflow-y-auto 兜窄屏堆叠（同 plugins）。
       return (
-        <div className="flex h-full min-h-0 flex-col overflow-y-auto">
+        <div className="@container/bots flex h-full min-h-0 flex-col overflow-y-auto">
           <BotSegment instanceId={instanceId} />
         </div>
       )

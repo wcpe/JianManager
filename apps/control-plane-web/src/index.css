@@ -551,7 +551,8 @@ body {
     overscroll-behavior-y: contain;
   }
 
-  .jm-monitor-viewport > #instance-tabpanel-monitor {
+  .jm-monitor-viewport > [data-split="false"],
+  .jm-monitor-viewport #instance-tabpanel-monitor {
     flex: none;
     overflow: visible;
     overscroll-behavior-y: auto;

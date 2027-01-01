@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { useTranslation } from 'react-i18next'
 import { MoreHorizontal } from 'lucide-react'
@@ -17,7 +17,11 @@ import { InstanceTabSettingsPopover } from './InstanceTabSettingsPopover'
 import { TAB_GROUP, TAB_ICON, TAB_LABEL_KEY, type TabKey } from '@/lib/instances/instance-console-tabs'
 import type { InstanceTabPreferenceMode } from '@/lib/instances/instance-tab-preferences'
 
-interface InstanceTabBarProps {
+export interface InstanceTabBarProps {
+  allTabs?: TabKey[]
+  secondary?: boolean
+  actions?: ReactNode
+  onPaneDrag?: (tab: TabKey, x: number, y: number, phase: 'move' | 'drop' | 'cancel') => boolean
   visibleTabs: TabKey[]
   activeTab: TabKey
   onActiveTabChange: (tab: TabKey) => void
@@ -52,6 +56,10 @@ const CARD_HORIZONTAL_PADDING = 16
  */
 export function InstanceTabBar({
   visibleTabs,
+  allTabs = visibleTabs,
+  secondary = false,
+  actions,
+  onPaneDrag,
   activeTab,
   onActiveTabChange,
   tabOrder,
@@ -80,6 +88,7 @@ export function InstanceTabBar({
   const suppressClickRef = useRef<TabKey | null>(null)
   const ghostRef = useRef<HTMLDivElement>(null)
   const canReorder = !!onTabOrderChange
+  const actionWidth = (canReorder && !secondary ? SETTINGS_RESERVED_WIDTH : 0) + (actions ? (secondary ? 66 : 34) : 0)
   const phone = usePhoneScreen()
   const trackRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
@@ -103,7 +112,7 @@ export function InstanceTabBar({
         })
         return
       }
-      const available = Math.max(0, element.clientWidth - CARD_HORIZONTAL_PADDING - (canReorder ? SETTINGS_RESERVED_WIDTH : 0))
+      const available = Math.max(0, element.clientWidth - CARD_HORIZONTAL_PADDING - actionWidth)
       const widths = new Map<TabKey, number>()
       const widthOf = (tab: TabKey) => {
         const cached = widths.get(tab)
@@ -147,7 +156,7 @@ export function InstanceTabBar({
       window.removeEventListener('resize', compute)
     }
     // orderedKey 覆盖页签集合与顺序变化，宽度变化由 ResizeObserver 补足；切页签不再触发重算。
-  }, [orderedKey, orderedTabs, canReorder, phone])
+  }, [orderedKey, orderedTabs, actionWidth, phone])
 
   const visibleKeys = new Set(overflow.visible)
   const fallbackVisible = orderedTabs.filter((tab) => visibleKeys.has(tab))
@@ -161,7 +170,7 @@ export function InstanceTabBar({
   const displayedSet = new Set(displayedTabs)
   const moreMenuTabs = phone ? orderedTabs : orderedTabs.filter((tab) => !displayedSet.has(tab))
   const remainingDisplayed = drag ? displayedTabs.filter((tab) => tab !== drag.tab) : []
-  const dropBeforeTab = drag && drag.moved && drag.dropIndex < remainingDisplayed.length
+  const dropBeforeTab = drag && drag.moved && drag.dropIndex >= 0 && drag.dropIndex < remainingDisplayed.length
     ? remainingDisplayed[drag.dropIndex]
     : null
   const dropAtEnd = drag && drag.moved && drag.dropIndex >= remainingDisplayed.length
@@ -176,12 +185,15 @@ export function InstanceTabBar({
     const mergedOrder = orderedTabs.map((tab) => (
       displayedSetLocal.has(tab) ? reorderedVisible[cursor++]! : tab
     ))
-    const nonVisibleOrder = tabOrder.filter((tab) => !visibleTabs.includes(tab))
-    onTabOrderChange([...mergedOrder, ...nonVisibleOrder])
+    // 两栏共用偏好，排序仅替换本栏页签原本所在的位置。
+    const fullOrder = [...tabOrder, ...allTabs.filter(tab => !tabOrder.includes(tab))]
+    let index = 0
+    onTabOrderChange(fullOrder.map(tab => visibleTabs.includes(tab) ? mergedOrder[index++]! : tab))
   }
 
   const cancelTabDrag = (pointerId: number) => {
     if (pendingDragRef.current?.pointerId !== pointerId) return
+    onPaneDrag?.(pendingDragRef.current.tab, 0, 0, 'cancel')
     pendingDragRef.current = null
     dragStateRef.current = null
     suppressClickRef.current = null
@@ -210,8 +222,17 @@ export function InstanceTabBar({
     <Card
       ref={barRef}
       role="tablist"
-      aria-label={t('serverConsole.instanceTabs')}
+      aria-label={t(secondary ? 'serverConsole.rightTabs' : 'serverConsole.instanceTabs')}
       onKeyDown={(event) => {
+        if (event.key === 'Escape' && pendingDragRef.current) {
+          const { pointerId, tab } = pendingDragRef.current
+          cancelTabDrag(pointerId)
+          // 指针仍被页签捕获，松开时浏览器会补发一次 click。
+          suppressClickRef.current = tab
+          return
+        }
+        // 分栏菜单和偏好弹层的按键也会冒泡到这里，只响应页签自身的导航。
+        if (!(event.target instanceof HTMLElement) || event.target.getAttribute('role') !== 'tab') return
         if (event.key === 'ArrowRight') {
           event.preventDefault()
           activateSiblingTab(activeTab, 1)
@@ -271,6 +292,7 @@ export function InstanceTabBar({
                 }
                 let dropIndex = 0
                 while (dropIndex < pending.centers.length && event.clientX >= pending.centers[dropIndex]!) dropIndex += 1
+                if (onPaneDrag?.(key, event.clientX, event.clientY, 'move')) dropIndex = -1
                 const current = dragStateRef.current
                 if (!current || current.dropIndex !== dropIndex) {
                   const next: TabDragState = {
@@ -303,7 +325,8 @@ export function InstanceTabBar({
                 }
                 if (pending.active && current) {
                   suppressClickRef.current = key
-                  commitTabDrag(current)
+                  const handled = onPaneDrag?.(key, event.clientX, event.clientY, 'drop')
+                  if (!handled && current.dropIndex >= 0) commitTabDrag(current)
                 }
               }}
               onPointerCancel={(event) => cancelTabDrag(event.pointerId)}
@@ -322,6 +345,7 @@ export function InstanceTabBar({
                 activeTab === key
                   ? 'border-primary text-primary'
                   : 'border-transparent text-muted-foreground hover:bg-accent/60 hover:text-foreground',
+                !phone && canReorder && 'touch-none select-none cursor-grab active:cursor-grabbing',
                 dragging && 'opacity-35 ring-1 ring-primary/40 ring-dashed',
               )}
             >
@@ -345,7 +369,7 @@ export function InstanceTabBar({
                 size="auto"
                 aria-label={t('serverConsole.moreTabs', '更多页签')}
                 title={t('serverConsole.moreTabs', '更多页签')}
-                data-testid="instance-tab-more"
+                data-testid={secondary ? 'instance-side-more' : 'instance-tab-more'}
                 className="flex h-7 items-center gap-0.5 max-sm:size-9 max-sm:justify-center rounded px-1.5 text-[11px] text-muted-foreground hover:bg-accent/60 hover:text-foreground sm:gap-1 sm:px-2"
               >
                 <MoreHorizontal className="size-3.5" />
@@ -373,9 +397,10 @@ export function InstanceTabBar({
             </DropdownMenuContent>
           </DropdownMenu>
         )}
-        {onTabOrderChange && (
+        {actions}
+        {onTabOrderChange && !secondary && (
           <InstanceTabSettingsPopover
-            visibleTabs={visibleTabs}
+            visibleTabs={allTabs}
             activeTab={activeTab}
             tabOrder={tabOrder}
             tabPreferenceMode={tabPreferenceMode}

@@ -51,7 +51,9 @@ import {
   instanceStatusReason,
   summarizeConfigSurface,
 } from '@/lib/instances/instance-settings-summary'
-import { TAB_CARD_TYPE, TAB_KEYS, visibleTabsFor } from '@/lib/instances/instance-console-tabs'
+import { useNarrowWorkspace } from '@/lib/hooks/use-narrow-workspace'
+import { changePane, readSideTabs } from '@/lib/instances/instance-panes'
+import { readActiveTab, TAB_CARD_TYPE, TAB_KEYS, visibleTabsFor } from '@/lib/instances/instance-console-tabs'
 import type { TabKey } from '@/lib/instances/instance-console-tabs'
 import {
   legacyMonitorTabToSection,
@@ -142,9 +144,6 @@ export default function InstanceConsolePage({ instanceId }: InstanceConsolePageP
   )
   const rawTab = searchParams.get('tab')
   const legacySettings = legacySettingsSection(searchParams)
-  const settingsSection = legacySettings ?? readInstanceSettingsSection(searchParams.get('section'), instance?.type)
-  const requestedMonitorSection = legacyMonitorTabToSection(rawTab ?? '', monitorSections) ?? searchParams.get('section')
-  const monitorSection = readMonitorSection(requestedMonitorSection, monitorSections)
   const hasExplicitTab = searchParams.has('tab') || searchParams.has('seg')
   const manualOverviewForCurrentInstance = !hasExplicitTab && location.state && (location.state as { instanceTabManual?: number }).instanceTabManual === instanceId
   const entryPreferences = manualOverviewForCurrentInstance
@@ -158,6 +157,17 @@ export default function InstanceConsolePage({ instanceId }: InstanceConsolePageP
         instanceLastTab: readLastTabForInstance(claimsUserId, instanceId),
       })
     : 'overview'
+
+  const narrow = useNarrowWorkspace()
+  const sideTabs = useMemo(() => narrow ? [] : readSideTabs(searchParams, activeTab, visibleTabs),
+    [activeTab, narrow, searchParams, visibleTabs])
+  const secondary = sideTabs[0]
+  const isOpen = (tab: TabKey) => activeTab === tab || secondary === tab
+  const overviewVisible = isOpen('overview')
+  const sectionFor = (tab: TabKey) => searchParams.get(secondary === tab ? 'sideSection' : 'section')
+  const settingsSection = legacySettings ?? readInstanceSettingsSection(sectionFor('settings'), instance?.type)
+  const requestedMonitorSection = legacyMonitorTabToSection(rawTab ?? '', monitorSections) ?? sectionFor('monitor')
+  const monitorSection = readMonitorSection(requestedMonitorSection, monitorSections)
 
   // 裸实例入口补回显式 tab，避免刷新后偏好再次参与解析；概览保持旧的无 query URL。
   useEffect(() => {
@@ -229,15 +239,15 @@ export default function InstanceConsolePage({ instanceId }: InstanceConsolePageP
 
   // 访问过即保活：渲染期把新激活页签并入集合（React 官方「渲染期间调整状态」模式）。
   const [mountedTabs, setMountedTabs] = useState<TabKey[]>([activeTab])
-  if (!mountedTabs.includes(activeTab)) {
-    setMountedTabs((prev) => (prev.includes(activeTab) ? prev : [...prev, activeTab]))
+  if (!mountedTabs.includes(activeTab) || (secondary && !mountedTabs.includes(secondary))) {
+    setMountedTabs([...new Set([...mountedTabs, activeTab, ...(secondary ? [secondary] : [])])])
   }
   // 实例切换时丢弃上一个实例的插件配置定位请求，避免保活页签串用路径。
   const [configRequest, setConfigRequest] = useState<{ instanceId: number; path: string }>()
   if (configRequest && configRequest.instanceId !== instanceId) setConfigRequest(undefined)
   const { data: nodes = [] } = useNodes({ refetchInterval: 30_000 })
   // 页头与监控页共用一条采样，只在指标趋势分区请求额外的区域快照。
-  const viewingTrends = activeTab === 'monitor' && monitorSection === 'metrics'
+  const viewingTrends = isOpen('monitor') && monitorSection === 'metrics'
   const live = !!instance && !isInstanceProcessStopped(instance.status)
   const { data: lastMetrics } = useInstanceMetrics(
     instanceId, live, viewingTrends && canRequestObservedRegions(profile, instance?.status),
@@ -249,10 +259,10 @@ export default function InstanceConsolePage({ instanceId }: InstanceConsolePageP
   // 注意：实例停机不影响本查询——Worker 仍在跑、VL 数据仍在。
   const [overviewLogTime, setOverviewLogTime] = useState(() => Date.now())
   useEffect(() => {
-    if (activeTab !== 'overview') return
+    if (!overviewVisible) return
     const timer = window.setInterval(() => setOverviewLogTime(Date.now()), 10_000)
     return () => window.clearInterval(timer)
-  }, [activeTab])
+  }, [overviewVisible])
   const overviewLogWindow = useMemo(() => ({
     instanceId,
     limit: 40,
@@ -261,7 +271,7 @@ export default function InstanceConsolePage({ instanceId }: InstanceConsolePageP
   }), [instanceId, overviewLogTime])
   const { data: logFederation, isLoading: logsLoading, isError: logsError } = useLogsFederation(
     overviewLogWindow,
-    { enabled: activeTab === 'overview', refetchInterval: false },
+    { enabled: overviewVisible, refetchInterval: false },
   )
   const logs = useMemo<LogEntry[]>(() => {
     const items = logFederation?.response.items
@@ -357,7 +367,7 @@ export default function InstanceConsolePage({ instanceId }: InstanceConsolePageP
   // 概览只消费指标查询的可用性位；深度 server-state 由健康页独占，避免所有页签都建立全量轮询。
   // 玩家页直接订阅名册缓存，沿用它的总数（包括真实零），不另开聚合请求。
   const roster = useOnlinePlayers({ enabled: false })
-  const backend = live && activeTab === 'players' && profile.mcSemantics && !roster.isError
+  const backend = live && isOpen('players') && profile.mcSemantics && !roster.isError
     ? roster.data?.backends.find((entry) => entry.instanceId === instanceId)
     : undefined
   const rosterCount = backend?.available ? backend.onlineCount : undefined
@@ -372,7 +382,7 @@ export default function InstanceConsolePage({ instanceId }: InstanceConsolePageP
   )
   // 设置页导航徽标复用的配额查询（只在实例存在时启用，未加载不发起请求）。
   const quotaForNav = useInstanceQuota(instance?.id ?? 0, !!instance)
-  const settingsDataEnabled = activeTab === 'settings' && !!instance
+  const settingsDataEnabled = isOpen('settings') && !!instance
   const settingsEnv = useInstanceEnv(instance?.id ?? 0, settingsDataEnabled)
   const settingsConfig = useConfigSurface(instance?.id ?? 0, settingsDataEnabled)
   const settingsVersion = useBinaryVersion(instance?.id ?? 0, settingsDataEnabled)
@@ -483,29 +493,51 @@ export default function InstanceConsolePage({ instanceId }: InstanceConsolePageP
   const runtimeDrift = runtimeDriftOf(instance)
   const overviewLogs = logs
 
-  // 监控二级分区的显式切换：保留其它查询参数，当前分区不重复写历史/导航。
-  // 不在此处使用 hook：本函数在「实例未加载」早退分支之后定义，须遵守 Hooks 调用顺序。
-  const updateMonitorSection = (section: MonitorSectionKey) => {
-    if (section === monitorSection) return
-    const next = new URLSearchParams(searchParams)
-    next.set('tab', 'monitor')
-    next.set('section', section)
-    next.delete('seg')
-    setSearchParams(next, { replace: true })
+  // BrowserRouter 会先写入地址，再异步渲染。连续操作两栏时，后一次操作需保留前一次已写入的选择。
+  const paneLocation = () => {
+    const { pathname, search } = window.location
+    if (pathname !== location.pathname || search === location.search) {
+      return { params: new URLSearchParams(searchParams), primary: activeTab, side: sideTabs }
+    }
+    const params = new URLSearchParams(search)
+    const primary = readActiveTab(params)
+    return { params, primary, side: narrow ? [] : readSideTabs(params, primary, visibleTabs) }
   }
-
-  const setSettingsSection = (section: InstanceSettingsSectionKey) => {
-    const next = new URLSearchParams(searchParams)
-    next.set('tab', 'settings')
-    next.set('section', section)
-    next.delete('seg')
+  const updateSection = (tab: 'settings' | 'monitor', section: string) => {
+    const { params: next, side } = paneLocation()
+    if (side[0] === tab) next.set('sideSection', section)
+    else {
+      next.set('tab', tab)
+      next.set('section', section)
+      next.delete('seg')
+    }
     setSearchParams(next, { replace: true, state: { instanceTabManual: instanceId } })
+  }
+  const updateMonitorSection = (section: MonitorSectionKey) => {
+    if (section !== monitorSection) updateSection('monitor', section)
+  }
+  const setSettingsSection = (section: InstanceSettingsSectionKey) => updateSection('settings', section)
+  const moveTab = (direction: 'left' | 'right' | 'merge', tab?: TabKey) => {
+    const { params, primary, side } = paneLocation()
+    const next = changePane(params, primary, side, visibleTabs, direction, tab)
+    if (tab === 'overview') setOverviewLogTime(Date.now())
+    setSearchParams(next, { state: { instanceTabManual: instanceId } })
   }
 
   const setActiveTab = (tab: TabKey, section?: MonitorSectionKey | 'overview') => {
     if (tab === 'overview') setOverviewLogTime(Date.now())
-    const next = new URLSearchParams(searchParams)
-    if (tab === 'overview') next.delete('tab')
+    const { params: next, primary, side } = paneLocation()
+    if (side.includes(tab)) {
+      const right = changePane(next, primary, side, visibleTabs, 'right', tab)
+      if (section) right.set('sideSection', section)
+      setSearchParams(right, { state: { instanceTabManual: instanceId } })
+      return
+    }
+    if (narrow) {
+      next.delete('side')
+      next.delete('sideSection')
+    }
+    if (tab === 'overview' && !side.length) next.delete('tab')
     else next.set('tab', tab)
     // 离开监控页时清理二级分区参数，避免回到其它页签后 URL 残留。
     // 进入设置页时保留合法分区，缺省时使用设置页的默认分区。
@@ -530,8 +562,8 @@ export default function InstanceConsolePage({ instanceId }: InstanceConsolePageP
   const canInspectProcess = instance.status !== 'DAMAGED' && !provisioning && !rebuilding &&
     (instance.processType === 'daemon' || !!instance.lifecycle || instanceLifecyclePresentation(instance).transitioning)
   const inspectingProcess = processSection
-    ? activeTab === 'monitor' && monitorSection === processSection
-    : activeTab === 'settings' && settingsSection === 'overview'
+    ? isOpen('monitor') && monitorSection === processSection
+    : isOpen('settings') && settingsSection === 'overview'
   const showProcessStatus = () => {
     if (processSection) setActiveTab('monitor', processSection)
     else setActiveTab('settings', 'overview')
@@ -764,6 +796,8 @@ export default function InstanceConsolePage({ instanceId }: InstanceConsolePageP
       visibleTabs={visibleTabs}
       activeTab={activeTab}
       onActiveTabChange={setActiveTab}
+      sideTabs={sideTabs}
+      onMoveTab={narrow ? undefined : moveTab}
       tabPreferenceMode={tabPreferences.mode}
       onFixDefaultTab={(tab) => updateTabPreferences(fixInstanceTab(claimsUserId, tabPreferences, tab))}
       onFollowLastTab={() => updateTabPreferences(followLastInstanceTab(claimsUserId, tabPreferences))}

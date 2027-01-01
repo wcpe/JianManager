@@ -57,7 +57,7 @@ import { InstancePanelFrame } from './InstancePanelFrame'
 import { InstanceMetricCard, type InstanceMetricSeriesMap, type SparklinePoint } from './InstanceMetricCard'
 import { InstanceMetricSettingsPanel } from '@/components/views/instances/InstanceMetricSettingsPanel'
 import { InstanceTaskSummary, LaunchSummary, type InstanceTaskProps } from './InstanceSummary'
-import { InstanceTabBar } from './InstanceTabBar'
+import { InstancePaneLayout, type PaneControls } from './InstancePaneLayout'
 import {
   DEFAULT_INSTANCE_METRIC_PREFERENCES,
   toggleInstanceChartMetric,
@@ -163,7 +163,7 @@ export interface InstanceConsoleInstanceActions {
  * 命名约定：会触发取数的状态（`activeTab` / `mountedTabs`）一律归容器；
  * 纯展示态（指标条折叠、窄视口分支、页签溢出）留本视图，不出现在这里。
  */
-export interface InstanceConsolePageViewProps extends InstanceTaskProps {
+export interface InstanceConsolePageViewProps extends InstanceTaskProps, PaneControls {
   /** 实例详情（页头标题/状态/端口/节点归属，以及操作按钮可用态的派生源）。 */
   instance: InstanceInfo
   /** 节点归属展示信息（缺 `name` 时回落「未知节点」文案）。 */
@@ -235,6 +235,8 @@ export function InstanceConsolePageView({
   mcSemantics,
   visibleTabs,
   activeTab,
+  sideTabs = [],
+  onMoveTab,
   onActiveTabChange,
   tabPreferenceMode = 'follow-last',
   onFixDefaultTab,
@@ -260,11 +262,12 @@ export function InstanceConsolePageView({
   const [metricSettingsOpen, setMetricSettingsOpen] = useState(false)
   // 热缓存中的其他实例也保留在 DOM 中，开关必须只关联当前面板的指标条。
   const metricStripId = useId()
-  // 终端页优先把输出区留给日志。指标仍保留在 DOM 中，默认收起并由用户按需展开，
-  // 这样切换页签或刷新数据不会丢失当前的指标样式配置。
-  const [statusBarState, setStatusBarState] = useState({ instanceId: instance.id, expanded: false })
-  const statusBarExpanded = statusBarState.instanceId === instance.id && statusBarState.expanded
-  // 页签保活缓存：仅当前激活页签随父层更新重渲染，已隐藏页签复用上次节点引用，
+  const stopped = isInstanceProcessStopped(instance.status)
+  // 停机时只显示启动摘要，运行时默认展示图表。每个缓存实例独立保存本次选择。
+  const [statusBarState, setStatusBarState] = useState<{ instanceId: number; stopped: boolean; expanded: boolean }>()
+  const statusBarExpanded = statusBarState?.instanceId === instance.id && statusBarState.stopped === stopped
+    ? statusBarState.expanded : !stopped
+  // 页签保活缓存：仅两栏可见页签随父层更新重渲染，已隐藏页签复用上次节点引用，
   // 避免每次切页都把已访问过的重型页签树重新协调一遍导致卡顿。
   const tabPanelCacheRef = useRef(new Map<TabKey, ReactNode>())
   const tabPanelInstanceRef = useRef(instance.id)
@@ -296,7 +299,6 @@ export function InstanceConsolePageView({
   const failureLabel = instance.importState === 'failed' ? t('importServer.incomplete')
     : operationFailure ? t('instances.lifecycle.lastOperationFailed')
     : runningNotice ? t('instanceOps.runningNotice') : t('serverConsole.lastStartFailed')
-  const stopped = isInstanceProcessStopped(instance.status)
   const richMetricsAvailable = metrics?.probeAvailable ?? false
   const cpu = readInstanceCpu(metrics)
   const { tps, msptMillis, tpsLow, msptHigh } = readTickMetrics(metrics)
@@ -313,7 +315,9 @@ export function InstanceConsolePageView({
   const linkTo = (args: InstanceConsoleLinkArgs) =>
     renderLink ? renderLink(args) : <a href={args.to} className={args.className}>{args.children}</a>
 
-  const activeTabIsTool = isInstanceToolTab(activeTab)
+  const secondary = sideTabs[0]
+  const activeTabIsTool = isInstanceToolTab(activeTab) || !!secondary
+  const inlineIdentity = !stopped && !showLifecycleBanner
   const visible = metricPreferences.visible
   const memory = metrics?.memoryMb
   const brief = [
@@ -352,7 +356,7 @@ export function InstanceConsolePageView({
           // 终端输出的虚拟列表会按全部日志高度撑开外层（远程实测超过 50,000px），
           // 输出区自身就没有滚动余量，底部命令栏也会被路由壳裁掉。
           activeTabIsTool && 'min-h-0 flex-1 overflow-hidden',
-          activeTab === 'monitor' && 'jm-monitor-viewport',
+          activeTab === 'monitor' && !secondary && 'jm-monitor-viewport',
         )}
       >
         {startFailReason && (
@@ -423,9 +427,11 @@ export function InstanceConsolePageView({
               }}
               className={cn('@container min-w-0 flex-none gap-0 px-2.5 py-1.5 sm:px-3', instanceStatusGlowClass(instance.status))}
             >
-              <div className="flex min-w-0 items-center gap-2 max-sm:min-h-10 max-sm:gap-1">
+              <div data-testid={!stopped && statusBarExpanded ? 'instance-runtime-summary' : undefined}
+                className={cn('min-w-0', inlineIdentity && '@5xl:flex @5xl:items-center @5xl:gap-3')}>
+              <div className={cn('flex min-w-0 items-center gap-2 max-sm:min-h-10 max-sm:gap-1', inlineIdentity && '@5xl:contents')}>
                 {!phone && badge}
-                <h1 title={instance.name} className={cn('min-w-0 flex-1 text-base font-semibold tracking-tight lg:text-lg', statusBarExpanded ? '[overflow-wrap:anywhere]' : 'truncate max-sm:line-clamp-2 max-sm:whitespace-normal max-sm:leading-5 max-sm:[overflow-wrap:anywhere]')}>
+                <h1 title={instance.name} className={cn('min-w-0 flex-1 text-base font-semibold tracking-tight lg:text-lg', inlineIdentity && '@5xl:max-w-[20%] @5xl:flex-none @5xl:text-base', 'truncate max-sm:line-clamp-2 max-sm:whitespace-normal max-sm:leading-5 max-sm:[overflow-wrap:anywhere]')}>
                   {instance.name}
                 </h1>
                 {alertCount > 0 && (
@@ -440,7 +446,7 @@ export function InstanceConsolePageView({
                     <span aria-hidden className="lg:hidden">{alertCount}</span>
                   </button>
                 )}
-                <div data-testid="instance-operate-actions" className="ml-auto flex h-9 shrink-0 items-center gap-1 self-center max-sm:[&_button]:min-h-9 max-sm:[&_button]:min-w-9">
+                <div data-testid="instance-operate-actions" className="order-last ml-auto flex h-9 shrink-0 items-center gap-1 self-center max-sm:[&_button]:min-h-9 max-sm:[&_button]:min-w-9">
                   {showStart && (
                     <Button size="sm" className="h-7 gap-1 px-2 text-xs" aria-label={t('instances.start')} disabled={provisioning || !canOperate} data-testid="instance-operate-start" title={!canOperate ? t('permissions.operateDenied') : provisioning ? t('instances.provisioningBlocked') : t('instances.start')} onClick={actions.start}>
                       <Play className="size-3.5" />
@@ -516,21 +522,26 @@ export function InstanceConsolePageView({
                     aria-expanded={statusBarExpanded} aria-controls={metricStripId}
                     aria-label={toggleLabel} title={toggleLabel} data-testid="instance-metric-toggle"
                     className="h-8 gap-1.5 px-2 text-xs"
-                    onClick={() => setStatusBarState({ instanceId: instance.id, expanded: !statusBarExpanded })}
+                    onClick={() => setStatusBarState({ instanceId: instance.id, stopped, expanded: !statusBarExpanded })}
                   >
                     {statusBarExpanded ? <ChevronUp className="size-4" /> : <ChevronDown className="size-4" />}
                     <span className="hidden sm:inline">{toggleLabel}</span>
                   </Button>
                 </div>
               </div>
-              <div className="flex min-w-0 flex-wrap items-center gap-x-3 text-xs">
+              <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 text-xs">
                 <div className="flex h-8 min-w-0 flex-1 items-center gap-1.5 whitespace-nowrap text-muted-foreground @3xl:flex-none">
                   {phone && badge}
                   <span className="max-w-32 truncate" title={node?.name}>{node?.name ?? t('console.unknownNode', { id: instance.nodeId })}</span>
                   <span className="font-mono tabular-nums">:{instance.serverPort || '—'}</span>
+                  {statusBarExpanded && !stopped && (
+                    <span className="shrink-0 font-mono tabular-nums" title={t('instanceOps.pid')}>
+                      PID {instance.pid && instance.pid > 0 ? instance.pid : '—'}
+                    </span>
+                  )}
                   {!stopped && !showLifecycleBanner && (
                     <>
-                      <span className="tabular-nums max-[359px]:hidden">{formatUptime(metrics?.uptimeSeconds)}</span>
+                      <span className="tabular-nums max-[479px]:hidden">{formatUptime(metrics?.uptimeSeconds)}</span>
                       <span className="hidden @lg:contents">
                         <MetricSourceChips metrics={metrics ?? {}} compact className="shrink-0 border-transparent bg-muted/50 px-1.5 py-0 text-[10px]" />
                         {showProbeChip && <ProbeMissingChip />}
@@ -547,7 +558,7 @@ export function InstanceConsolePageView({
                     </button>
                   )}
                 </div>
-                <div className={cn(
+                <div hidden={statusBarExpanded && !showLifecycleBanner} className={cn(
                   'order-3 h-8 w-full min-w-0 items-center @3xl:order-2 @3xl:w-auto @3xl:flex-1',
                   statusBarExpanded && !showLifecycleBanner ? 'hidden' : 'flex',
                 )}>
@@ -577,36 +588,18 @@ export function InstanceConsolePageView({
                   <InstanceTaskSummary task={task} taskState={taskState} link={linkTo} />
                 </div>
               </div>
+              </div>
               <div
                 id={metricStripId}
                 hidden={!statusBarExpanded}
-                className="mt-1.5 max-h-[min(34dvh,22rem)] space-y-3 overflow-y-auto overscroll-contain border-t pt-2"
+                className="mt-1 max-h-[min(32dvh,20rem)] space-y-2 overflow-y-auto overscroll-contain border-t pt-1.5"
               >
                 {showLifecycleBanner && <p className="break-words text-xs text-status-warning">{lifecycleDetail}</p>}
                 {stopped ? <LaunchSummary instance={instance} /> : (
-                  <dl data-testid="instance-runtime-summary" aria-label={t('instanceOps.runningTitle', '运行配置')}
-                    className="grid grid-cols-2 gap-x-3 gap-y-2 text-xs sm:grid-cols-3 xl:grid-cols-6">
-                    <div>
-                      <dt className="text-muted-foreground">{t('instanceOps.pid', '进程 PID')}</dt>
-                      <dd className="mt-0.5 font-mono font-medium tabular-nums">{instance.pid && instance.pid > 0 ? instance.pid : '—'}</dd>
-                    </div>
-                    <div>
-                      <dt className="text-muted-foreground">{t('instanceOps.gamePort', '游戏端口')}</dt>
-                      <dd className="mt-0.5 font-mono font-medium tabular-nums">:{instance.serverPort || '—'}</dd>
-                    </div>
-                    {brief.map(([label, value]) => (
-                      <div key={label}>
-                        <dt className="text-muted-foreground">{label}</dt>
-                        <dd className="mt-0.5 font-mono font-medium tabular-nums">{value}</dd>
-                      </div>
-                    ))}
-                  </dl>
-                )}
-                {!stopped && <div
+                <div
                   data-testid="instance-metric-strip"
                   title={t('serverConsole.metricRightClickHint', '右键设置样式')}
-                  hidden={!statusBarExpanded}
-                  className="order-2 grid w-full min-w-0 grid-cols-2 items-stretch gap-1.5 sm:grid-cols-3 lg:grid-cols-4 xl:flex-1 xl:grid-cols-[repeat(auto-fit,minmax(84px,1fr))]"
+                  className="grid w-full min-w-0 grid-cols-2 items-stretch gap-1.5 sm:grid-cols-3 @min-[760px]:grid-cols-[repeat(auto-fit,minmax(112px,1fr))] [@media(max-height:640px)]:flex [@media(max-height:640px)]:overflow-x-auto [@media(max-height:640px)]:[&>*]:min-w-28"
                 >
                   {metricPreferences.visible.tps && mcSemantics && (
                     <InstanceMetricCard
@@ -683,7 +676,8 @@ export function InstanceConsolePageView({
                       testId="instance-metric-card-network"
                     />
                   )}
-                </div>}
+                </div>
+                )}
               </div>
             </Card>
           </PopoverAnchor>
@@ -709,7 +703,9 @@ export function InstanceConsolePageView({
           </PopoverContent>
         </Popover>
 
-        <InstanceTabBar
+        <InstancePaneLayout
+          sideTabs={sideTabs}
+          onMoveTab={onMoveTab}
           visibleTabs={visibleTabs}
           activeTab={activeTab}
           onActiveTabChange={onActiveTabChange}
@@ -718,7 +714,7 @@ export function InstanceConsolePageView({
           tabPreferenceMode={tabPreferenceMode}
           onFixDefaultTab={onFixDefaultTab}
           onFollowLastTab={onFollowLastTab}
-        />
+        >
 
         {/* 页签 keep-alive：访问过的页签全部保持挂载，非活跃者 Activity 隐藏——
             DOM/本地状态（终端缓冲、文件树展开态、未保存草稿）保留，轮询自动暂停。
@@ -726,7 +722,7 @@ export function InstanceConsolePageView({
 ：仅渲染画像可见 Tab（实例加载后画像可能收窄，须过滤掉残留的旧 mounted 项）。 */}
         {/* eslint-disable react-hooks/refs -- 页签保活缓存按需在渲染期写入并复用上次节点引用，属 keep-alive 的刻意实现 */}
         {mountedTabs.filter((tab) => visibleTabs.includes(tab)).map((tab) => {
-          const active = tab === activeTab
+          const active = tab === activeTab || tab === secondary
           const cache = tabPanelCacheRef.current
           if (active || !cache.has(tab)) cache.set(tab, renderTabPanel(tab))
           const cardLikeTab = isInstanceToolTab(tab)
@@ -744,9 +740,13 @@ export function InstanceConsolePageView({
                 data-testid={isResourceTab ? 'instance-resource-panel' : undefined}
                 className={cn(
                   'flex min-w-0 flex-col',
+                  secondary && 'row-start-2',
+                  secondary && !cardLikeTab && 'rounded-md border bg-card',
+                  secondary && (tab === secondary ? 'col-start-2' : 'col-start-1'),
+                  secondary && !cardLikeTab && 'p-2',
                   active ? (cardLikeTab ? 'min-h-0 flex-1' : 'min-h-0') : 'hidden',
                   // 监控分区按内容自然排版，整个页签共享一个滚动区。
-                  tab === 'monitor'
+                  tab === 'monitor' || (secondary && !cardLikeTab)
                     ? 'overflow-y-auto overscroll-y-contain'
                     : isResourceTab || cardLikeTab ? 'overflow-hidden' : 'overflow-visible',
                 )}
@@ -757,6 +757,7 @@ export function InstanceConsolePageView({
           )
         })}
         {/* eslint-enable react-hooks/refs */}
+        </InstancePaneLayout>
       </div>
 
 
@@ -892,7 +893,7 @@ export const InstanceConsoleOverviewPanel = memo(function InstanceConsoleOvervie
   return (
     // 概览按内容自然撑开，不再用 flex-1/绝对定位把右栏锁在首屏剩余高度内：
     // 动态与告警、最近日志有多少展示多少，由外层页签滚动承载，避免内部再截断。
-    <div className="flex min-w-0 flex-col gap-3">
+    <div className="@container/overview flex min-w-0 flex-col gap-3">
       {/* 探针缺失横幅是世界语义专属：非 MC 实例（proxy/generic/beacon）本不该有
           ServerProbe，横幅只会误导；与顶栏 showProbeChip 的 mcSemantics 门控保持一致。
 
@@ -906,9 +907,9 @@ export const InstanceConsoleOverviewPanel = memo(function InstanceConsoleOvervie
         </Alert>
       )}
 
-      {/* 仅在 xl（1280px）以上分栏：1024/768 内容区通常还要扣除侧栏，概览保持单列，
+      {/* 仅按实际可用宽度分栏，概览在双栏或窄屏下保持单列，
           避免图表、日志和动态栏被压成不可读的窄列。 */}
-      <div data-testid="instance-overview-layout" className="grid min-w-0 items-start gap-2 xl:grid-cols-[minmax(0,1.45fr)_minmax(0,1fr)] xl:gap-3">
+      <div data-testid="instance-overview-layout" className="grid min-w-0 items-start gap-2 @min-[940px]/overview:grid-cols-[minmax(0,1.45fr)_minmax(0,1fr)] @min-[940px]/overview:gap-3">
         <div className="flex min-w-0 flex-col gap-3">
           <InstancePanelFrame
             title={mcSemantics ? `${t('serverConsole.tps')} / ${t('serverConsole.mspt')}` : t('instanceOps.resourceTrend')}

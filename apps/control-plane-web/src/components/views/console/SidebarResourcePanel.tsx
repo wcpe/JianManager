@@ -181,6 +181,7 @@ import {
   type SidebarFlatLine,
   type SortMode,
 } from '@/lib/console/sidebar-sections'
+import { useSidebarDragScroll } from './use-sidebar-drag-scroll'
 import { useVirtualRows } from '@/lib/shared/virtual-list'
 import { INSTANCE_KIND_LABEL_KEY, instanceKindOf } from '@/lib/instances/instance-kind'
 import {
@@ -1318,6 +1319,8 @@ export function SidebarResourcePanel({
     sizes: rowSizes,
   })
 
+  useSidebarDragScroll(containerRef, draggingId != null || draggingGroupId != null || freeDrag != null)
+
   // 切换目录或缩小结果集时不能沿用深层列表的滚动偏移。
   useLayoutEffect(() => {
     const el = containerRef.current
@@ -1804,8 +1807,12 @@ export function SidebarResourcePanel({
           <div key={mode + ':' + (currentFolder?.id ?? 'root')} style={{ height: totalSize }}
             className="motion-safe:animate-[jm-page-in_140ms_ease-out]">
             <div style={{ height: range.before }} />
-            {visibleLines.map(renderLine)}
-            {pinnedDraggedLine && renderLine(pinnedDraggedLine)}
+            {/* 拖出虚拟窗口后仍在同一组 key 中保留源节点，避免重挂导致浏览器取消拖拽。 */}
+            {(pinnedDraggedLine ? [...visibleLines, pinnedDraggedLine] : visibleLines).map((line) => (
+              <div key={line.key} className={line === pinnedDraggedLine ? 'pointer-events-none absolute -left-[9999px] top-0' : 'contents'}>
+                {renderLine(line)}
+              </div>
+            ))}
             <div style={{ height: range.after }} />
           </div>
         )}
