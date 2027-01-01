@@ -42,9 +42,10 @@ type ToolContent struct {
 
 // ToolDeps 工具调用依赖的 CP 服务（禁止在此复制策略）。
 type ToolDeps struct {
-	TestLeases *service.TestLeaseService
-	Instance   *service.InstanceService
-	Node       *service.NodeService
+	ProbeUpdate *service.ProbeUpdateService
+	TestLeases  *service.TestLeaseService
+	Instance    *service.InstanceService
+	Node        *service.NodeService
 	// LogCoord 是日志联邦查询协调器（实例日志的真源在 Worker 的 VL 里）。
 	//
 	// 历史：这里原先是 *service.LogService（读 CP `logs` 表）。那张表正在废弃——

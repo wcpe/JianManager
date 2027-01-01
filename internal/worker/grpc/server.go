@@ -112,7 +112,8 @@ type Server struct {
 
 	// 插件桥（ServerProbe 反向 WS）。
 	// bridge 提供「实例 UUID→探针会话」表与下发能力；为 nil 表示本节点未启用插件桥。由 SetPluginBridge 注入。
-	bridge *ws.PluginBridgeServer
+	bridge           *ws.PluginBridgeServer
+	proxyProbeWrites sync.Map // 每个正在变更身份的实例只允许一个写入者。
 	// 同一连接的监控请求共享一次只读回退，避免慢探针阻塞写出时产生无界积压。
 	observedRegionReads sync.Map // ws.ProbeCommandSession → *observedRegionRead
 

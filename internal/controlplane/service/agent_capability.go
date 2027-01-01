@@ -616,7 +616,11 @@ func init() {
 		AgentActionConfigDiscover, AgentActionConfigRead, AgentActionConfigCrossCheck,
 		AgentActionConfigVersions, AgentActionConfigDiff,
 	)
-	registerAgentInstanceActions(AgentCapabilityPluginRead, AgentOperationRead, AgentActionPluginList)
+	registerAgentInstanceActions(AgentCapabilityPluginRead, AgentOperationRead, AgentActionPluginList, AgentActionProxyProbeStatus)
+	agentActionCatalog[AgentActionProxyProbeEnroll] = AgentActionDescriptor{
+		Action: AgentActionProxyProbeEnroll, V2Capability: AgentCapabilityPluginWrite, ResourceType: AgentResourceInstance,
+		Operation: AgentOperationWrite, RequiresConfirm: true, ConfirmField: "confirmInstanceName", Summary: "接入或补发已有代理的探针身份",
+	}
 	registerAgentInstanceActions(AgentCapabilityFileWrite, AgentOperationWrite,
 		AgentActionFileWriteText, AgentActionFileRename, AgentActionFileChmod,
 	)

@@ -85,6 +85,7 @@ var approvalRequiredActions = map[string]string{
 	"file_chmod":  "修改实例内文件权限（可能授予执行权限）",
 	// 插件部署、启停与删除会加载或卸载可执行代码，必须与替换制品同等审批。
 	"plugin_deploy_from_asset": "从制品部署插件（加载可执行代码）",
+	"probe_proxy_enroll":       "向已有代理下发实例级探针身份",
 	"plugin_toggle":            "启用或禁用实例插件（改变待加载代码）",
 	"plugin_delete":            "删除实例插件（不可恢复并改变加载内容）",
 	// 密钥明文揭示属于高危凭据流出，必须走审批与一次性消费。

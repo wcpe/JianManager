@@ -93,7 +93,7 @@ func leaseGuarded(name string) bool {
 		"instance_binary_upgrade", "instance_binary_rollback", "instance_send_command", "instance_snapshot_create", "instance_snapshot_rollback",
 		"registration_create", "registration_delete", "file_write_text", "file_rename", "file_chmod", "file_delete", "file_rollback",
 		"file_issue_transfer_ticket", "config_write_text", "config_write_fields", "config_rollback", "plugin_deploy_from_asset",
-		"plugin_toggle", "plugin_delete", "probe_diagnose", "gitops_topology_apply":
+		"plugin_toggle", "plugin_delete", "probe_proxy_enroll", "probe_diagnose", "gitops_topology_apply":
 		return true
 	}
 	return false

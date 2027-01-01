@@ -1,6 +1,7 @@
 package service
 
 import (
+	"crypto/rand"
 	"fmt"
 	"strings"
 	"time"
@@ -39,8 +40,10 @@ func (s *PluginBridgeService) IssueToken(instanceUUID string) (string, error) {
 	claims := jwt.MapClaims{
 		"instanceId": instanceUUID,
 		"scope":      PluginBridgeScope,
-		"exp":        now.Add(pluginBridgeTokenTTL).Unix(),
-		"iat":        now.Unix(),
+		// 同一秒内显式补发也应产生独立的凭据。
+		"jti": rand.Text(),
+		"exp": now.Add(pluginBridgeTokenTTL).Unix(),
+		"iat": now.Unix(),
 	}
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
 	signed, err := token.SignedString([]byte(s.jwtSecret))

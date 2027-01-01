@@ -30,6 +30,7 @@ import (
 // 用依赖结构而不是让 executor 直接持有全部服务：executor 的职责是「认领+收尾」，
 // 领域知识应当只在装配层出现。
 type ApprovalAdapterDeps struct {
+	ProbeUpdate   *ProbeUpdateService
 	Instance      *InstanceService
 	Node          *NodeService
 	File          *FileService
@@ -624,6 +625,9 @@ func RegisterApprovalAdapters(ex *ApprovalExecutor, d ApprovalAdapterDeps) []str
 		})
 	}
 
+	if d.ProbeUpdate != nil && d.Agent != nil {
+		reg(ex, "probe_proxy_enroll", d.confirmedAdapter(AgentActionProxyProbeEnroll))
+	}
 	// 返回仍未注册的 action：装配层应把它当成待办信号。
 	var missing []string
 	for _, action := range ApprovalRequiredActionNames() {
