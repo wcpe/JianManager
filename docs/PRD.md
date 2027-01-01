@@ -731,6 +731,7 @@ git show origin/master:docs/PRD.md | grep -c '^| FR-XXX |'   # >0 ⇒ 只能标�
 | FR-625 | 运维侧栏支持桌面和手机按文件夹浏览、跨目录搜索及组内自然排序，保留个人手排和置顶 [指南](wiki/console.md) | — | ✅ 已交付 |
 | FR-626 | 在关于页集中展示版本和开源协议，精简侧栏底部并区分实例实时状态与历史记录 [指南](wiki/platform.md#关于) | — | ✅ 已交付 |
 | FR-628 | 实例工作区支持拖动页签分栏、两侧独立切换与合并，运行指标默认展开并可收起 [规格](specs/instance-console-redesign/spec.md) | — | ✅ 已交付 |
+| FR-629 | 按优先级汇总个人待办并关联审批、异步任务和发布回执 [规格](specs/operations-inbox/spec.md) | P0 | ✅ 已交付 |
 
 ### 范围外（后续版本，暂不纳入 V1）
 

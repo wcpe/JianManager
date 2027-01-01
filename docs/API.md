@@ -3522,14 +3522,14 @@ FR-597。平台管理员选择目录版本编号，提交 `{nodeId:number}`。�
 ### POST /api/v1/tasks/:taskId/cancel
 - **描述**: 强制停止任务（FR-227）。**Worker 任务真中断**：pending（Worker 未起）或节点离线 → 直接置 `canceled`；running 在线 → 置 `cancelRequested=true`，经心跳 `HeartbeatResponse.cancel_task_ids` 下发，Worker 取消执行 context（中断下载 + 清理临时文件）后回报 `canceled` 终态。**CP 本地制品迁移任务**（FR-348，`kind=artifact_migrate/nodeId=0`）直接置 `canceled`，迁移循环在处理下一条制品前读取任务状态并退出，不再触碰后续制品
 - **关联 FR**: FR-227, FR-348
-- **权限**: 所有认证用户（仅自己发起的；平台管理员不限）；越权/不存在 404
-- **错误**: 已终态 → 409 `ALREADY_TERMINAL`
+- **权限**: 需要 `task.read` 和 `task.manage`。非管理员只能操作本人任务，令牌受实例和节点范围限制。越权或不存在返回 404
+- **错误**: 已结束返回 409 `ALREADY_TERMINAL`。审批执行和 GitOps 交付必须由所属流程控制，返回 409 `WORKFLOW_TASK`
 - **响应**: `{ "message": "已请求停止" }`
 
 ### GET /api/v1/notifications
 - **描述**: 当前用户的站内信列表（倒序）。
 - **关联 FR**: FR-183
-- **权限**: 所有认证用户（仅自己的）
+- **权限**: `notification.read`（仅自己的）
 - **Query**: `?unread=true&limit=50`（`unread=true` 仅未读）
 - **响应**: `[{ id, userId, level, title, body, taskId, readAt, createdAt }]`
   - `level`: `info` / `success` / `warning` / `error`；`readAt` 缺省=未读
@@ -3537,31 +3537,43 @@ FR-597。平台管理员选择目录版本编号，提交 `{nodeId:number}`。�
 ### GET /api/v1/notifications/unread-count
 - **描述**: 当前用户未读站内信数量（用于角标）。
 - **关联 FR**: FR-183
-- **权限**: 所有认证用户
+- **权限**: `notification.read`
 - **响应**: `{ "unread": 3 }`
 
 ### POST /api/v1/notifications/:id/read
 - **描述**: 标记一条站内信为已读（已读幂等返回成功）。
 - **关联 FR**: FR-183
-- **权限**: 所有认证用户（仅自己的）
+- **权限**: `notification.read`（仅自己的）
 - **错误码**: `404 NOT_FOUND`（不存在或非本人）
 
 ### POST /api/v1/notifications/read-all
 - **描述**: 标记当前用户全部未读站内信为已读。
 - **关联 FR**: FR-183
-- **权限**: 所有认证用户
+- **权限**: `notification.read`
 - **响应**: `{ "updated": 5 }`
 
-## 统一通知中心（FR-216，见 ADR-048）
+## 消息与任务
 
-> 站内信（定向消息）+ 告警事件（系统警报）**合并为一条只读通知流**：页眉单铃铛 + 通知中心页消费。
-> **视图聚合不新建表**——查询时把 `notifications`（按当前用户）+ `alert_events`（全局，与既有 `/alerts` 可见性一致）合并；`source` 判别（`message`/`alert`）、级别统一到四档（告警 `warn→warning`、`critical→error`）。
-> 标记已读下推到各源既有语义（站内信按本人、告警全局）。既有 `/notifications/*`、`/alerts/*` 端点与写入源保留不动。
+登录后通过人类会话访问。控制面按权限、目标组、申请人及审批资格裁剪数据。汇总失败返回 503，客户端显示状态未知。摘要与列表不提供原始日志、命令、路径、冻结参数或凭据。
+
+| 接口 | 行为 |
+|---|---|
+| GET `/api/v1/inbox` | 默认 `view=summary`，返回 `pending`、`urgent`、`active`、`incidents`、`healthKnown`、可选提醒标识 `signal` 和个人 `preferences`。摘要不含明细 |
+| GET `/api/v1/inbox?view=todo` | 也可选 `active`、`all`、`unread`、`updates`、`archive`、`pipelines`。可按 `environment`、`instance`、`priority`、`kind`、`key` 过滤。返回总数和可选条目，页码从 1 起，默认每页 30，最多 100 |
+| POST `/api/v1/inbox/mark` | 单个 `{key,version,archived}`，版本不符、不可见或归档待办时返回 409，成功返回 204 |
+| POST `/api/v1/inbox/batch` | 同结构数组，每批 1 至 100 项，事务提交 |
+| POST `/api/v1/inbox/preferences` | `{muteTasks,muteSuccess,muteAlerts,quietUntil}`，截止时间为 RFC3339 或空，最长 24 小时。仅影响普通动态预览 |
+
+审批与交付沿用现有接口。状态改变后，管理台刷新待办、任务和批次。审批页展示原有交付范围、制品锁与重启提示。
+
+## 统一通知中心（原始记录）
+
+> 站内信按收件人查询，告警为运维事件。新阅读操作只影响当前用户。团队认领、恢复与阅读分开处理。
 
 ### GET /api/v1/notifications/feed
 - **描述**: 统一通知流分页列表（站内信 + 告警合并，按发生时间倒序）。
 - **关联 FR**: FR-216
-- **权限**: 所有认证用户（消息按本人、告警面向全体）
+- **权限**: 站内信需要 `notification.read`，告警需要 `alert.read` 或 `alert.manage` 并按目标范围过滤
 - **Query**: `?source=message|alert`（空=全部）、`unread=true`（仅未读）、`keyword=`（标题/正文模糊）、`page=1`、`pageSize=50`
 - **响应**: `{ "items": [{ source, id, level, title, body, read, createdAt, taskId?, triggerType?, acknowledged?, resolved? }], "total": 12 }`
   - `source`: `message`（站内信）/ `alert`（告警事件）；`level`: `info`/`success`/`warning`/`error`（统一枚举）
@@ -3569,21 +3581,21 @@ FR-597。平台管理员选择目录版本编号，提交 `{nodeId:number}`。�
   - `total` = 两源命中数之和（两源不重叠，不去重）
 
 ### GET /api/v1/notifications/feed/unread-count
-- **描述**: 统一未读数（当前用户未读站内信 + 全局未读告警），用于页眉角标。
+- **描述**: 统一未读数（当前用户未读站内信 + 本人未读告警），供原始记录使用。
 - **关联 FR**: FR-216
-- **权限**: 所有认证用户
+- **权限**: 按各来源的读取权限与目标范围过滤
 - **响应**: `{ "unread": 5 }`
 
 ### POST /api/v1/notifications/feed/read-all
-- **描述**: 全部标记已读（当前用户站内信 + 全局告警）。
+- **描述**: 全部标记已读（当前用户站内信 + 本人可读告警）。
 - **关联 FR**: FR-216
-- **权限**: 所有认证用户
+- **权限**: 按各来源的读取权限与目标范围过滤
 - **响应**: `{ "updated": 7 }`
 
 ### POST /api/v1/notifications/feed/:source/:id/read
-- **描述**: 标记单条通知为已读。`:source` = `message`（下推站内信，按本人归属）/ `alert`（下推告警，全局）。
+- **描述**: 标记单条通知为已读。`:source` = `message`（下推站内信，按本人归属）/ `alert`（下推告警，按本人）。
 - **关联 FR**: FR-216
-- **权限**: 所有认证用户（message 仅本人）
+- **权限**: 按各来源的读取权限与目标范围过滤（message 仅本人）
 - **响应**: `{ "message": "已标记已读" }`
 - **错误码**: `400 INVALID_REQUEST`（source 非法）；`404 NOT_FOUND`（message 不存在或非本人）
 
