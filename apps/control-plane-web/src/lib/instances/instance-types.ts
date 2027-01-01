@@ -6,7 +6,16 @@
  */
 import type { InstanceCapabilityProfile } from './capabilities'
 
+export interface InstanceLabels {
+  deployment: 'development' | 'production' | ''
+  purpose: 'development' | 'production' | 'simulation' | 'unbound' | 'conflict'
+  environment: string
+  namespace: string
+  conflict: boolean
+}
+
 export interface InstanceInfo {
+  labels?: InstanceLabels
   id: number
   uuid: string
   nodeId: number

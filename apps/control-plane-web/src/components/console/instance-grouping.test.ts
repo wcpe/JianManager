@@ -61,7 +61,7 @@ describe('collectInstanceFilterOptions', () => {
     expect(envOf(imported)).toBe('dev')
     expect(freeTagsOf(imported)).toEqual([])
     expect(collectInstanceFilterOptions([imported, native])).toEqual({
-      envOptions: ['prod'],
+      envOptions: ['dev', 'prod'],
       tagOptions: ['environment:dev', 'namespace:dev'],
     })
   })

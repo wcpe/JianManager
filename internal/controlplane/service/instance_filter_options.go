@@ -86,9 +86,10 @@ func filterInstanceTags(q *gorm.DB, env, tag string) *gorm.DB {
 	if q.Name() == "mysql" {
 		const elements = `JSON_TABLE(` + safeTags + `, '$[*]' COLUMNS (pos FOR ORDINALITY, item TEXT PATH '$')) AS jt`
 		if env != "" {
-			q = q.Where(`(SELECT CAST(TRIM(SUBSTR(TRIM(jt.item), 5)) AS BINARY) FROM `+elements+`
-				WHERE CAST(LEFT(TRIM(jt.item), 4) AS BINARY) = 'env:' AND TRIM(SUBSTR(TRIM(jt.item), 5)) <> ''
-				ORDER BY jt.pos LIMIT 1) = ?`, env)
+			q = q.Where(`(SELECT CAST(TRIM(SUBSTR(TRIM(jt.item), CASE WHEN LEFT(TRIM(jt.item),4)='env:' THEN 5 ELSE 13 END)) AS BINARY) FROM `+elements+`
+				WHERE (CAST(LEFT(TRIM(jt.item),4) AS BINARY)='env:' AND TRIM(SUBSTR(TRIM(jt.item),5))<>'')
+				OR (CAST(LEFT(TRIM(jt.item),12) AS BINARY)='environment:' AND TRIM(SUBSTR(TRIM(jt.item),13))<>'')
+				ORDER BY CASE WHEN LEFT(TRIM(jt.item),4)='env:' THEN 0 ELSE 1 END, jt.pos LIMIT 1) = ?`, env)
 		}
 		if tag != "" {
 			q = q.Where(`JSON_CONTAINS(`+safeTags+`, JSON_QUOTE(?))`, tag)
@@ -97,9 +98,10 @@ func filterInstanceTags(q *gorm.DB, env, tag string) *gorm.DB {
 	}
 	const elements = `json_each(` + safeTags + `) AS jt`
 	if env != "" {
-		q = q.Where(`(SELECT trim(substr(trim(jt.value), 5)) FROM `+elements+`
-			WHERE jt.type = 'text' AND substr(trim(jt.value), 1, 4) = 'env:' AND trim(substr(trim(jt.value), 5)) <> ''
-			ORDER BY jt.key LIMIT 1) = ?`, env)
+		q = q.Where(`(SELECT trim(substr(trim(jt.value), CASE WHEN substr(trim(jt.value),1,4)='env:' THEN 5 ELSE 13 END)) FROM `+elements+`
+			WHERE jt.type='text' AND ((substr(trim(jt.value),1,4)='env:' AND trim(substr(trim(jt.value),5))<>'')
+				OR (substr(trim(jt.value),1,12)='environment:' AND trim(substr(trim(jt.value),13))<>''))
+				ORDER BY CASE WHEN substr(trim(jt.value),1,4)='env:' THEN 0 ELSE 1 END,jt.key LIMIT 1) = ?`, env)
 	}
 	if tag != "" {
 		q = q.Where(`EXISTS (SELECT 1 FROM `+elements+` WHERE jt.type = 'text' AND trim(jt.value) = ?)`, tag)

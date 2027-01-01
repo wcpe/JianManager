@@ -3,7 +3,6 @@ package service
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/json"
 	"fmt"
 	"github.com/wcpe/JianManager/internal/controlplane/model"
 	"gorm.io/gorm"
@@ -107,7 +106,7 @@ func (v *inboxView) loadInstances() error {
 		return err
 	}
 	var rows []model.Instance
-	q := v.db.Select("id,name,tags,status,updated_at,lifecycle_revision")
+	q := v.db.Select("id,uuid,name,tags,status,updated_at,lifecycle_revision")
 	if restricted {
 		q = q.Where("id IN ?", ids)
 	}
@@ -139,22 +138,16 @@ func (v *inboxView) loadInstances() error {
 		if !v.Auth.deployment.accepts(&r) {
 			continue
 		}
-		var tags []string
-		_ = json.Unmarshal([]byte(r.Tags), &tags)
-		env := ""
-		for _, tag := range tags {
-			switch tag {
-			case "environment:prod", "environment:dev", "environment:test", "environment:gateway":
-				env = strings.TrimPrefix(tag, "environment:")
-			}
-		}
+		env := model.EnvFromTags(model.ParseTags(r.Tags))
 		if productionInstance(&r) {
 			env = "prod"
 		}
 		v.env[r.ID] = env
 		if r.Status == model.InstanceStatusCrashed && v.Access.Can("instance.read") {
 			p := 1
-			if env == "prod" || env == "gateway" {
+			if v.Auth.deployment.simulated(&r) {
+				p = 2
+			} else if env == "prod" || env == "gateway" {
 				p = 0
 			} else if env == "test" || env == "dev" {
 				p = 2

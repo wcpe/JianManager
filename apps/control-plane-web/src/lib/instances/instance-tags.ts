@@ -3,7 +3,7 @@
  *
  * 环境维度复用 Tags 字段、以 `env:` 前缀写入——该前缀与后端 `model.EnvTagPrefix` 一致，
  * 是**跨端协议**而非展示细节；`region:` / `zone:` 同理与后端 beacon 同步约定一致。
- * 三个保留前缀由本模块统一声明，`instance-grouping.ts` 再导出，保持单一真源。
+ * 保留前缀由本模块统一声明，`instance-grouping.ts` 再导出，保持单一真源。
  */
 
 /** 环境标签前缀（`env:prod`）。 */
@@ -14,19 +14,29 @@ export const REGION_TAG_PREFIX = 'region:'
 export const ZONE_TAG_PREFIX = 'zone:'
 
 /** 自由标签编辑时需原样保留的维度前缀（环境由弹窗的独立选择器接管）。 */
-export const LOCKED_TAG_PREFIXES = [REGION_TAG_PREFIX, ZONE_TAG_PREFIX] as const
+export const LOCKED_TAG_PREFIXES = [
+  REGION_TAG_PREFIX, ZONE_TAG_PREFIX, 'environment:', 'namespace:', 'deployment:', 'purpose:',
+] as const
 
 /** 全部保留维度前缀：编辑标签时不允许被自由标签编辑抹掉。 */
-export const RESERVED_TAG_PREFIXES = [ENV_TAG_PREFIX, REGION_TAG_PREFIX, ZONE_TAG_PREFIX] as const
+export const RESERVED_TAG_PREFIXES = [ENV_TAG_PREFIX, ...LOCKED_TAG_PREFIXES] as const
 
-/** 是否为需要原样保留的 region:/zone: 标签。 */
+function prefixOf(tag: string) {
+  return tag.trim().toLowerCase().replace(/\s+:/, ':')
+}
+
+export function hasRouteBinding(tags: readonly string[]): boolean {
+  return tags.some((tag) => /^(environment|namespace):/.test(prefixOf(tag)))
+}
+
+/** 受控标签不能交给自由标签编辑器。 */
 export function isLockedTag(tag: string): boolean {
-  return LOCKED_TAG_PREFIXES.some((prefix) => tag.startsWith(prefix))
+  return LOCKED_TAG_PREFIXES.some((prefix) => prefixOf(tag).startsWith(prefix))
 }
 
 /** 是否为保留维度标签（env:/region:/zone:）。 */
 export function isReservedTag(tag: string): boolean {
-  return RESERVED_TAG_PREFIXES.some((prefix) => tag.startsWith(prefix))
+  return RESERVED_TAG_PREFIXES.some((prefix) => prefixOf(tag).startsWith(prefix))
 }
 
 /** 标签分区结果：环境值、保留维度标签、自由标签。 */
@@ -111,5 +121,8 @@ export function lockedTagsOf(tags: readonly string[]): string[] {
 export function mergeEditedTags(originalTags: readonly string[], editedTags: readonly string[]): string[] {
   const original = partitionInstanceTags(originalTags)
   const edited = partitionInstanceTags(editedTags)
+  if (hasRouteBinding(original.locked)) {
+    return [...originalTags.filter(isReservedTag), ...edited.free]
+  }
   return composeInstanceTags({ env: edited.env, locked: original.locked, free: edited.free })
 }

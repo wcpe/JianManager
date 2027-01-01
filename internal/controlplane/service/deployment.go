@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/wcpe/JianManager/internal/controlplane/gitops"
 	"github.com/wcpe/JianManager/internal/controlplane/model"
 	"github.com/wcpe/JianManager/internal/platform/gitopsconfig"
@@ -29,6 +30,7 @@ var ErrPlaneMismatch = errors.New("面板身份、实例环境或传输设置不
 var ErrTestProof = errors.New("缺少可信的测试验收回执，或回执已失效")
 
 type Deployment struct {
+	simulations  map[string]struct{}
 	Role         string `json:"role"`
 	PublicKey    string `json:"publicKey,omitempty"`
 	Trusted      bool   `json:"trusted"`
@@ -51,11 +53,21 @@ func PlaneRole(configured string, dev, secure bool) (string, error) {
 
 // A random installation identity is held in a private file; only its digest is in SQL.
 // No private signing or login key is sent to nodes or exported in a test receipt.
-func PinDeployment(db *gorm.DB, role, filename, trusted string, secure bool) (*Deployment, error) {
+func PinDeployment(db *gorm.DB, role, filename, trusted string, secure bool, simulated ...string) (*Deployment, error) {
 	if _, e := PlaneRole(role, false, secure); e != nil || role == "" {
 		return nil, ErrPlaneMismatch
 	}
-	d := &Deployment{Role: role, SecureWorker: secure}
+	d := &Deployment{Role: role, SecureWorker: secure, simulations: make(map[string]struct{}, len(simulated))}
+	for _, id := range simulated {
+		u, err := uuid.Parse(id)
+		if role != DevelopmentPlane || err != nil || u == uuid.Nil || u.String() != id {
+			return nil, ErrPlaneMismatch
+		}
+		if _, exists := d.simulations[id]; exists {
+			return nil, ErrPlaneMismatch
+		}
+		d.simulations[id] = struct{}{}
+	}
 	if trusted != "" {
 		pub, e := base64.StdEncoding.Strict().DecodeString(trusted)
 		if role != ProductionPlane || e != nil || len(pub) != ed25519.PublicKeySize {
@@ -73,16 +85,28 @@ func PinDeployment(db *gorm.DB, role, filename, trusted string, secure bool) (*D
 	if !empty && pin.Role != role {
 		return nil, ErrPlaneMismatch
 	}
+	matched := 0
 	if db.Migrator().HasTable(&model.Instance{}) {
 		var instances []model.Instance
-		if err := db.Select("name,tags").Find(&instances).Error; err != nil {
+		// 已删除的实例不再授权，也不能让原本有效的安装在下一次重启时失效。
+		q := db.Select("uuid,tags,deleted_at")
+		if len(simulated) > 0 {
+			q = q.Unscoped().Where("deleted_at IS NULL OR uuid IN ?", simulated)
+		}
+		if err := q.Find(&instances).Error; err != nil {
 			return nil, err
 		}
 		for j := range instances {
-			if !d.accepts(&instances[j]) {
+			if d.simulated(&instances[j]) {
+				matched++
+			}
+			if !instances[j].DeletedAt.Valid && !d.accepts(&instances[j]) {
 				return nil, ErrPlaneMismatch
 			}
 		}
+	}
+	if matched != len(d.simulations) {
+		return nil, ErrPlaneMismatch
 	}
 	info, e := os.Lstat(filename)
 	if errors.Is(e, os.ErrNotExist) && empty {
@@ -220,22 +244,25 @@ func (d *Deployment) accepts(i *model.Instance) bool {
 	if d == nil {
 		return true
 	}
-	if productionInstance(i) && d.Role != ProductionPlane {
+	l := classifyTarget(i)
+	if l.conflict {
 		return false
 	}
-	if d.Role == ProductionPlane {
-		name := strings.ToLower(i.Name)
-		if strings.HasPrefix(name, "test-") || strings.HasPrefix(name, "dev-") || strings.HasPrefix(name, "gateway-") {
-			return false
+	switch d.Role {
+	case DevelopmentPlane:
+		if _, pinned := d.simulations[i.UUID]; pinned {
+			return d.simulated(i)
 		}
-		for _, tag := range model.ParseTags(i.Tags) {
-			k, v, ok := strings.Cut(strings.ToLower(strings.TrimSpace(tag)), ":")
-			if ok && (k == "namespace" || k == "environment" || k == "env") && strings.TrimSpace(v) != "prod" && strings.TrimSpace(v) != "production" {
+		return !l.production
+	case ProductionPlane:
+		for _, v := range []string{l.environment, l.namespace, l.alias} {
+			if v != "" && v != "prod" && v != "production" {
 				return false
 			}
 		}
+		return true
 	}
-	return true
+	return false
 }
 func (s *AuthzService) SetDeployment(d *Deployment)    { s.deployment = d }
 func (s *InstanceService) SetDeployment(d *Deployment) { s.deployment = d }
@@ -244,7 +271,7 @@ func (s *AuthzService) deploymentAccess(id uint) (bool, error) {
 		return true, nil
 	}
 	var i model.Instance
-	if err := s.db.Select("name,tags").First(&i, id).Error; err != nil {
+	if err := s.db.Select("uuid,tags").First(&i, id).Error; err != nil {
 		return false, err
 	}
 	return s.deployment.accepts(&i), nil

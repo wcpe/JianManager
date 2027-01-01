@@ -64,7 +64,7 @@ func (s *InstanceService) updateStoppedPorts(inst *model.Instance, f UpdateInsta
 		return err
 	}
 	// 心跳可能在生命周期锁外纠正状态，写入时再确认一次。
-	result := s.db.Model(inst).Where("node_id = ? AND status = ? AND COALESCE(p_id,0) = 0 AND COALESCE(runtime_drift_pid,0) = 0", inst.NodeID, model.InstanceStatusStopped).Updates(updates)
+	result := s.instanceUpdateQuery(inst, f).Where("node_id = ? AND status = ? AND COALESCE(p_id,0) = 0 AND COALESCE(runtime_drift_pid,0) = 0", inst.NodeID, model.InstanceStatusStopped).Updates(updates)
 	if result.Error != nil {
 		return fmt.Errorf("更新实例端口失败: %w", result.Error)
 	}

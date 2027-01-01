@@ -356,9 +356,11 @@ func TestGuideProductionProtectsUnassignedImports(t *testing.T) {
 	current, e := svc.GetByID(id)
 	require.NoError(t, e)
 	require.ErrorIs(t, batch.delegateBatchOne(InstanceBatchRequest{Action: InstanceBatchStart}, current), ErrProductionConfirmation)
+	require.True(t, d.protects(&model.Instance{Name: "test-demo"}))
+	require.False(t, d.accepts(&model.Instance{Name: "sample", Tags: `["env:test"]`}))
 	for _, create := range []func(CreateInstanceRequest) (*model.Instance, error){svc.Create, svc.CreateManual} {
 		_, err := create(CreateInstanceRequest{Name: "test-demo"})
-		require.ErrorIs(t, err, ErrPlaneMismatch)
+		require.ErrorIs(t, err, ErrStartCommandRequired)
 	}
 	var count int64
 	require.NoError(t, db.Model(&model.Instance{}).Where("name=?", "test-demo").Count(&count).Error)

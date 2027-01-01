@@ -186,7 +186,7 @@ func TestDeskProductionControl(t *testing.T) {
 	require.ErrorIs(t, instance.Kill(1), ErrProductionConfirmation)
 	require.ErrorIs(t, instance.SendCommand(1, "/minecraft:stop"), ErrProductionConfirmation)
 	for _, a := range []InstanceBatchAction{InstanceBatchStop, InstanceBatchStart, InstanceBatchRestart, InstanceBatchKill, InstanceBatchCommand} {
-		e := NewInstanceBatchService(s.db, nil).delegateBatchOne(InstanceBatchRequest{Action: a, Command: "end"}, &model.Instance{Name: "prod-server"})
+		e := NewInstanceBatchService(s.db, nil).delegateBatchOne(InstanceBatchRequest{Action: a, Command: "end"}, &model.Instance{Name: "sample", Tags: `["environment:prod","namespace:prod"]`})
 		require.ErrorIs(t, e, ErrProductionConfirmation)
 	}
 	for _, cmd := range []string{"STOP", "velocity shutdown", "/bukkit:reload", "say hello\nstop", "/restart"} {

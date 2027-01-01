@@ -20,11 +20,12 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@jianmanager/ui/components/select'
-import { ENV_TAG_PREFIX } from '@/lib/instances/instance-tags'
+import type { InstanceLabels } from '@/lib/instances/instance-types'
+import { ENV_TAG_PREFIX, hasRouteBinding, isReservedTag } from '@/lib/instances/instance-tags'
 
 /** 内置环境维度选项（复用 Tags 的 env: 约定）。无环境用哨兵值。 */
 const ENV_NONE = '__none__'
-const ENV_VALUES = ['dev', 'test', 'prod']
+const ENV_VALUES = ['dev', 'test', 'gateway', 'prod']
 
 /** 
  * 实例标签编辑器：环境维度（dev/test/prod，单选，写为 `env:` 前缀标签）
@@ -36,6 +37,7 @@ const ENV_VALUES = ['dev', 'test', 'prod']
  */
 export interface InstanceTagsDialogProps {
   /** 实例展示名（标题用）。 */
+  labels?: InstanceLabels
   instanceName: string
   /** 当前标签集合（含 env: 环境标签 + 自由标签）。 */
   tags: string[]
@@ -51,6 +53,7 @@ export interface InstanceTagsDialogProps {
 
 export default function InstanceTagsDialog({
   instanceName,
+  labels,
   tags,
   lockedTags = [],
   saving = false,
@@ -65,6 +68,17 @@ export default function InstanceTagsDialog({
   const [freeTags, setFreeTags] = useState<string[]>(tags.filter((tg) => !tg.startsWith(ENV_TAG_PREFIX)))
   const [draft, setDraft] = useState('')
 
+  const bound = hasRouteBinding(lockedTags) || !!labels?.namespace || labels?.purpose === 'simulation'
+  const visibleLocked = labels ? lockedTags.filter((tag) => !hasRouteBinding([tag])) : lockedTags
+  const options = ENV_VALUES.filter((item) => {
+    if (labels?.deployment === 'production') return item === 'prod'
+    return labels?.deployment !== 'development' || item !== 'prod'
+  })
+  const rejected = isReservedTag(draft) && (
+    bound || !draft.trim().startsWith(ENV_TAG_PREFIX) ||
+    !options.includes(draft.trim().slice(ENV_TAG_PREFIX.length))
+  )
+
   // 保存和「添加」对草稿做同样的归一化，手机上直接点保存也不会丢掉最后一个标签。
   const mergeDraft = () => {
     const value = draft.trim()
@@ -75,6 +89,7 @@ export default function InstanceTagsDialog({
   }
 
   const addDraft = () => {
+    if (rejected) return
     const next = mergeDraft()
     setEnv(next.env)
     setFreeTags(next.tags)
@@ -91,7 +106,7 @@ export default function InstanceTagsDialog({
 
   const submit = (e: FormEvent) => {
     e.preventDefault()
-    if (saving) return
+    if (saving || rejected) return
     const next = mergeDraft()
     const merged = next.env === ENV_NONE ? next.tags : [`${ENV_TAG_PREFIX}${next.env}`, ...next.tags]
     void onSave(merged).then((ok) => {
@@ -107,7 +122,23 @@ export default function InstanceTagsDialog({
         </DialogHeader>
         <form onSubmit={submit} className="flex min-h-0 flex-1 flex-col">
           <ScrollableDialogBody className="space-y-4">
-            <div>
+            {labels && (
+              <div className="rounded-md border bg-muted/30 p-3 text-sm">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-muted-foreground">{t('grouping.purpose')}</span>
+                  <Badge variant="secondary">{t(`grouping.purpose_${labels.purpose}`)}</Badge>
+                </div>
+                {bound && (
+                  <dl className="mt-2 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1">
+                    <dt className="text-muted-foreground">{t('grouping.environment')}</dt>
+                    <dd className="break-all text-right font-mono">{labels.environment || '—'}</dd>
+                    <dt className="text-muted-foreground">{t('grouping.namespace')}</dt>
+                    <dd className="break-all text-right font-mono">{labels.namespace || '—'}</dd>
+                  </dl>
+                )}
+              </div>
+            )}
+            {!bound && <div>
               <label className="text-sm font-medium">{t('grouping.environment')}</label>
               <Select value={env} onValueChange={setEnv}>
                 <SelectTrigger aria-label={t('grouping.environment')} className="w-full mt-1">
@@ -115,20 +146,20 @@ export default function InstanceTagsDialog({
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value={ENV_NONE}>{t('grouping.envNone')}</SelectItem>
-                  {ENV_VALUES.map((e) => (
+                  {options.map((e) => (
                     <SelectItem key={e} value={e}>
                       {t(`grouping.env_${e}`, { defaultValue: e })}
                     </SelectItem>
                   ))}
                 </SelectContent>
               </Select>
-            </div>
+            </div>}
 
-            {lockedTags.length > 0 && (
+            {visibleLocked.length > 0 && (
               <div>
                 <label className="text-sm font-medium">{t('grouping.preservedTags')}</label>
                 <div className="mt-1 flex flex-wrap gap-1" data-testid="tags-dialog-locked">
-                  {lockedTags.map((tg) => (
+                  {visibleLocked.map((tg) => (
                     <Badge key={tg} variant="outline" className="font-normal text-muted-foreground">
                       {tg}
                     </Badge>
@@ -169,10 +200,11 @@ export default function InstanceTagsDialog({
                   aria-label={t('grouping.freeTags')}
                   className="min-w-0 flex-1 rounded-md border bg-background px-3 py-2 text-sm"
                 />
-                <Button type="button" variant="outline" onClick={addDraft}>
+                <Button type="button" variant="outline" onClick={addDraft} disabled={rejected}>
                   {t('grouping.addTag')}
                 </Button>
               </div>
+              {rejected && <p role="alert" className="mt-1 text-xs text-destructive">{t('grouping.reservedTag')}</p>}
             </div>
           </ScrollableDialogBody>
 
@@ -182,7 +214,7 @@ export default function InstanceTagsDialog({
             </Button>
             <Button
               type="submit"
-              disabled={saving}
+              disabled={saving || rejected}
             >
               {saving ? t('common.saving') : t('common.save')}
             </Button>

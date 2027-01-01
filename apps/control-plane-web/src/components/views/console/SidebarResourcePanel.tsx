@@ -221,7 +221,9 @@ function environmentDisplayOf(raw: string, translate: (key: string) => string): 
 /** 自由标签可能与本地化后的环境名称相同，去重后再截取，给其他标签留出位置。 */
 function displayTagsOf(inst: InstanceInfo | undefined, translate: (key: string) => string) {
   const environment = inst ? envOf(inst) : ''
-  const environmentLabel = environmentDisplayOf(environment, translate)
+  const environmentLabel = inst?.labels?.purpose === 'simulation'
+    ? translate('grouping.purpose_simulation')
+    : environmentDisplayOf(environment, translate)
   const tags = new Set(inst ? freeTagsOf(inst) : [])
   tags.delete('')
   tags.delete(environmentLabel)
@@ -511,6 +513,7 @@ export function SidebarResourcePanel({
     id: number
     name: string
     tags: string[]
+    labels?: InstanceInfo['labels']
   } | null>(null)
   const [tagsSaving, setTagsSaving] = useState(false)
   /** 生命周期操作二次确认目标（启停重启先弹 DangerConfirm，确认后才调用 action）。 */
@@ -1367,7 +1370,7 @@ export function SidebarResourcePanel({
         if (!actions.canWrite) return
         const inst = row.kind === 'instance' ? row.inst : undefined
         if (!inst) return
-        setTagsTarget({ id: inst.id, name: inst.name, tags: parseTags(inst.tags) })
+        setTagsTarget({ id: inst.id, name: inst.name, labels: inst.labels, tags: parseTags(inst.tags) })
       },
       onRequestLifecycle: (row, op) => {
         const inst = row.kind === 'instance' ? row.inst : undefined
@@ -1827,6 +1830,7 @@ export function SidebarResourcePanel({
       {tagsTarget && (
         <InstanceTagsDialog
           instanceName={tagsTarget.name}
+          labels={tagsTarget.labels}
           tags={editableTagsOf(tagsTarget.tags)}
           lockedTags={lockedTagsOf(tagsTarget.tags)}
           saving={tagsSaving}

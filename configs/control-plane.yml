@@ -5,6 +5,9 @@ server:
   dev_mode: true
   # 开发测试与正式面板必须分别初始化数据根和数据库。正式面板使用 production、关闭开发模式并启用节点 TLS。
   deployment: development
+  # 仅开发面板可填写使用 prod 路由的演练实例 UUID。默认不接收任何生产目标。
+  # 对应实例必须同时有 environment:prod 和 namespace:prod。这里不填实例名。
+  simulated_prod_instances: []
   # 正式面板只配可信测试公钥。留空时拒绝晋级。
   test_verify_key: ""
 

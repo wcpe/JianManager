@@ -190,11 +190,13 @@ const (
 
 // Instance 实例。
 type Instance struct {
-	ID     uint         `gorm:"primaryKey" json:"id"`
-	UUID   string       `gorm:"type:char(36);uniqueIndex;not null" json:"uuid"`
-	NodeID uint         `gorm:"not null;index" json:"nodeId"`
-	Name   string       `gorm:"type:varchar(128);not null;index" json:"name"`
-	Type   InstanceType `gorm:"type:varchar(64);not null" json:"type"`
+	// Labels 由部署配置和路由标签得出，不持久化，也不接受实例编辑接口写入。
+	Labels *InstanceLabels `gorm:"-" json:"labels,omitempty"`
+	ID     uint            `gorm:"primaryKey" json:"id"`
+	UUID   string          `gorm:"type:char(36);uniqueIndex;not null" json:"uuid"`
+	NodeID uint            `gorm:"not null;index" json:"nodeId"`
+	Name   string          `gorm:"type:varchar(128);not null;index" json:"name"`
+	Type   InstanceType    `gorm:"type:varchar(64);not null" json:"type"`
 	// Kind 服务端类别：plugin / proxy / binary。空值=旧数据，读时经 KindOrInfer 回退。
 	Kind        InstanceKind   `gorm:"type:varchar(16);default:'';index" json:"kind"`
 	Role        InstanceRole   `gorm:"type:varchar(16);default:universal;index" json:"role"`

@@ -309,7 +309,7 @@ export default function InstancesPage() {
   const [manageProxy, setManageProxy] = useState<{ id: number; name: string } | null>(null)
   const [cloneTarget, setCloneTarget] = useState<{ id: number; name: string } | null>(null)
   const [editConfigTarget, setEditConfigTarget] = useState<InstanceInfo | null>(null)
-  const [tagsTarget, setTagsTarget] = useState<{ id: number; name: string; tags: string[] } | null>(null)
+  const [tagsTarget, setTagsTarget] = useState<{ id: number; name: string; tags: string[]; labels?: InstanceInfo['labels'] } | null>(null)
   // 资源限额编辑目标：携带启动方式与当前限额回填。
   const [limitsTarget, setLimitsTarget] = useState<{
     id: number
@@ -779,7 +779,7 @@ export default function InstancesPage() {
       onStop: () => setOperation({ inst, op: 'stop' }),
       onRestart: () => setOperation({ inst, op: 'restart' }),
       onKill: () => setOperation({ inst, op: 'kill' }),
-      onTags: () => setTagsTarget({ ...target, tags: parseTags(inst.tags) }),
+      onTags: () => setTagsTarget({ ...target, labels: inst.labels, tags: parseTags(inst.tags) }),
       onEditConfig: () => setEditConfigTarget(inst),
       onLimits: () => setLimitsTarget({
         ...target, processType: inst.processType, cpuLimit: inst.cpuLimit ?? 0,
@@ -1443,6 +1443,7 @@ export default function InstancesPage() {
             instanceId={tagsTarget.id}
             instanceName={tagsTarget.name}
             tags={tagsTarget.tags}
+            labels={tagsTarget.labels}
             onClose={() => setTagsTarget(null)}
           />
         )}
