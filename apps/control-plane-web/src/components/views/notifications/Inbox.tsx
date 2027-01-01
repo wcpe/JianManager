@@ -90,7 +90,7 @@ export function Entry({ item: source, members, compact, pipeline, close }: { ite
       </ol>}
     </div>
     <div className="ml-11 mt-2 flex flex-wrap items-center gap-2">
-      <span className={cn('text-xs', item.state === 'failed' || item.priority === 0 ? 'text-danger-ink' : item.state === 'activated' || item.state === 'resolved' ? 'text-success-ink' : item.priority === 1 || item.state === 'pending_restart' ? 'text-warning-ink' : 'text-muted-foreground')}>{status(item.state)}</span>
+      <span className={cn('text-xs', item.state === 'failed' || item.priority === 0 ? 'text-danger-ink' : item.state === 'runtime_verified' || item.state === 'activated' || item.state === 'resolved' ? 'text-success-ink' : item.priority === 1 || item.state === 'pending_restart' ? 'text-warning-ink' : 'text-muted-foreground')}>{status(item.state)}{item.state === 'runtime_verified' && !!item.observedMax && ` · ${t('gitOpsDeliveries.observedMax', { value: item.observedMax })}`}</span>
       {!compact && !item.running && duration > 0 && ['activated','failed','succeeded','resolved','pending_restart'].includes(item.state) &&
         <span className="text-xs tabular-nums text-muted-foreground">{t('inbox.elapsed', { seconds: duration })}</span>}
       {!compact && <Button size="sm" variant="ghost" className="h-7 px-2 text-xs" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>{t('inbox.timeline')}<ChevronDown className={cn('size-3', expanded && 'rotate-180')} /></Button>}

@@ -41,7 +41,7 @@ export const releasePreviewHandlers = [
   })),
   get('deliveries', (_, params) => list([batch], params)),
   get('deliveries/:id', id => id === batch.id ? batch : undefined),
-  get('deliveries/:id/targets', () => ({ items: [{ id: 1, targetId: 7, state: 'readback_ok', retryCount: 0 }], total: 1 })),
+  get('deliveries/:id/targets', () => ({ items: [{ id: 1, targetId: 7, state: 'readback_ok', retryCount: 0, expectedDigest: 'a'.repeat(64), appliedDigest: 'a'.repeat(64) }], total: 1 })),
   get('deliveries/:id/steps', () => ({ items: ['prepare', 'apply', 'readback', 'activate'].map((name, index) => ({
     id: index + 1, targetId: 1, name, state: index === 3 ? 'skipped' : 'succeeded', attempt: 1,
     receipt: index === 3 ? 'disk_written_pending_restart:2' : index === 1 ? 'written:0,unchanged:2' : '',

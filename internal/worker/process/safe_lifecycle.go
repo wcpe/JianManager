@@ -182,3 +182,36 @@ func (d *daemonStrategy) issueSafeStop(ctx context.Context, req *workerpb.SafeSt
 	}
 	return nil
 }
+
+// InspectVelocity 在同一实例操作锁内核对守护进程的两份凭据。节点重连或 Java 重启时不能复用旧观测。
+func (m *Manager) InspectVelocity(ctx context.Context, target *workerpb.SafeLifecycleTarget,
+	observe func(context.Context, int, string, int) (*workerpb.VelocityObservation, error)) (*workerpb.SafeLifecycleReceipt, error) {
+	inst, e := m.lockInstanceOperationContext(ctx, target.GetInstanceUuid())
+	if e != nil {
+		return nil, e
+	}
+	defer inst.operationMu.Unlock()
+	before, e := m.safeReceipt(inst, target)
+	if e != nil || before.State != string(StateRunning) {
+		return nil, ErrSafeStopBlocked
+	}
+	file := daemon.NewPIDFile(daemon.PIDFileName(m.pidDir, target.InstanceUuid))
+	rec, e := file.ReadRecord()
+	if e != nil || rec.JavaPID <= 0 || rec.JavaRunID != before.ProcessId || rec.InstanceUUID != target.InstanceUuid {
+		return nil, ErrSafeStopBlocked
+	}
+	observation, e := observe(ctx, rec.JavaPID, rec.WorkDir, int(target.ServerPort))
+	if e != nil || observation == nil {
+		return nil, ErrSafeStopBlocked
+	}
+	current, e := file.ReadRecord()
+	if e != nil || *current != *rec {
+		return nil, ErrSafeStopBlocked
+	}
+	after, e := m.safeReceipt(inst, target)
+	if e != nil || after.ProcessId != before.ProcessId || after.State != before.State || ctx.Err() != nil {
+		return nil, ErrSafeStopBlocked
+	}
+	after.Velocity = observation
+	return after, nil
+}

@@ -1933,6 +1933,12 @@ Velocity 代理使用 `PUT` 和请求体 `{"versionId":12,"managedVelocity":true
 
 仅接受 test、dev 已确认的 `instance_git` 新批次。原有工作区和实例读写权限全部适用。现场字节、实例代次、来源或旧绑定不符时停止，旧基准保持不变。成功返回原受管编号及新的来源信息，漂移状态重置为 `unknown`。此请求不写配置文件、不创建交付批次。
 
+### 交付结果与运行证据
+
+交付批次的只读可选字段 `verification` 包含 `kind`、`checkedAt`、`manifestDigest`、`targetCount`、`fileCount`。历史核对 `historical_readback` 和被替代 `superseded` 附带 `evidenceBatches`。运行值核验 `runtime_verified` 附带进程代次摘要 `generation`、启动时间 `processStartedAt` 及状态查询值 `observedMax`。收件箱和管线沿用这些状态，实测状态附带 `observedMax`。原始批次的 `succeeded` 只表明交付执行结束，目标和步骤保留原执行事实。禁止据此推断运行状态。
+
+待审且未执行的票据撤回、驳回或过期后批次为 `cancelled`、任务为 `canceled`、目标和步骤为 `skipped`。历史错误通知在原行纠正，保留已读时间。
+
 ### GitOps 历史清单回退（FR-605，P7）
 
 在 test 环境为单台 Velocity 交付受管 `velocity.toml` 时，可同时替换一个已安装的插件。使用 `GET /api/v1/gitops/manifests/:id/jar-options` 查询当前申请人的可选单插件锁。申请人调用 `POST /api/v1/gitops/deliveries`，在原有 `manifestId,targetIds,idempotencyKey` 之外提交 `mode="approval"`、`jarLockId` 和 `jarLockDigest`。服务端复核目录、制品、当前进程和原始文件摘要，冻结审批依据。交付票据的 `delivery` 摘要只展示清单、目标和必要制品信息，省略内部基线、原始冻结正文和存储位置。

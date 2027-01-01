@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -1124,4 +1125,23 @@ func manifestErrorMessage(err error) string {
 		return ""
 	}
 	return fmt.Sprint(err)
+}
+
+// FrozenDeliveryFiles 只复核不可变清单，不用当前分支头替代历史版本，也不授予交付权限。
+func FrozenDeliveryFiles(db *gorm.DB, batch model.DeliveryBatch) (model.ReleaseManifest, []model.ReleaseManifestItem, error) {
+	var m model.ReleaseManifest
+	id, err := strconv.ParseUint(batch.ManifestID, 10, 32)
+	if err != nil || id == 0 || db.First(&m, uint(id)).Error != nil || m.CreatedBy == 0 || m.CreatedBy != batch.CreatedBy ||
+		m.State != ManifestStateVerified || m.Digest != batch.ManifestDigest || !manifestObjectPattern.MatchString(m.SourceCommit) || !manifestObjectPattern.MatchString(m.SourceTree) {
+		return m, nil, ErrInputChanged
+	}
+	var snapshots []model.ReleaseManifestTargetSnapshot
+	if err := db.Where("manifest_id=?", m.ID).Find(&snapshots).Error; err != nil {
+		return m, nil, err
+	}
+	if len(snapshots) == 0 {
+		return m, nil, ErrInputChanged
+	}
+	items, err := (&ManifestService{db: db}).frozenItems(db.Statement.Context, m, snapshots)
+	return m, items, err
 }

@@ -12,6 +12,7 @@ export interface InboxEntry {
   state: string
   priority: number
   targets?: number[]
+  observedMax?: number
   environment?: string
   count?: number
   started: string

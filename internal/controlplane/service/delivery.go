@@ -313,6 +313,13 @@ func (s *DeliveryService) createDelivery(in DeliveryInput, userID uint) (*model.
 		}
 	}
 	err = s.db.Transaction(func(tx *gorm.DB) error {
+		// 票据一旦可见就可能被撤回。批次、任务和票据必须同时可见。
+		if s.tasks != nil {
+			batch.TaskID = uuid.NewString()
+			if _, err := NewTaskService(tx).CreateTask(batch.TaskID, 0, TaskKindGitOpsDelivery, "GitOps 交付", in.ManifestID, userID); err != nil {
+				return err
+			}
+		}
 		if err := tx.Create(batch).Error; err != nil {
 			return err
 		}
@@ -358,12 +365,6 @@ func (s *DeliveryService) createDelivery(in DeliveryInput, userID uint) (*model.
 			return s.reuseDelivery(&existing, in, userID, targets)
 		}
 		return nil, false, fmt.Errorf("创建交付批次失败: %w", err)
-	}
-	if s.tasks != nil {
-		if task, taskErr := s.tasks.CreateTask(uuid.New().String(), 0, TaskKindGitOpsDelivery, "GitOps 交付", in.ManifestID, userID); taskErr == nil {
-			batch.TaskID = task.TaskID
-			_ = s.db.Model(batch).Update("task_id", task.TaskID).Error
-		}
 	}
 	s.event(batch.ID, nil, "delivery.created", map[string]any{"state": batch.State, "manifestId": in.ManifestID}, userID)
 	return batch, false, nil
@@ -554,7 +555,8 @@ func (s *DeliveryService) Get(id uint) (*model.DeliveryBatch, error) {
 }
 
 func (s *DeliveryService) Targets(id uint, state string, page, pageSize int) ([]model.DeliveryTarget, int64, error) {
-	if _, err := s.Get(id); err != nil {
+	b, err := s.Get(id)
+	if err != nil {
 		return nil, 0, err
 	}
 	if page < 1 {
@@ -574,6 +576,11 @@ func (s *DeliveryService) Targets(id uint, state string, page, pageSize int) ([]
 	var rows []model.DeliveryTarget
 	if err := q.Order("id asc").Offset((page - 1) * pageSize).Limit(pageSize).Find(&rows).Error; err != nil {
 		return nil, 0, err
+	}
+	for k := range rows {
+		if rows[k].State == model.DeliveryTargetStateActivated && b.JarLockID == "" && b.Verification == nil {
+			rows[k].ServingConfirmed = servingConfirmed(s.db, *b, rows[k])
+		}
 	}
 	return rows, total, nil
 }
@@ -961,6 +968,7 @@ func (s *DeliveryService) applyDelivery(ctx context.Context, batch *model.Delive
 		_ = s.db.Model(&model.DeliveryBatch{}).Where("id = ?", id).Update("state", batch.State).Error
 		applyFailed := false
 		writes := make(map[string][]byte)
+		var delta *velocityChange
 		s.markStep(target.ID, "apply", model.DeliveryStepRunning, "", "", "")
 		for _, item := range items {
 			body, err := s.resolve(ctx, batch.ManifestID, target.TargetID, item.Path)
@@ -983,6 +991,11 @@ func (s *DeliveryService) applyDelivery(ctx context.Context, batch *model.Delive
 				break
 			}
 			if actual != item.Digest {
+				if len(items) == 1 && item.Path == "velocity.toml" {
+					if previous, e := s.files.ReadFile(ctx, target.TargetID, item.Path); e == nil && gitops.ManifestDigest(previous) == actual {
+						delta = velocityDelta(previous, body)
+					}
+				}
 				writes[item.Path] = body
 			}
 		}
@@ -996,6 +1009,14 @@ func (s *DeliveryService) applyDelivery(ctx context.Context, batch *model.Delive
 			}
 			if err := ctx.Err(); err != nil {
 				return err
+			}
+			if delta != nil {
+				if hash, e := s.files.HashFile(ctx, target.TargetID, item.Path); e != nil || hash != delta.Before {
+					s.markStep(target.ID, "apply", model.DeliveryStepFailed, "INPUT_CHANGED", ErrDeliveryManifestChanged.Error(), item.Path)
+					s.failTarget(id, target.ID, "apply", ErrDeliveryManifestChanged.Error())
+					applyFailed = true
+					break
+				}
 			}
 			if stepErr := s.files.WriteFile(ctx, target.TargetID, item.Path, content); stepErr != nil {
 				s.markStep(target.ID, "apply", model.DeliveryStepFailed, "APPLY_FAILED", stepErr.Error(), item.Path)
@@ -1038,7 +1059,9 @@ func (s *DeliveryService) applyDelivery(ctx context.Context, batch *model.Delive
 			}
 		}
 		s.markStep(target.ID, "readback", model.DeliveryStepSucceeded, "", "", filesDigest)
-		_ = s.db.Model(&model.DeliveryTarget{}).Where("id = ?", target.ID).Updates(map[string]any{"state": model.DeliveryTargetStateReadbackOK, "current_step": "activate", "applied_digest": filesDigest}).Error
+		if e := s.db.Model(&model.DeliveryTarget{}).Where("id = ?", target.ID).Updates(map[string]any{"state": model.DeliveryTargetStateReadbackOK, "current_step": "activate", "applied_digest": filesDigest}).Error; e != nil {
+			return e
+		}
 		s.markStep(target.ID, "activate", model.DeliveryStepRunning, "", "", "")
 		for _, item := range items {
 			if err := ctx.Err(); err != nil {
@@ -1062,6 +1085,9 @@ func (s *DeliveryService) applyDelivery(ctx context.Context, batch *model.Delive
 			s.markStep(target.ID, "activate", model.DeliveryStepSkipped, "", "", fmt.Sprintf("%s:%d", receipt, len(items)))
 			if err := s.db.Model(&model.DeliveryTarget{}).Where("id = ?", target.ID).Updates(map[string]any{"state": model.DeliveryTargetStateReadbackOK, "current_step": ""}).Error; err != nil {
 				return err
+			}
+			if delta != nil {
+				s.event(id, &target.ID, "delivery.velocity_delta", map[string]any{"before": delta.Before, "after": delta.After, "max": delta.Max}, batch.CreatedBy)
 			}
 			s.event(id, &target.ID, "delivery.target_readback", map[string]any{"files": len(items), "digest": filesDigest, "activation": receipt}, batch.CreatedBy)
 			continue

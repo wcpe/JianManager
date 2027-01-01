@@ -2,6 +2,7 @@ package service
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -64,7 +65,7 @@ func TestInboxReviewDeliveryProjection(t *testing.T) {
 			require.NoError(t, db.Create(&ticket).Error)
 			batch.ApprovalID = &ticket.ID
 			require.NoError(t, db.Create(&batch).Error)
-			require.NoError(t, db.Create(&model.DeliveryTarget{BatchID: 8, TargetID: inst.ID, State: "activated"}).Error)
+			require.NoError(t, db.Create(&model.DeliveryTarget{BatchID: 8, TargetID: inst.ID, State: "activated", ExpectedDigest: strings.Repeat("a", 64), AppliedDigest: strings.Repeat("a", 64)}).Error)
 			if tc != "missing task" && tc != "empty job id" {
 				_, err := tasks.CreateTask("publish", 0, TaskKindGitOpsDelivery, "publish", "", 7)
 				require.NoError(t, err)
