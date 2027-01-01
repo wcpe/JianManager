@@ -227,9 +227,10 @@ type Instance struct {
 	// WorkDirInPlace 就地导入标记：工作目录为托管区外的原始绝对路径
 	// （系统分配原则的唯一合法例外）。删除实例时 CP 据此指示 Worker 跳过目录删除，
 	// 原目录永不清理（双保险之一，另一道是 Worker 托管区守卫）。
-	WorkDirInPlace bool   `gorm:"default:false" json:"workDirInPlace"`
-	ImportState    string `gorm:"type:varchar(16);default:''" json:"importState,omitempty"`
-	EnvVars        string `gorm:"type:text" json:"envVars"` // JSON
+	ImportedProxyKind string `gorm:"size:24" json:"importedProxyKind,omitempty"`
+	WorkDirInPlace    bool   `gorm:"default:false" json:"workDirInPlace"`
+	ImportState       string `gorm:"type:varchar(16);default:''" json:"importState,omitempty"`
+	EnvVars           string `gorm:"type:text" json:"envVars"` // JSON
 	// Image 是 docker 模式的容器镜像引用（如 itzg/minecraft-server:latest），仅 process_type=docker 使用。
 	Image string `gorm:"type:varchar(256)" json:"image"`
 	// ContainerID 记录 docker 模式实例最近一次运行的容器 ID（排障/展示用，运行态由 Worker 持有）。

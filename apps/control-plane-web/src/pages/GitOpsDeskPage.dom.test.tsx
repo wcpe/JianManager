@@ -1,3 +1,4 @@
+import zh from '@/i18n/zh.json'
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
@@ -90,6 +91,22 @@ describe('发布工作台', () => {
     const dialog = within(screen.getByRole('dialog'))
     expect(dialog.queryByRole('button', { name: '确认只写配置' })).not.toBeInTheDocument()
     expect(dialog.queryByRole('button', { name: '批准候选版本' })).not.toBeInTheDocument()
+  })
+
+  it('批次回退申请人可以核对 Git，不可绕开整批执行', async () => {
+    const user = userEvent.setup()
+    const row = { ...order,kind:'rollback',state:'verified',ownerId:useAuthStore.getState().claimsUserId,
+      waveId: 5,needsSync:true,live:false }
+    const saved=vi.fn()
+    server.use(http.get(root('orders/3'),()=> HttpResponse.json(row)),http.post(root('orders/3/sync'),async ({request})=>{
+      saved(await request.json())
+      return HttpResponse.json({...row,needsSync:false})
+    }))
+    show()
+    const dialog=within(await screen.findByRole('dialog'))
+    expect(dialog.queryByRole('button',{name:'确认发布并启停实例'})).not.toBeInTheDocument()
+    await user.click(await dialog.findByRole('button',{name:zh.desk.sync}))
+    await waitFor(()=>expect(saved).toHaveBeenCalledExactlyOnceWith({digest:row.digest,confirmation:''}))
   })
 
   it('不把异常响应正文显示到候选区', async () => {

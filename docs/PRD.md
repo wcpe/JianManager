@@ -739,6 +739,11 @@ git show origin/master:docs/PRD.md | grep -c '^| FR-XXX |'   # >0 ⇒ 只能标�
 | FR-634 | 独立 Bot 操作台与批量控制，展示逐项回执、行为目标、转服结果，隔离压测 Bot [规格](specs/bot-load-wizard/spec.md) | — | ✅ 已交付 |
 | FR-635 | 独立 Bot 自动化测试、条件断言、运行报告及可取消步骤 [规格](specs/bot-load-wizard/spec.md) | — | ✅ 已交付 |
 | FR-636 | 单体与多选游戏操作、坐标地图、键盘移动、背包装备、容器和实体交互 [规格](specs/bot-load-wizard/spec.md) | — | ✅ 已交付 |
+| FR-637 | 从管理台配置私网 HTTPS、来源授权、证书及 MCP 策略 [规格](specs/private-operations/spec.md) | P0 | 🔨 开发中 |
+| FR-638 | 在 Web 与 MCP 间接手维护提议、导入外部代理、核验分阶段晋级和审查配置分支 [规格](specs/private-operations/spec.md) | P0 | 🔨 开发中 |
+| FR-639 | 为专用测试入口提供维护、排空、快照、联合发布、运行核验和失败自动恢复 [规格](specs/private-operations/spec.md) | P0 | 🔨 开发中 |
+| FR-640 | 跨节点有序发布、预约、外部核心接入与签名晋级 [规格](specs/private-operations/spec.md) | P0 | 🔨 开发中 |
+| FR-641 | 多入口维护、退役留档、跨节点重建、智能体委托和外发限制 [规格](specs/private-operations/spec.md) | P0 | 🔨 开发中 |
 
 ### 范围外（后续版本，暂不纳入 V1）
 

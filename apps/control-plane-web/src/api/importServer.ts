@@ -8,6 +8,8 @@ export interface ImportJarCandidate {
   path: string
   size: number
   /** MANIFEST Main-Class 嗅探结果（仅排序/展示提示，可为空）。 */
+  minimumJava?: number
+  launcherDigest?: string
   mainClassHint?: string
 }
 
@@ -26,6 +28,11 @@ export interface ImportInspectResult {
   jars: ImportJarCandidate[]
   jdks: ImportJdkCandidate[]
   /** server.properties 的 server-port（0=未知）。 */
+  proxyKind?: string
+  detectedPlatform?: string
+  ambiguous?: boolean
+  activeListener?: boolean
+  requiresLauncher?: boolean
   serverPort: number
   eulaAccepted: boolean
   propsFound: boolean
@@ -37,6 +44,11 @@ export interface ImportServerPayload {
   path: string
   mode: 'in_place' | 'migrate'
   name: string
+  expectedProxy?: string
+  expectedPlatform?: string
+  expectedLauncher?: string
+  expectedPort?: number
+  groupId?: number
   jarPath: string
   jdkId?: number
   registerJdkPaths?: string[]

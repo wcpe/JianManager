@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/wcpe/JianManager/internal/controlplane/privateaccess"
 	"maps"
 	"math"
 	"strconv"
@@ -42,10 +43,12 @@ type ToolContent struct {
 
 // ToolDeps 工具调用依赖的 CP 服务（禁止在此复制策略）。
 type ToolDeps struct {
-	ProbeUpdate *service.ProbeUpdateService
-	TestLeases  *service.TestLeaseService
-	Instance    *service.InstanceService
-	Node        *service.NodeService
+	ProbeUpdate   *service.ProbeUpdateService
+	ReleaseDesk   *service.ReleaseDesk
+	PrivateAccess *privateaccess.Manager
+	TestLeases    *service.TestLeaseService
+	Instance      *service.InstanceService
+	Node          *service.NodeService
 	// LogCoord 是日志联邦查询协调器（实例日志的真源在 Worker 的 VL 里）。
 	//
 	// 历史：这里原先是 *service.LogService（读 CP `logs` 表）。那张表正在废弃——
@@ -407,9 +410,15 @@ func CallTool(ctx context.Context, deps ToolDeps, p *service.AgentPrincipal, nam
 	// 工具不在 catalog → 未知工具（永久禁区也不在 catalog）
 	action, ok := toolActionByName(name)
 	if !ok {
+		if deps.PrivateAccess.SummaryOnly() {
+			return toolErr("PRIVATE_POLICY_DENIED")
+		}
 		return toolErr("未知工具: " + name + "（硬拒绝面操作不会注册为 tool）")
 	}
 
+	if !principalToolAllowed(deps, p, action, args, false) {
+		return toolErr("PRIVATE_POLICY_DENIED")
+	}
 	// 会话凭证只用于入口校验，不进入审批参数、适配器、下游 Worker 或响应元数据。
 	if _, exists := args[service.TestLeaseReference]; exists {
 		return toolErr("TEST_LEASE_INVALID_INPUT")
@@ -443,7 +452,12 @@ func CallTool(ctx context.Context, deps ToolDeps, p *service.AgentPrincipal, nam
 		if deps.DevMode && (service.ApprovalDecisionFor(name) != "" || action == service.AgentActionGitOpsTopologyApply) {
 			reason = "server.dev_mode"
 		}
-		result.Meta = map[string]any{"jianmanager/approval": toolApprovalPolicy(name, "direct", reason, deps.DevMode)}
+		mode := "direct"
+		if action == service.AgentActionOpsAdvance {
+			mode = "confirm"
+			reason = "human_delegation_required"
+		}
+		result.Meta = map[string]any{"jianmanager/approval": toolApprovalPolicy(name, mode, reason, deps.DevMode)}
 	}
 	return result
 }
@@ -545,6 +559,9 @@ func dispatchTool(ctx context.Context, deps ToolDeps, p *service.AgentPrincipal,
 		m, err := deps.Instance.GetMetrics(id)
 		if err != nil {
 			return toolErr("查询指标失败: " + err.Error())
+		}
+		if deps.PrivateAccess.SummaryOnly() {
+			return toolOK(map[string]any{"onlinePlayers": m.OnlinePlayers, "playersAvailable": m.PlayersAvailable, "memoryMb": m.MemoryMB, "tps": m.TPS})
 		}
 		return toolOK(m)
 

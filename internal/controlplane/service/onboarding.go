@@ -17,6 +17,7 @@ import (
 )
 
 type GuideProgress struct {
+	Platform    string `json:"platform,omitempty"`
 	InstanceID  uint   `json:"instanceId"`
 	NodeID      uint   `json:"nodeId"`
 	Environment string `json:"environment"`
@@ -42,7 +43,10 @@ func (s *ReleaseDesk) Progress(ctx context.Context, actor, id uint) (GuideProgre
 		return out, gitops.ErrNotFound
 	}
 	env := deskEnvironment(&i)
-	out = GuideProgress{InstanceID: id, NodeID: i.NodeID, Environment: env, Configured: env != "" && i.ImportState == "" && i.WorkDir != "" && i.ProcessType == model.ProcessTypeDaemon && i.Type == model.InstanceTypeMinecraftJava && i.ServerPort > 0 && (i.Role == model.InstanceRoleBackend || i.Role == model.InstanceRoleProxy && slices.Contains(model.ParseTags(i.Tags), "platform:velocity")), InScope: env != "" && s.plane.permits(env)}
+	out = GuideProgress{InstanceID: id, NodeID: i.NodeID, Environment: env, Configured: env != "" && i.ImportState == "" && i.WorkDir != "" && i.ProcessType == model.ProcessTypeDaemon && (i.Type == model.InstanceTypeMinecraftJava || isBedrock(&i) && env == "test") && i.ServerPort > 0 && (i.Role == model.InstanceRoleBackend || i.Role == model.InstanceRoleProxy && (slices.Contains(model.ParseTags(i.Tags), "platform:velocity") || validProxyKind(i.ImportedProxyKind))), InScope: env != "" && s.plane.permits(env)}
+	if spec, err := parseLaunchSpec(i.LaunchSpec); err == nil && spec != nil {
+		out.Platform = spec.CoreKind
+	}
 	if !out.InScope {
 		return out, nil
 	}
@@ -81,7 +85,11 @@ func (s *ReleaseDesk) Progress(ctx context.Context, actor, id uint) (GuideProgre
 	q := func(kind string) *gorm.DB {
 		return db.Model(&model.ReleaseOperation{}).Where("instance_id=? AND owner_id=? AND environment=? AND state=? AND kind=?", id, actor, env, "verified", kind).Order("id DESC").Limit(1)
 	}
-	if err := q("test").Select("id").Scan(&out.Published).Error; err != nil {
+	kind := "test"
+	if env == "prod" || env == "staging" {
+		kind = "promote"
+	}
+	if err := q(kind).Select("id").Scan(&out.Published).Error; err != nil {
 		return out, err
 	}
 	if out.Published != 0 {
@@ -134,6 +142,14 @@ func (s *ReleaseDesk) GuideDraft(ctx context.Context, actor, id uint, in GuideSe
 		}
 	}
 	typ := "minecraft-paper"
+	if i.Role == model.InstanceRoleProxy && i.ImportedProxyKind != "" && i.ImportedProxyKind != "velocity" {
+		return out, ErrDeskBlocked
+	}
+	for _, tag := range model.ParseTags(i.Tags) {
+		if strings.HasPrefix(tag, "platform:") && i.Role == model.InstanceRoleBackend {
+			typ = "minecraft-" + strings.TrimPrefix(tag, "platform:")
+		}
+	}
 	if i.Role == model.InstanceRoleProxy {
 		typ = "proxy-velocity"
 	} else if slices.Contains(model.ParseTags(i.Tags), "platform:folia") {
@@ -325,10 +341,13 @@ type GuideBinding struct {
 func (s *ReleaseDesk) BindGuide(ctx context.Context, actor, id uint, b GuideBinding) (GuideProgress, error) {
 	var i model.Instance
 	db := s.db.WithContext(ctx)
-	if s.plane == nil || !s.plane.permits(b.Environment) || !s.allowed(actor, id, false) || id == 0 || b.NodeID == 0 || db.First(&i, id).Error != nil || i.NodeID != b.NodeID || i.Name != b.Name || !deskName.MatchString(i.Name) || i.Status != model.InstanceStatusStopped || i.ImportState != "" || i.RuntimeDriftPID != 0 || i.ProcessType != model.ProcessTypeDaemon || i.Type != model.InstanceTypeMinecraftJava || i.WorkDir == "" || i.ServerPort <= 0 || !s.plane.accepts(&i) {
+	if s.plane == nil || !s.plane.permits(b.Environment) || !s.allowed(actor, id, false) || id == 0 || b.NodeID == 0 || db.First(&i, id).Error != nil || i.NodeID != b.NodeID || i.Name != b.Name || !deskName.MatchString(i.Name) || i.Status != model.InstanceStatusStopped || i.ImportState != "" || i.RuntimeDriftPID != 0 || i.ProcessType != model.ProcessTypeDaemon || i.Type != model.InstanceTypeMinecraftJava && !(isBedrock(&i) && b.Platform == "bedrock" && b.Environment == "test") || i.WorkDir == "" || i.ServerPort <= 0 || !s.plane.accepts(&i) {
 		return GuideProgress{}, ErrDeskBlocked
 	}
-	if !(i.Role == model.InstanceRoleBackend && (b.Platform == "paper" || b.Platform == "folia") || i.Role == model.InstanceRoleProxy && b.Platform == "velocity") {
+	if spec, e := parseLaunchSpec(i.LaunchSpec); e != nil || spec != nil && spec.CoreKind != "" && spec.CoreKind != "unknown" && spec.CoreKind != b.Platform {
+		return GuideProgress{}, ErrDeskBlocked
+	}
+	if !(isBedrock(&i) && b.Environment == "test" && b.Platform == "bedrock" || i.Role == model.InstanceRoleBackend && slices.Contains([]string{"paper", "folia", "spigot", "purpur", "vanilla", "fabric", "quilt", "forge", "neoforge"}, b.Platform) || i.Role == model.InstanceRoleProxy && validProxyKind(b.Platform) && (i.ImportedProxyKind == "" || i.ImportedProxyKind == b.Platform)) {
 		return GuideProgress{}, ErrDeskBlocked
 	}
 	tags := model.ParseTags(i.Tags)
@@ -363,4 +382,16 @@ func (s *ReleaseDesk) BindGuide(ctx context.Context, actor, id uint, b GuideBind
 		return GuideProgress{}, gitops.ErrInputChanged
 	}
 	return s.Progress(ctx, actor, id)
+}
+
+func isBedrock(i *model.Instance) bool {
+	if i == nil || i.Type != model.InstanceTypeGeneric || i.Kind != model.InstanceKindBinary || i.StartCommand != "./bedrock_server" || !(i.WorkDirInPlace || strings.HasPrefix(i.WorkDir, "var/servers/")) || i.Role != model.InstanceRoleBackend || !strings.HasPrefix(i.Name, "test-") {
+		return false
+	}
+	spec, e := parseLaunchSpec(i.LaunchSpec)
+	if e != nil || spec == nil || spec.CoreKind != "bedrock" {
+		return false
+	}
+	cmd, e := deriveStartCommand(spec)
+	return e == nil && cmd == i.StartCommand
 }

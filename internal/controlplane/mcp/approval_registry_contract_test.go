@@ -27,6 +27,11 @@ import (
 func TestRegistryCoversAllDangerousTools(t *testing.T) {
 	// 显式例外：既有「参数名精确确认」已足够，或操作本身可逆且不影响数据。
 	exemptFromApproval := map[string]string{
+		"archive_preview":     "只读核对原申请人可见的归档、目标与预检摘要。",
+		"archive_status":      "只读查询原申请人及授权节点范围内的操作状态。",
+		"archive_request":     "只创建待复核单。复制、验证、重建必须经 Web 独立复核和人工执行，永久清理不接受智能体申请。",
+		"maintenance_status":  "仅读取该授权身份提出的维护申请",
+		"maintenance_propose": "仅记录限时提议，不能执行操作。人工接手后另建受控申请。",
 		// Bot / 压测模板 / 制品删除：已有 confirmXxxName 精确确认（语义）。
 		"bot_delete":               "已有 confirmBotName 精确确认",
 		"loadtest_template_delete": "已有 confirmTemplateName 精确确认",

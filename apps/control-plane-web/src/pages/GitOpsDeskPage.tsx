@@ -1,3 +1,4 @@
+import { ArchiveCenter } from './gitops/ArchiveCenter'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Link, useSearchParams } from 'react-router'
@@ -10,6 +11,7 @@ import { PageHeader, PageShell, PageSkeleton } from '@jianmanager/ui/components/
 import { NativeSelect, NativeSelectOption } from '@jianmanager/ui/components/native-select'
 import { Panel } from '@jianmanager/ui/components/panel'
 import { StatusBadge } from '@jianmanager/ui/components/status-badge'
+import { Archives, OperationBoard } from './gitops/OperationBoard'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@jianmanager/ui/components/tabs'
 import { InstancePicker } from '@/components/instances/InstancePicker'
 import { useAuthStore } from '@/stores/auth'
@@ -20,6 +22,7 @@ import { deskError, deskRoot, orderAction, type Order, type Value, useDeskQuery 
 import api from '@/api/client'
 import { DeskDiff, DeskImport } from './gitops/DeskImport'
 import WorkspaceFiles from './gitops/WorkspaceFiles'
+import { ServiceWindow } from './gitops/ServiceWindow'
 import { Field, ManagedText, WorkspaceDialog, WorkspaceError } from './gitops/WorkspaceUI'
 
 type Target = { id: number; name: string; environment: string }
@@ -29,7 +32,7 @@ function targetInfo(instance?: InstanceInfo) {
   let tags: unknown
   try { tags = typeof instance.tags === 'string' ? JSON.parse(instance.tags) : instance.tags } catch { return }
   if (!Array.isArray(tags)) return
-  const environment = ['prod', 'test', 'dev'].filter(env => tags.includes('environment:' + env) && tags.includes('namespace:' + env))
+  const environment = ['prod', 'test', 'dev', 'staging'].filter(env => tags.includes('environment:' + env) && tags.includes('namespace:' + env))
   return environment.length === 1 ? { id: instance.id, name: instance.name, environment: environment[0]! } : undefined
 }
 
@@ -126,7 +129,8 @@ function Detail({ orderId, target, close }: { orderId: number; target: Target; c
       {query.isPending ? t('common.loading') : <ErrorNote error={query.error ?? true} />}
     </WorkspaceDialog>
   }
-  const owner = !row.waveId && viewer === row.ownerId
+  const applicant = viewer != null && viewer === row.ownerId
+  const owner = !row.waveId && applicant
   const pending = write.isPending || query.isFetching
   const act = (action: string) => write.mutate({ path: path + '/' + action, body: { digest: row.digest, confirmation } })
   const canReview = !row.waveId && !owner && viewer != null && review && row.state === 'review' && !expired
@@ -147,6 +151,7 @@ function Detail({ orderId, target, close }: { orderId: number; target: Target; c
     </details>
     {!!row.waveId && <Link className="underline" to={'/gitops/fleet?wave=' + row.waveId}>{t('nav.gitFleet')} #{row.waveId}</Link>}
     <Files order={row} />
+    {row.windowId && <p className="rounded bg-warning-weak p-3 text-sm text-warning-ink">{t('window.inverse')}</p>}
     {['ready', 'review'].includes(row.state) && <div className="space-y-2 rounded-md bg-warning-weak p-3 text-sm text-warning-ink">
       <p>{t(impact)}</p><p>{t('desk.expires')} {new Date(row.expiresAt).toLocaleString()}</p>
     </div>}
@@ -164,11 +169,13 @@ function Detail({ orderId, target, close }: { orderId: number; target: Target; c
       </Button>
     </div>}
     {owner && ['ready', 'review'].includes(row.state) && <Button variant="ghost" disabled={pending} onClick={() => act('cancel')}>{t('desk.cancel')}</Button>}
-    {row.failure && <p role="alert" className="text-sm text-danger-ink">{t('desk.failed')}</p>}
+    {row.recoveryId && <Button variant="outline" onClick={() => setFollow(row.recoveryId!)}>{t('window.recovery')} #{row.recoveryId}</Button>}
+    {row.failure === 'AUTO_RESTORED' && <p role="status">{t('window.restoredRelease')}</p>}
+    {row.failure && row.failure !== 'AUTO_RESTORED' && <p role="alert" className="text-sm text-danger-ink">{t(row.failure === 'PLAYERS_ONLINE' ? 'privateAccess.playersOnline' : row.failure === 'PLAYER_COUNT_UNAVAILABLE' ? 'privateAccess.countUnknown' : 'desk.failed')}</p>}
     {row.needsSync && <div className="space-y-2 rounded-md bg-warning-weak p-3 text-sm text-warning-ink">
       <p>{t('desk.syncHint')}</p>
-      {owner && !row.failure && !row.files?.some(f => f.after.missing) && <Backport row={row} />}
-      {owner && <Button variant="outline" size="sm" disabled={pending} onClick={() => act('sync')}>{t('desk.sync')}</Button>}
+      {applicant && !row.failure && !row.files?.some(f => f.after.missing) && <Backport row={row} />}
+      {applicant && <Button variant="outline" size="sm" disabled={pending} onClick={() => act('sync')}>{t('desk.sync')}</Button>}
     </div>}
     {owner && !!row.files?.length && ['verified', 'pending_restart', 'failed'].includes(row.state) && <details className="border-t pt-3 text-sm">
       <summary className="cursor-pointer font-medium">{t('desk.restore')}</summary>
@@ -249,7 +256,7 @@ function Drafts({ target, prepare }: { target: Target; prepare: (job: Job) => vo
       <Button variant="outline" asChild size="sm"><Link to={id ? '/gitops/workspaces?workspaceId=' + id : '/gitops/workspaces'}>{t('desk.branch')}<ArrowRight /></Link></Button>
       {target.environment === 'test' && snapshot && ws?.state === 'ready' && !versions.isError &&
         <Button variant="outline" asChild size="sm"><Link to={'/gitops/fleet?target=' + target.id + '&workspace=' + ws.id}>{t('nav.gitFleet')}</Link></Button>}
-      {snapshot && ws && ws.state === 'ready' && !versions.isError && target.environment !== 'dev' &&
+      {snapshot && ws && ws.state === 'ready' && !versions.isError && ['prod','test'].includes(target.environment) &&
         <Button size="sm" className="ml-auto" onClick={() => prepare({ kind: target.environment === 'test' ? 'test' : 'emergency', target: target.id, workspaceId: ws.id, commit: snapshot.commit, reason: '' })}>
           {t(target.environment === 'test' ? 'desk.kind.test' : 'desk.requestEmergency')} · {snapshot.commit.slice(0, 8)}
         </Button>}
@@ -264,6 +271,45 @@ function Drafts({ target, prepare }: { target: Target; prepare: (job: Job) => vo
   </div>
 }
 
+type Proposal = { workspaceId?: number; commit?: string; parentId?: number; id: number; kind: string; state: string; orderId?: number; orderState?: string; expiresAt: string }
+function Handoff({ target, open }: { target: Target; open: (id: number) => void }) {
+  const { t } = useTranslation()
+  const requests = useDeskQuery<{items:Proposal[]}>('maintenance/' + target.id)
+  const [reason, setReason] = useState('')
+  const cache = useQueryClient()
+  const take = useMutation({ retry: false, gcTime: 0, mutationFn: async (data: {row:Proposal; action:string}) => {
+    const out = (await api.post<Proposal>(deskRoot + 'maintenance/' + target.id, {
+      requestId: data.row.id, kind: data.row.kind, action: data.action, reason,
+    }, {timeout: 120000})).data
+    if (out?.id !== data.row.id || (data.action === 'accept' && !out.orderId)) throw Error()
+    return out
+  }, onSuccess: row => {
+    setReason('')
+    void cache.invalidateQueries({ queryKey:['release-desk'] })
+    if (row.orderId) open(row.orderId)
+  } })
+  const rows = requests.data?.items ?? []
+  return <Panel title={t('privateAccess.handoff')} bodyClassName="space-y-3 text-sm" actions={
+    <Button variant="outline" size="sm" disabled={requests.isFetching} onClick={() => void requests.refetch()}><RefreshCw />{t('common.refresh')}</Button>}>
+    <p>{t('privateAccess.handoffHint')}</p>
+    <ErrorNote error={requests.error || take.error} />
+    {rows.some(r => r.state === 'proposed') && <Field label={t('desk.reason')} value={reason} onChange={setReason} />}
+    {!rows.length && !requests.isFetching && !requests.isError && <p>{t('desk.empty')}</p>}
+    {rows.map(row => <div key={row.id} className="flex flex-wrap items-center gap-3 border-t pt-3">
+      <strong>#{row.id} · {t('desk.kind.' + row.kind)}</strong>
+      <span>{t('privateAccess.' + row.state)}</span>
+      {row.workspaceId && <code className="text-xs break-all">{t('desk.drafts')} #{row.workspaceId} · {row.commit}</code>}
+      {row.parentId && <span>{t('desk.orders')} #{row.parentId}</span>}
+      {row.state === 'proposed' && <>
+        <span>{new Date(row.expiresAt).toLocaleString()}</span>
+        <Button size="sm" disabled={take.isPending || reason.trim().length < 4 || requests.isError} onClick={() => take.mutate({row,action:'accept'})}>{t('privateAccess.take')}</Button>
+        <Button size="sm" variant="outline" disabled={take.isPending} onClick={() => take.mutate({row,action:'reject'})}>{t('desk.reject')}</Button>
+      </>}
+      {!!row.orderId && <Button size="sm" variant="outline" onClick={() => open(row.orderId!)}>#{row.orderId} · {t('desk.state.' + row.orderState)}</Button>}
+    </div>)}
+  </Panel>
+}
+
 function Desk({ target, publish, order }: { target: Target; publish: boolean; order?: number }) {
   const { t } = useTranslation()
   const viewer = useAuthStore(s => s.claimsUserId)
@@ -272,7 +318,7 @@ function Desk({ target, publish, order }: { target: Target; publish: boolean; or
     if (!data?.signature || !data.claims) throw Error()
     const link = document.createElement('a')
     link.href = URL.createObjectURL(new Blob([JSON.stringify(data)], { type: 'application/json' }))
-    link.download = 'test-receipt-' + id + '.json'
+    link.download = target.environment + '-receipt-' + id + '.json'
     link.click()
     setTimeout(() => URL.revokeObjectURL(link.href), 1000)
   } })
@@ -280,7 +326,10 @@ function Desk({ target, publish, order }: { target: Target; publish: boolean; or
   const [open, setOpen] = useState<{ id: number; target: Target } | undefined>(order ? { id: order, target } : undefined)
   const [job, setJob] = useState<Job>()
   const prod = target.environment === 'prod'
-  const [tab, setTab] = useState(publish && !prod && !order ? 'drafts' : 'orders')
+  const stage = target.environment === 'staging'
+  const mayApprove = usePermissionsStore(s => s.hasPerm('approval.decide') && s.hasPerm('release.write'))
+  const windows = target.environment === 'test' && (publish || mayApprove)
+  const [tab, setTab] = useState(publish && !prod && !stage && !order ? 'drafts' : 'orders')
   const rows = orders.isError ? [] : orders.data?.items ?? []
   return <div className="space-y-4">
     {prod && <div className="flex items-start gap-2 rounded-md bg-warning-weak p-3 text-sm text-warning-ink"><ShieldCheck className="size-5 shrink-0" />{t('desk.production')}</div>}
@@ -288,15 +337,23 @@ function Desk({ target, publish, order }: { target: Target; publish: boolean; or
       <div className="overflow-x-auto">
         <TabsList>
           {publish && <TabsTrigger value="drafts"><FileDiff />{t('desk.drafts')}</TabsTrigger>}
+          {publish && target.environment !== 'dev' && <TabsTrigger value="handoff">{t('privateAccess.handoff')}</TabsTrigger>}
+          {windows && <TabsTrigger value="window">{t('window.title')}</TabsTrigger>}
+          {windows && <TabsTrigger value="operations">{t('opsBoard.title')}</TabsTrigger>}
           <TabsTrigger value="orders"><Inbox />{t('desk.orders')} · {rows.length}</TabsTrigger>
           {publish && prod && <TabsTrigger value="emergency"><AlertTriangle />{t('desk.urgent')}</TabsTrigger>}
         </TabsList>
       </div>
       {publish && <TabsContent value="drafts"><Drafts target={target} prepare={setJob} /></TabsContent>}
       {publish && prod && <TabsContent value="emergency"><Urgent target={target} prepare={setJob} /></TabsContent>}
+      {publish && tab === 'handoff' && <TabsContent value="handoff"><Handoff target={target} open={id => setOpen({id,target})} /></TabsContent>}
+      {tab === 'window' && windows && <TabsContent value="window">
+        <ServiceWindow target={target.id} publish={publish} open={id => setOpen({id,target})} />
+      </TabsContent>}
+      {tab==='operations'&&windows&&<TabsContent value="operations"><OperationBoard target={target.id} publish={publish} review={mayApprove}/></TabsContent>}
       <TabsContent value="orders">
         <Panel title={t('desk.orders')} actions={<Button variant="outline" size="sm" disabled={orders.isFetching} onClick={() => void orders.refetch()}><RefreshCw />{t('common.refresh')}</Button>} bodyClassName="space-y-3">
-          {prod && publish && <div className="flex flex-wrap items-center gap-2 border-b pb-3">
+          {target.environment !== 'dev' && publish && <div className="flex flex-wrap items-center gap-2 border-b pb-3">
             <span className="mr-auto text-sm text-muted-foreground">{t('desk.maintenance')}</span>
             {(['stop', 'start', 'restart'] as const).map(kind => <Button key={kind} size="sm" variant="outline" onClick={() => setJob({ kind, target: target.id, reason: '' })}>{t('desk.kind.' + kind)}</Button>)}
           </div>}
@@ -309,7 +366,7 @@ function Desk({ target, publish, order }: { target: Target; publish: boolean; or
               <p className="break-all text-sm">{o.reason}</p>
               <p className="flex items-center gap-1 text-xs text-muted-foreground"><Clock className="size-3" />{new Date(o.createdAt).toLocaleString()} · {o.digest.slice(0, 12)}</p>
             </div>
-            {publish && o.ownerId === viewer && o.state === 'verified' && o.kind === 'test' && <Button size="sm" variant="outline" disabled={download.isPending} onClick={() => download.mutate(o.id)}>{t('guide.export')}</Button>}
+            {publish && o.ownerId === viewer && o.state === 'verified' && (o.kind === 'test' || stage && o.kind === 'promote') && <Button size="sm" variant="outline" disabled={download.isPending} onClick={() => download.mutate(o.id)}>{t('guide.export')}</Button>}
             <Button size="sm" onClick={() => setOpen({ id: o.id, target })}>{t('desk.open')}</Button>
           </div>)}
         </Panel>
@@ -329,6 +386,7 @@ export default function GitOpsDeskPage() {
   const loaded = usePermissionsStore(s => s.loaded)
   const allowed = usePermissionsStore(s => s.hasPerm('release.read') && s.hasPerm('instance.read'))
   const publish = usePermissionsStore(s => s.isPlatformAdmin && s.hasPerm('workspace.write') && s.hasPerm('release.write'))
+  const reviewArchive = usePermissionsStore(s=>s.hasPerm("release.write")&&s.hasPerm("approval.decide"))
   const [instance, setInstance] = useState<InstanceInfo>()
   const [params, setParams] = useSearchParams()
   const targetId = Number(params.get('target'))
@@ -351,6 +409,8 @@ export default function GitOpsDeskPage() {
       {target && <span className="font-mono text-sm">{target.environment} · #{target.id}</span>}
       {(lookup.isError || (selected && !target && !simulation)) && <p role="alert" className="text-sm text-danger-ink">{t('desk.noBinding')}</p>}
     </div>
+    {publish&&<Archives key={owner}/>}
+    {(reviewArchive||publish)&&<ArchiveCenter key={"archive-"+owner} admin={publish}/>}
     {simulation ? <p role="status" className="text-sm text-muted-foreground">{t('grouping.simulationDesk')}</p> : target ? <Desk key={[owner, target.id, publish, order].join(':')} target={target} publish={publish} order={order} /> :
       <Panel title={t('desk.startHere')} bodyClassName="grid gap-4 text-sm sm:grid-cols-3">
         {['flowDrafts', 'flowTest', 'flowProd'].map((key, index) => <div key={key} className="flex items-start gap-3">

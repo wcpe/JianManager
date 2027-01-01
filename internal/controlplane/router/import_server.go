@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"github.com/gin-gonic/gin"
+	"github.com/wcpe/JianManager/internal/controlplane/middleware"
 
 	"github.com/wcpe/JianManager/internal/controlplane/service"
 )
@@ -33,7 +34,7 @@ func (h *ImportServerHandler) Inspect(c *gin.Context) {
 		h.mapError(c, err)
 		return
 	}
-	h.recordAudit(c, "instance.import.inspect", map[string]any{"nodeId": req.NodeID, "path": req.Path})
+	h.recordAudit(c, "instance.import.inspect", map[string]any{"nodeId": req.NodeID})
 	c.JSON(http.StatusOK, res)
 }
 
@@ -44,14 +45,18 @@ func (h *ImportServerHandler) Import(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_REQUEST", "message": "请求参数错误"})
 		return
 	}
+	if req.GroupID > 0 && (!jarHumanSession(c) || !middleware.IsPlatformAdmin(c)) {
+		c.AbortWithStatus(http.StatusForbidden)
+		return
+	}
 	inst, taskID, err := h.svc.Import(c.Request.Context(), req)
 	if err != nil {
 		h.mapError(c, err)
 		return
 	}
 	h.recordAudit(c, "instance.import", map[string]any{
-		"nodeId": req.NodeID, "path": req.Path, "mode": req.Mode,
-		"name": req.Name, "jarPath": req.JarPath, "registerJdkPaths": len(req.RegisterJdkPaths),
+		"nodeId": req.NodeID, "mode": req.Mode,
+		"instanceId": inst.ID, "groupId": req.GroupID, "registerJdkPaths": len(req.RegisterJdkPaths),
 	})
 	// migrate 搬迁异步化，响应 {instance, taskId}（taskId 空=就地接管同步完成）。
 	c.JSON(http.StatusCreated, gin.H{"instance": inst, "taskId": taskID})

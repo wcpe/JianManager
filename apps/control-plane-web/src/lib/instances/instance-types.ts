@@ -23,6 +23,7 @@ export interface InstanceInfo {
   type: string
   /** 群组服角色：proxy / backend / universal / beacon。 */
   role: string
+  importedProxyKind?: string
   /** 
    * 服务端类别：`plugin` / `proxy` / `binary`。
    *

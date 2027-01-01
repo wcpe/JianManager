@@ -100,13 +100,16 @@ func init() {
 				InputSchema: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
-						"nodeId":   map[string]any{"type": "number"},
-						"path":     map[string]any{"type": "string"},
-						"mode":     map[string]any{"type": "string", "description": "in_place 或 migrate"},
-						"name":     map[string]any{"type": "string"},
-						"jarPath":  map[string]any{"type": "string", "description": "相对 path 的 jar 路径"},
-						"jdkId":    map[string]any{"type": "number"},
-						"memoryMb": map[string]any{"type": "number"},
+						"nodeId":           map[string]any{"type": "number"},
+						"path":             map[string]any{"type": "string"},
+						"mode":             map[string]any{"type": "string", "description": "in_place 或 migrate"},
+						"name":             map[string]any{"type": "string"},
+						"expectedPlatform": stringProp("预检识别的平台"), "expectedLauncher": stringProp("预检返回的启动器参数摘要"),
+						"expectedProxy": map[string]any{"type": "string", "enum": []string{"velocity", "bungeecord", "waterfall"}},
+						"expectedPort":  map[string]any{"type": "integer", "minimum": 1, "maximum": 65535},
+						"jarPath":       map[string]any{"type": "string", "description": "相对 path 的 jar 路径"},
+						"jdkId":         map[string]any{"type": "number"},
+						"memoryMb":      map[string]any{"type": "number"},
 					},
 					"required": []string{"nodeId", "path", "mode", "name", "jarPath"},
 				},
@@ -299,7 +302,7 @@ func execInstanceProvisionServer(ctx context.Context, deps ToolDeps, p *service.
 	if err != nil {
 		return toolErr("搭建失败: " + err.Error())
 	}
-	return toolOK(map[string]any{"instance": inst, "taskId": taskID})
+	return toolOK(map[string]any{"instance": projectMCPInstance(inst), "taskId": taskID})
 }
 
 // binarySourceArg 解析 binarySource 对象参数。
@@ -377,7 +380,9 @@ func execInstanceImport(ctx context.Context, deps ToolDeps, p *service.AgentPrin
 	if deps.Import == nil {
 		return toolErr("导入服务不可用")
 	}
+	expected, _ := toUint(args["expectedPort"])
 	req := service.ImportServerRequest{
+		ExpectedPlatform: stringArg(args, "expectedPlatform"), ExpectedLauncher: stringArg(args, "expectedLauncher"), ExpectedProxy: stringArg(args, "expectedProxy"), ExpectedPort: int(expected),
 		NodeID:  nodeID,
 		Path:    strings.TrimSpace(stringArg(args, "path")),
 		Mode:    strings.TrimSpace(stringArg(args, "mode")),
@@ -398,7 +403,7 @@ func execInstanceImport(ctx context.Context, deps ToolDeps, p *service.AgentPrin
 	if err != nil {
 		return toolErr("导入失败: " + err.Error())
 	}
-	return toolOK(map[string]any{"instance": inst, "taskId": taskID})
+	return toolOK(map[string]any{"instance": projectMCPInstance(inst), "taskId": taskID})
 }
 
 func execInstanceClone(ctx context.Context, deps ToolDeps, p *service.AgentPrincipal, action string, args map[string]any) ToolResult {

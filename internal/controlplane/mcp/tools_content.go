@@ -76,6 +76,10 @@ func redactMCPText(text string) string {
 	if len(text) > maxMCPRedactionTextBytes {
 		return mcpRedactedValue
 	}
+	return redactDocument(text)
+}
+
+func redactDocument(text string) string {
 	text = mcpPrivateKeyPattern.ReplaceAllString(text, mcpRedactedValue)
 	text = mcpURLCredentialPattern.ReplaceAllString(text, `${1}`+mcpRedactedValue+`${2}`)
 	text = mcpSensitiveKVPattern.ReplaceAllString(text, `${1}`+mcpRedactedValue)

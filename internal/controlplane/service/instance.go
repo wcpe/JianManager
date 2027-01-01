@@ -261,9 +261,10 @@ type CreateInstanceRequest struct {
 	// importWorkDir / importInPlace 仅供包内导入流程预置工作目录：
 	// 就地=原目录绝对路径、搬迁=系统预留的目标相对路径，绕过下方系统分配。
 	// 未导出故 JSON 绑定不可注入——外部 API 依旧无法手填任意工作目录（原则不破）。
-	importWorkDir string
-	importInPlace bool
-	importPending bool
+	importProxyKind string
+	importWorkDir   string
+	importInPlace   bool
+	importPending   bool
 }
 
 // Create 创建内部编排的实例。搭建和克隆在分配端口前已经持有分配锁。
@@ -343,29 +344,29 @@ func (s *InstanceService) create(req CreateInstanceRequest, manual bool) (*model
 	}
 
 	instance := &model.Instance{
-		NodeID:           req.NodeID,
-		Name:             req.Name,
-		Type:             instType,
-		Role:             role,
-		Kind:             kind,
-		ProcessType:      req.ProcessType,
-		StartCommand:     req.StartCommand,
-		JDKID:            req.JDKID,
-		JavaMajorVersion: req.JavaMajorVersion,
-		LaunchSpec:       req.LaunchSpec,
-		WorkDir:          workDir,
-		WorkDirInPlace:   req.importInPlace,
-		Image:            req.Image,
-		CPULimit:         req.CPULimit,
-		MemLimitMB:       req.MemLimitMB,
-		DiskLimitMB:      req.DiskLimitMB,
-		AutoStart:        req.AutoStart,
-		AutoRestart:      req.AutoRestart,
-		ConsoleEncoding:  normalizeConsoleEncoding(req.ConsoleEncoding),
-		ServerPort:       req.ServerPort,
-		QueryPort:        req.QueryPort,
-		ProbePort:        probePort,
-		Status:           model.InstanceStatusStopped,
+		NodeID:            req.NodeID,
+		Name:              req.Name,
+		Type:              instType,
+		Role:              role,
+		Kind:              kind,
+		ProcessType:       req.ProcessType,
+		StartCommand:      req.StartCommand,
+		JDKID:             req.JDKID,
+		JavaMajorVersion:  req.JavaMajorVersion,
+		LaunchSpec:        req.LaunchSpec,
+		WorkDir:           workDir,
+		ImportedProxyKind: req.importProxyKind, WorkDirInPlace: req.importInPlace,
+		Image:           req.Image,
+		CPULimit:        req.CPULimit,
+		MemLimitMB:      req.MemLimitMB,
+		DiskLimitMB:     req.DiskLimitMB,
+		AutoStart:       req.AutoStart,
+		AutoRestart:     req.AutoRestart,
+		ConsoleEncoding: normalizeConsoleEncoding(req.ConsoleEncoding),
+		ServerPort:      req.ServerPort,
+		QueryPort:       req.QueryPort,
+		ProbePort:       probePort,
+		Status:          model.InstanceStatusStopped,
 	}
 	if req.importPending {
 		instance.ImportState = model.ImportStatePending
@@ -969,6 +970,9 @@ func (s *InstanceService) instanceUpdateQuery(i *model.Instance, f UpdateInstanc
 func (s *InstanceService) Update(id uint, f UpdateInstanceFields) (*model.Instance, error) {
 	releaseOperation := s.acquireInstanceOperation(id)
 	defer releaseOperation()
+	if opHold(s.db, id) {
+		return nil, ErrDeskBlocked
+	}
 
 	instance, err := s.GetByID(id)
 	if err != nil {
@@ -996,6 +1000,9 @@ func (s *InstanceService) Update(id uint, f UpdateInstanceFields) (*model.Instan
 		changedRoute := before.environment != after.environment || before.namespace != after.namespace || bound && before.alias != after.alias
 		if s.deployment != nil && (before.conflict || changedRoute || !s.deployment.accepts(&proposed)) {
 			return nil, ErrPlaneMismatch
+		}
+		if deskEnvironment(instance) == "staging" && deskEnvironment(&proposed) != "staging" {
+			return nil, ErrProductionConfirmation
 		}
 	}
 	prevName, prevRole, prevTags := instance.Name, instance.Role, instance.Tags
@@ -1205,6 +1212,9 @@ func (s *InstanceService) DeleteForExpectedNode(id, expectedNodeID uint) error {
 func (s *InstanceService) deleteInternal(id, expectedNodeID uint) error {
 	releaseOperation := s.acquireInstanceOperation(id)
 	defer releaseOperation()
+	if opHold(s.db, id) {
+		return ErrDeskBlocked
+	}
 
 	instance, err := s.GetByID(id)
 	if err != nil {
@@ -1534,6 +1544,9 @@ func (s *InstanceService) startWithGuard(id, expectedNodeID uint, before func(*m
 			releaseOperation()
 		}
 	}()
+	if before == nil && opHold(s.db, id) {
+		return ErrDeskBlocked
+	}
 
 	instance, err := s.GetByID(id)
 	if err != nil {
@@ -1680,6 +1693,9 @@ func (s *InstanceService) stopInternal(id, expectedNodeID uint) error {
 			releaseOperation()
 		}
 	}()
+	if opHold(s.db, id) {
+		return ErrDeskBlocked
+	}
 
 	instance, err := s.GetByID(id)
 	if err != nil {
@@ -1725,6 +1741,9 @@ func (s *InstanceService) restartInternal(id, expectedNodeID uint) error {
 			releaseOperation()
 		}
 	}()
+	if opHold(s.db, id) {
+		return ErrDeskBlocked
+	}
 
 	instance, err := s.GetByID(id)
 	if err != nil {
@@ -1827,6 +1846,9 @@ func (s *InstanceService) killInternal(id, expectedNodeID uint) error {
 			releaseOperation()
 		}
 	}()
+	if opHold(s.db, id) {
+		return ErrDeskBlocked
+	}
 
 	instance, err := s.GetByID(id)
 	if err != nil {
@@ -1871,6 +1893,9 @@ func (s *InstanceService) AdoptForeignRuntime(id uint) error {
 	// 与其它生命周期操作共用同一把单实例锁：接管内含「停进程 + 拉起进程」，不得与删除/启停并发穿叉。
 	releaseOperation := s.acquireInstanceOperation(id)
 	defer releaseOperation()
+	if opHold(s.db, id) {
+		return ErrDeskBlocked
+	}
 
 	instance, _, client, err := s.managedProcessClient(id)
 	if err != nil {
@@ -1932,6 +1957,9 @@ func (s *InstanceService) AdoptForeignRuntime(id uint) error {
 // 与 Start/Stop 的异步委托不同：命令需即时反馈成功/失败，故走同步委托（与 GetMetrics 一致），
 // 不经 spawnDelegate，因此测试中 Shutdown 禁用异步委托后仍可观测结果。
 func (s *InstanceService) SendCommand(id uint, command string) error {
+	if opHold(s.db, id) {
+		return ErrDeskBlocked
+	}
 	return s.sendCommandInternal(id, command, 0)
 }
 
@@ -1939,6 +1967,9 @@ func (s *InstanceService) SendCommand(id uint, command string) error {
 func (s *InstanceService) SendCommandForExpectedNode(id uint, command string, expectedNodeID uint) error {
 	if expectedNodeID == 0 {
 		return fmt.Errorf("expectedNodeID 无效")
+	}
+	if opHold(s.db, id) {
+		return ErrDeskBlocked
 	}
 	return s.sendCommandInternal(id, command, expectedNodeID)
 }
@@ -2105,6 +2136,18 @@ func (s *InstanceService) buildCreateInstanceRequest(instance *model.Instance) (
 		}
 	}
 
+	// Native servers have no JVM heap flags. Use the reviewed launch budget
+	// for the same daemon admission check used for Java instances.
+	if isBedrock(instance) {
+		spec, err := parseLaunchSpec(instance.LaunchSpec)
+		if err != nil || spec == nil || spec.MemoryMb < 1 {
+			return nil, ErrInvalidLaunchSpec
+		}
+		if envVars == nil {
+			envVars = make(map[string]string)
+		}
+		envVars["JM_DAEMON_MEMORY_MB"] = fmt.Sprint(spec.MemoryMb)
+	}
 	// 解析实例绑定的 JDK 安装路径下发给 Worker：Worker 启动时据此注入 JAVA_HOME 并把
 	// <jdk>/bin 接入 PATH，结构化启动命令里的 `java` 即指向它。
 	jdkPath, err := s.resolveJDKPath(instance)
@@ -3377,6 +3420,26 @@ func (s *InstanceService) preflightStartContext(parent context.Context, instance
 	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
 	defer cancel()
 
+	if spec, e := parseLaunchSpec(instance.LaunchSpec); e != nil {
+		return ErrInvalidLaunchSpec
+	} else if spec != nil && spec.LauncherDigest != "" {
+		files := spec.JavaArgFiles
+		limit := int64(1 << 20)
+		if spec.CoreKind == "bedrock" {
+			if !isBedrock(instance) {
+				return ErrDeskBlocked
+			}
+			files = []string{"bedrock_server"}
+			limit = 512 << 20
+		}
+		if len(files) != 1 || !safeLaunchRelPath(files[0]) || !validSum(spec.LauncherDigest) {
+			return ErrInvalidLaunchSpec
+		}
+		hash, err := client.Worker.HashFile(ctx, &workerpb.HashFileRequest{InstanceUuid: instance.UUID, Path: files[0], MaxBytes: limit})
+		if err != nil || hash == nil || hash.TooLarge || hash.Error != "" || hash.Sha256 != spec.LauncherDigest {
+			return &PreflightError{Reason: "启动参数文件已变化，请重新核对启动规格"}
+		}
+	}
 	resp, err := client.Worker.PreflightStartInstance(ctx, &workerpb.InstanceActionRequest{
 		InstanceUuid: instance.UUID,
 	})

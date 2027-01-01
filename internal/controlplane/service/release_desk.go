@@ -18,15 +18,18 @@ import (
 )
 
 type ReleaseDesk struct {
-	files   *FileService
-	plane   *Deployment
-	db      *gorm.DB
-	ws      *gitops.WorkspaceService
-	source  *gitops.Service
-	assets  *AssetService
-	catalog *ArtifactCatalogService
-	node    deskNode
-	allowed func(actor, target uint, review bool) bool
+	ArchiveAccess     func(user, group uint, review bool) bool
+	AgentWriteAllowed func(uint, uint, string) bool
+	snapshots         *SnapshotService
+	files             *FileService
+	plane             *Deployment
+	db                *gorm.DB
+	ws                *gitops.WorkspaceService
+	source            *gitops.Service
+	assets            *AssetService
+	catalog           *ArtifactCatalogService
+	node              deskNode
+	allowed           func(actor, target uint, review bool) bool
 }
 
 type deskNode interface {
@@ -40,18 +43,20 @@ type deskNode interface {
 }
 
 type DeskRequest struct {
-	Proof       *TestProof `json:"proof,omitempty"`
-	shared      *model.Instance
-	Target      uint   `json:"target"`
-	Kind        string `json:"kind"`
-	Reason      string `json:"reason"`
-	WorkspaceID uint   `json:"workspaceId"`
-	Commit      string `json:"commit"`
-	ParentID    uint   `json:"parentId"`
-	Path        string `json:"path"`
-	Content     string `json:"content"`
-	Before      string `json:"before"`
-	Live        bool   `json:"live"`
+	Paths          []string   `json:"paths,omitempty"`
+	SourceRevision uint64     `json:"sourceRevision,omitempty"`
+	Proof          *TestProof `json:"proof,omitempty"`
+	shared         *model.Instance
+	Target         uint   `json:"target"`
+	Kind           string `json:"kind"`
+	Reason         string `json:"reason"`
+	WorkspaceID    uint   `json:"workspaceId"`
+	Commit         string `json:"commit"`
+	ParentID       uint   `json:"parentId"`
+	Path           string `json:"path"`
+	Content        string `json:"content"`
+	Before         string `json:"before"`
+	Live           bool   `json:"live"`
 }
 
 func missingDeskFile(name string) deskValue {
@@ -70,14 +75,20 @@ type deskFile struct {
 	After  deskValue `json:"after"`
 }
 type deskPlan struct {
-	Proof      *TestProof `json:"proof,omitempty"`
-	NodeID     uint       `json:"nodeId,omitempty"`
-	Binding    string
-	Generation string
-	Role       model.InstanceRole
-	Live       bool
-	Files      []deskFile
-	Source     string
+	Independent     bool   `json:"independent,omitempty"`
+	SourceRevision  uint64 `json:"sourceRevision,omitempty"`
+	WindowID        uint   `json:"windowId,omitempty"`
+	WindowRevision  uint64 `json:"windowRevision,omitempty"`
+	attempted       map[string]bool
+	StandaloneStart bool       `json:"standaloneStart,omitempty"`
+	Proof           *TestProof `json:"proof,omitempty"`
+	NodeID          uint       `json:"nodeId,omitempty"`
+	Binding         string
+	Generation      string
+	Role            model.InstanceRole
+	Live            bool
+	Files           []deskFile
+	Source          string
 }
 type DeskDetail struct {
 	model.ReleaseOperation
@@ -95,7 +106,7 @@ func (s *ReleaseDesk) target(actor, id uint, review bool) (*model.Instance, stri
 		return nil, "", gitops.ErrForbidden
 	}
 	var i model.Instance
-	if s.db.First(&i, id).Error != nil || i.UUID == "" || i.NodeID == 0 || !deskName.MatchString(i.Name) || i.Type != model.InstanceTypeMinecraftJava || i.ImportState != "" || i.RuntimeDriftPID != 0 {
+	if s.db.First(&i, id).Error != nil || i.UUID == "" || i.NodeID == 0 || !deskName.MatchString(i.Name) || i.Type != model.InstanceTypeMinecraftJava && !(deskEnvironment(&i) == "test" && isBedrock(&i)) || i.ImportState != "" || i.RuntimeDriftPID != 0 {
 		return nil, "", ErrDeskBlocked
 	}
 	env := deskEnvironment(&i)
@@ -182,6 +193,9 @@ func (s *ReleaseDesk) Live(ctx context.Context, actor, id uint, name string) (de
 
 func deskAllowed(i *model.Instance, name string) bool {
 	if !deskPath(name) {
+		return false
+	}
+	if i.Role == model.InstanceRoleProxy && i.ImportedProxyKind != "" && i.ImportedProxyKind != "velocity" && name == gitopsconfig.Velocity {
 		return false
 	}
 	if path.Dir(name) == "plugins" && strings.HasSuffix(name, ".jar") {
@@ -351,6 +365,9 @@ func (s *ReleaseDesk) prepareRequest(ctx context.Context, actor uint, in DeskReq
 		return DeskDetail{}, gitops.ErrInvalidRequest
 	}
 	now := time.Now().UTC().Truncate(time.Second)
+	if opHold(s.db, i.ID) || isBedrock(i) && !slices.Contains([]string{"stop", "start", "restart"}, in.Kind) {
+		return DeskDetail{}, ErrDeskBlocked
+	}
 	o := model.ReleaseOperation{OwnerID: actor, InstanceID: i.ID, InstanceName: i.Name, Environment: env, Kind: in.Kind, Reason: reason, CreatedAt: now, ExpiresAt: now.Add(24 * time.Hour)}
 	plan := deskPlan{NodeID: i.NodeID, Binding: deskBinding(i), Role: i.Role, Live: in.Live}
 	if in.Live && in.Kind != "emergency" && in.Kind != "rollback" {
@@ -363,6 +380,17 @@ func (s *ReleaseDesk) prepareRequest(ctx context.Context, actor uint, in DeskReq
 	case "test", "emergency":
 		if in.Kind == "test" && env != "test" || in.Kind == "emergency" && env != "prod" {
 			return DeskDetail{}, ErrDeskBlocked
+		}
+		if len(in.Paths) > 0 {
+			if in.Kind != "test" {
+				return DeskDetail{}, gitops.ErrInvalidRequest
+			}
+			desired, err = s.sourceTest(ctx, i, in)
+			if err != nil {
+				return DeskDetail{}, err
+			}
+			plan.Source, plan.SourceRevision, o.Commit = in.Commit, in.SourceRevision, in.Commit
+			break
 		}
 		if in.Kind == "emergency" {
 			o.ExpiresAt = now.Add(30 * time.Minute)
@@ -397,13 +425,18 @@ func (s *ReleaseDesk) prepareRequest(ctx context.Context, actor uint, in DeskReq
 		}
 	case "promote", "rollback":
 		if in.Kind == "promote" && s.plane != nil {
-			if in.ParentID != 0 || env != "prod" {
+			if in.ParentID != 0 || (env != "prod" && env != "staging") {
 				return DeskDetail{}, ErrTestProof
 			}
 			files, e := s.plane.verify(in.Proof, i, now)
 			if e != nil {
 				return DeskDetail{}, e
 			}
+			view, errView := s.SourceView(ctx)
+			if errView != nil || view.State != "ready" {
+				return DeskDetail{}, gitops.ErrSourceChanged
+			}
+			plan.SourceRevision = view.Revision
 			plan.Proof = in.Proof
 			o.Commit = in.Proof.Claims.Commit
 			plan.Source, desired, err = s.approvedFiles(ctx, i, files)
@@ -424,6 +457,10 @@ func (s *ReleaseDesk) prepareRequest(ctx context.Context, actor uint, in DeskReq
 			return DeskDetail{}, ErrDeskBlocked
 		}
 		o.ParentID, o.Commit = old.ID, old.Commit
+		// Inverting a reviewed Git rollout must not silently reduce its approval level.
+		if in.Kind == "rollback" && (parent.SourceRevision != 0 || parent.Independent || parent.WindowID != 0) {
+			plan.Independent = true
+		}
 		if in.Kind == "promote" {
 			if env != "prod" || old.Environment != "test" || old.Kind != "test" || old.State != "verified" || old.Receipt == "" {
 				return DeskDetail{}, ErrDeskBlocked
@@ -445,20 +482,22 @@ func (s *ReleaseDesk) prepareRequest(ctx context.Context, actor uint, in DeskReq
 			}
 		}
 	case "restart", "stop", "start":
-		if env != "prod" || in.Live {
+		if !slices.Contains([]string{"test", "staging", "prod"}, env) || in.Live {
 			return DeskDetail{}, ErrDeskBlocked
 		}
 		o.ExpiresAt = now.Add(15 * time.Minute)
 	default:
 		return DeskDetail{}, gitops.ErrInvalidRequest
 	}
-	if i.Status != model.InstanceStatusRunning && i.Status != model.InstanceStatusStopped || in.Kind == "start" && i.Status != model.InstanceStatusStopped || (in.Kind == "restart" || in.Kind == "stop" || in.Live) && i.Status != model.InstanceStatusRunning {
+	idle := i.Status == model.InstanceStatusStopped || in.Kind == "start" && i.Status == model.InstanceStatusCrashed
+	if !idle && i.Status != model.InstanceStatusRunning || in.Kind == "start" && !idle || (in.Kind == "restart" || in.Kind == "stop" || in.Live) && i.Status != model.InstanceStatusRunning {
 		return DeskDetail{}, ErrDeskBlocked
 	}
 	if in.Live && len(desired) != 1 {
 		return DeskDetail{}, ErrDeskBlocked
 	}
-	if plan.Generation, err = s.node.Inspect(ctx, i); err != nil || plan.Generation == "" {
+	plan.StandaloneStart = in.Kind == "start"
+	if plan.Generation, err = s.inspectPlan(ctx, i, plan); err != nil || plan.Generation == "" {
 		return DeskDetail{}, ErrDeskBlocked
 	}
 	modified := 0
@@ -516,7 +555,7 @@ func (s *ReleaseDesk) prepareRequest(ctx context.Context, actor uint, in DeskReq
 	o.Plan = string(raw)
 	o.Digest = operationDigest(&o)
 	o.State = "review"
-	if env == "test" {
+	if env == "test" && plan.SourceRevision == 0 && !plan.Independent {
 		o.State = "ready"
 	}
 	if !persist {
@@ -537,7 +576,21 @@ func (s *ReleaseDesk) preflight(ctx context.Context, i *model.Instance, p deskPl
 			return err
 		}
 	}
+	if p.Independent {
+		if err := s.nodeReady(ctx, i); err != nil {
+			return err
+		}
+	}
 	if p.Source != "" {
+		if p.SourceRevision != 0 {
+			source, err := s.SourceView(ctx)
+			if err != nil || source.Revision != p.SourceRevision || source.Commit != p.Source {
+				return gitops.ErrSourceChanged
+			}
+		}
+		if err := s.nodeReady(ctx, i); err != nil {
+			return err
+		}
 		head, err := s.checkGit(ctx, i, p.Files)
 		if err != nil || head != p.Source {
 			return gitops.ErrSourceChanged
@@ -555,7 +608,7 @@ func (s *ReleaseDesk) preflight(ctx context.Context, i *model.Instance, p deskPl
 			return gitops.ErrInputChanged
 		}
 	}
-	if g, err := s.node.Inspect(ctx, i); err != nil || g != p.Generation {
+	if g, err := s.inspectPlan(ctx, i, p); err != nil || g != p.Generation {
 		return gitops.ErrInputChanged
 	}
 	return nil
@@ -575,6 +628,9 @@ func (s *ReleaseDesk) act(ctx context.Context, actor, id uint, action string, in
 	if err != nil {
 		return DeskDetail{}, err
 	}
+	if opHold(s.db, o.InstanceID) && action != "cancel" && action != "reject" {
+		return DeskDetail{}, ErrDeskBlocked
+	}
 	if o.WaveID != waveID && action != "sync" {
 		return DeskDetail{}, ErrDeskBlocked
 	}
@@ -588,6 +644,12 @@ func (s *ReleaseDesk) act(ctx context.Context, actor, id uint, action string, in
 	var p deskPlan
 	if err = json.Unmarshal([]byte(o.Plan), &p); err != nil {
 		return DeskDetail{}, ErrDeskBlocked
+	}
+	if p.WindowID != 0 && (action == "approve" || action == "execute") {
+		w, e := s.windowReady(ctx, p.WindowID, o.OwnerID, i.ID, p.WindowRevision, "")
+		if e != nil || o.ID != w.OrderID || o.Kind != "test" || env != "test" || action == "execute" && (o.ReviewerID == 0 || o.ReviewerID == o.OwnerID) {
+			return DeskDetail{}, ErrDeskBlocked
+		}
 	}
 	update := map[string]any{}
 	switch action {
@@ -635,7 +697,7 @@ func (s *ReleaseDesk) act(ctx context.Context, actor, id uint, action string, in
 		}
 		update["needs_sync"] = false
 	case "execute":
-		if actor != o.OwnerID || o.State != "ready" || !time.Now().Before(o.ExpiresAt) || in.Confirmation != i.Name || env == "prod" && (o.ReviewerID == 0 || o.ReviewerID == actor) {
+		if actor != o.OwnerID || o.State != "ready" || !time.Now().Before(o.ExpiresAt) || in.Confirmation != i.Name || (env == "prod" || env == "staging" || p.SourceRevision != 0 || p.Independent) && (o.ReviewerID == 0 || o.ReviewerID == actor) {
 			return DeskDetail{}, gitops.ErrForbidden
 		}
 		if err = s.preflight(ctx, i, p, o.OwnerID, o.ReviewerID); err != nil {
@@ -653,6 +715,19 @@ func (s *ReleaseDesk) act(ctx context.Context, actor, id uint, action string, in
 			var current model.Instance
 			if tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&current, i.ID).Error != nil || p.Binding != deskBinding(&current) || !time.Now().Before(o.ExpiresAt) {
 				return gitops.ErrInputChanged
+			}
+			if s.snapshots != nil {
+				if p.WindowID != 0 {
+					locked := tx.Model(&model.ServiceWindow{}).Where("id=? AND order_id=? AND busy='' AND revision=? AND state='backed_up' AND held_target=?", p.WindowID, id, p.WindowRevision, i.ID).Update("busy", "release")
+					if locked.Error != nil || locked.RowsAffected != 1 {
+						return ErrDeskBlocked
+					}
+				} else {
+					var held int64
+					if tx.Model(&model.ServiceWindow{}).Where("held_target=? OR held_gateway=?", i.ID, i.ID).Count(&held).Error != nil || held != 0 {
+						return ErrDeskBlocked
+					}
+				}
 			}
 			var count int64
 			if tx.Model(&model.ReleaseOperation{}).Where("instance_id = ? AND state = ?", i.ID, "running").Count(&count).Error != nil || count != 0 {
@@ -694,6 +769,9 @@ func (s *ReleaseDesk) act(ctx context.Context, actor, id uint, action string, in
 		// After the claim a disconnected browser must not cause a second stop.
 		run, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Minute)
 		defer cancel()
+		if p.WindowID != 0 {
+			p.attempted = map[string]bool{}
+		}
 		state, receipt, runErr := s.apply(run, i, &o.ReleaseOperation, p)
 		updates := map[string]any{"state": state, "receipt": receipt}
 		if runErr == nil && state == "verified" {
@@ -701,12 +779,42 @@ func (s *ReleaseDesk) act(ctx context.Context, actor, id uint, action string, in
 		}
 		if runErr != nil {
 			updates["state"] = "failed"
-			updates["failure"] = "RECHECK_FILES_AND_PROCESS"
+			switch runErr {
+			case errPlayersOnline:
+				updates["failure"] = "PLAYERS_ONLINE"
+			case errPlayerCountUnavailable:
+				updates["failure"] = "PLAYER_COUNT_UNAVAILABLE"
+			default:
+				updates["failure"] = "RECHECK_FILES_AND_PROCESS"
+			}
 		}
 		if o.Kind == "emergency" || o.Kind == "rollback" && env == "prod" {
 			updates["needs_sync"] = true
 		}
+		var windowUpdate map[string]any
+		if p.WindowID != 0 {
+			windowUpdate = map[string]any{"busy": "", "revision": p.WindowRevision + 1, "state": "running", "failure": "", "verified_run": receipt, "ready_at": time.Now().UTC()}
+			if runErr != nil {
+				rollbackID, restored, err := s.recoverBundle(run, &o.ReleaseOperation, p, p.attempted)
+				updates["recovery_id"] = rollbackID
+				if err == nil {
+					updates["failure"] = "AUTO_RESTORED"
+					windowUpdate["verified_run"] = restored
+					windowUpdate["failure"] = "AUTO_RESTORED"
+				} else {
+					windowUpdate["state"] = "blocked"
+					windowUpdate["verified_run"] = ""
+					windowUpdate["failure"] = "RECOVERY_BLOCKED"
+				}
+			}
+		}
 		if err = s.db.Transaction(func(tx *gorm.DB) error {
+			if windowUpdate != nil {
+				r := tx.Model(&model.ServiceWindow{}).Where("id=? AND busy='release' AND order_id=?", p.WindowID, id).Updates(windowUpdate)
+				if r.Error != nil || r.RowsAffected != 1 {
+					return ErrDeskBlocked
+				}
+			}
 			res := tx.Model(&model.ReleaseOperation{}).Where("id = ? AND state = ?", id, "running").Updates(updates)
 			if res.Error != nil || res.RowsAffected != 1 {
 				return ErrDeskBlocked
@@ -727,7 +835,7 @@ func (s *ReleaseDesk) apply(ctx context.Context, i *model.Instance, o *model.Rel
 	var done []string
 	fail := func() (string, string, error) { return "failed", strings.Join(done, ","), ErrDeskBlocked }
 	authorized := func() bool {
-		return ctx.Err() == nil && s.allowed(o.OwnerID, i.ID, false) && (o.Environment != "prod" || o.ReviewerID != 0 && o.OwnerID != o.ReviewerID && s.allowed(o.ReviewerID, i.ID, true))
+		return ctx.Err() == nil && s.allowed(o.OwnerID, i.ID, false) && ((o.Environment != "prod" && o.Environment != "staging" && p.WindowID == 0 && p.SourceRevision == 0 && !p.Independent) || o.ReviewerID != 0 && o.OwnerID != o.ReviewerID && s.allowed(o.ReviewerID, i.ID, true))
 	}
 	if !authorized() {
 		return fail()
@@ -739,6 +847,9 @@ func (s *ReleaseDesk) apply(ctx context.Context, i *model.Instance, o *model.Rel
 	}
 	if !p.Live && i.Status == model.InstanceStatusRunning {
 		if err := s.node.Stop(ctx, i, previous); err != nil {
+			if err == errPlayersOnline || err == errPlayerCountUnavailable {
+				return "failed", "", err
+			}
 			return fail()
 		}
 		done = append(done, "stopped")
@@ -752,7 +863,13 @@ func (s *ReleaseDesk) apply(ctx context.Context, i *model.Instance, o *model.Rel
 		}
 		if f.Before.SHA256 != f.After.SHA256 {
 			actual, e := s.node.Read(ctx, i, f.Path)
-			if e != nil || actual.SHA256 != f.Before.SHA256 || s.node.Write(ctx, i, f) != nil {
+			if e != nil || actual.SHA256 != f.Before.SHA256 {
+				return fail()
+			}
+			if p.attempted != nil {
+				p.attempted[f.Path] = true
+			}
+			if s.node.Write(ctx, i, f) != nil {
 				return fail()
 			}
 		}
@@ -765,7 +882,19 @@ func (s *ReleaseDesk) apply(ctx context.Context, i *model.Instance, o *model.Rel
 	if p.Live {
 		return "pending_restart", strings.Join(done, ","), nil
 	}
-	if !authorized() || s.node.Start(ctx, i) != nil {
+	if !authorized() {
+		return fail()
+	}
+	var startErr error
+	if worker, ok := s.node.(*deskWorker); ok && p.StandaloneStart {
+		if o.Kind != "start" || len(p.Files) != 0 || !canColdStart(i) {
+			return fail()
+		}
+		startErr = worker.start(ctx, i, true)
+	} else {
+		startErr = s.node.Start(ctx, i)
+	}
+	if startErr != nil {
 		return fail()
 	}
 	generation, err := s.node.Verify(ctx, i, previous, p.Files)
@@ -778,6 +907,11 @@ func (s *ReleaseDesk) apply(ctx context.Context, i *model.Instance, o *model.Rel
 // A crash can leave partial writes. Never retry an unacknowledged operation on boot.
 func (s *ReleaseDesk) Recover() error {
 	return s.db.Transaction(func(tx *gorm.DB) error {
+		if tx.Migrator().HasTable(&model.ServiceWindow{}) {
+			if err := tx.Model(&model.ServiceWindow{}).Where("busy <> ''").Updates(map[string]any{"busy": "", "state": "blocked", "revision": gorm.Expr("revision+1"), "failure": "CHECK_STATE"}).Error; err != nil {
+				return err
+			}
+		}
 		if err := tx.Model(&model.ReleaseOperation{}).Where("state=? AND environment=? AND kind IN ?", "running", "prod", []string{"emergency", "rollback"}).UpdateColumn("needs_sync", true).Error; err != nil {
 			return err
 		}
@@ -877,4 +1011,29 @@ func (s *ReleaseDesk) Backport(ctx context.Context, actor, id, workspace uint, r
 		changes[key] = value
 	}
 	return s.ws.WriteDraftSet(ctx, ws.ID, actor, revision, changes)
+}
+
+// A newly imported idle instance has no previous Java generation. A standalone
+// start uses the stopped binding and Worker preflight, never a synthetic exit
+// receipt. Every operation that writes files still requires safe lifecycle proof.
+func (s *ReleaseDesk) inspectPlan(ctx context.Context, i *model.Instance, p deskPlan) (string, error) {
+	n, native := s.node.(*deskWorker)
+	if !p.StandaloneStart || !native {
+		return s.node.Inspect(ctx, i)
+	}
+	if len(p.Files) > 0 || p.Live || !canColdStart(i) {
+		return "", ErrDeskBlocked
+	}
+	now, _, e := n.bound(i)
+	if e != nil || deskBinding(now) != p.Binding || now.PID != 0 || now.RuntimeDriftPID != 0 {
+		return "", ErrDeskBlocked
+	}
+	if e := n.inst.preflightStartContext(ctx, now); e != nil {
+		return "", e
+	}
+	return "stopped:" + p.Binding, nil
+}
+
+func canColdStart(i *model.Instance) bool {
+	return i != nil && i.PID == 0 && i.RuntimeDriftPID == 0 && (i.Status == model.InstanceStatusStopped || i.Status == model.InstanceStatusCrashed)
 }

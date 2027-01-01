@@ -14,6 +14,7 @@ import (
 	"github.com/jhump/grpctunnel"
 	"github.com/jhump/grpctunnel/tunnelpb"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/keepalive"
 	"google.golang.org/grpc/metadata"
 
 	"github.com/wcpe/JianManager/internal/platform/grpcmsg"
@@ -145,7 +146,10 @@ func (r *Runner) loop() {
 
 // serveOnce 建一次隧道并阻塞服务到断开；返回断开原因。
 func (r *Runner) serveOnce() error {
-	conn, err := r.dialer.NewClient(r.cpAddr, r.dialOpts...)
+	// The heartbeat uses a different connection. A restored VPN route cannot
+	// wake an idle half-open reverse stream after the server discarded it.
+	opts := []grpc.DialOption{grpc.WithKeepaliveParams(keepalive.ClientParameters{Time: 30 * time.Second, Timeout: 10 * time.Second, PermitWithoutStream: false})}
+	conn, err := r.dialer.NewClient(r.cpAddr, append(opts, r.dialOpts...)...)
 	if err != nil {
 		return err
 	}

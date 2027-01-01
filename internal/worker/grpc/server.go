@@ -661,6 +661,9 @@ func (s *Server) GetInstanceMetrics(ctx context.Context, req *workerpb.GetInstan
 		return resp, nil
 	}
 
+	if s.manager.NativeGame(req.InstanceUuid, int(req.ServerPort)) {
+		return s.nativeMetrics(ctx, req.InstanceUuid, int(req.ServerPort)), nil
+	}
 	// 采集优先级链 `探针 → SLP → Query → 不可用`：与心跳链路共用同一编排函数，
 	// 确保两条链路的来源与「不可用」语义一致。探针与实例同机，直探 localhost。
 	// 直探超时取 CP 经心跳下发的生效值（：超时可配）；此链路是用户手动触发的实时查询，

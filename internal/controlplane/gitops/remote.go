@@ -84,6 +84,9 @@ func (r *remoteSession) checkSource() error {
 }
 
 func (r *remoteSession) read(path string, dest any) error {
+	if m := r.svc.github.mirror; m != nil {
+		return m.read(r.ctx, r.src, path, dest)
+	}
 	_, err := r.svc.github.request(r.ctx, r.src.Owner, r.src.Repo, r.src.TokenEnv, http.MethodGet, "/git/"+path, nil, dest)
 	return err
 }

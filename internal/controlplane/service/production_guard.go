@@ -71,7 +71,7 @@ func deskEnvironment(i *model.Instance) string {
 		return ""
 	}
 	switch l.environment {
-	case "test", "dev", "prod":
+	case "test", "dev", "prod", "staging":
 		return l.environment
 	}
 	return ""
@@ -88,7 +88,7 @@ func (d *Deployment) simulated(i *model.Instance) bool {
 
 func (d *Deployment) protects(i *model.Instance) bool {
 	labels := classifyTarget(i)
-	return d != nil && d.Role == ProductionPlane || labels.conflict || labels.production && !d.simulated(i)
+	return d != nil && d.Role == ProductionPlane || labels.conflict || labels.production && !d.simulated(i) || labels.environment == "staging" || labels.namespace == "staging" || labels.alias == "staging"
 }
 
 func (s *InstanceService) protects(i *model.Instance) bool {
@@ -114,6 +114,8 @@ func (s *InstanceService) labelInstance(i *model.Instance) {
 		out.Purpose = "conflict"
 	case d.simulated(i):
 		out.Purpose = "simulation"
+	case env == "staging" && !l.production:
+		out.Purpose = "development"
 	case d.protects(i):
 		out.Purpose = "production"
 	case env != "":
@@ -143,4 +145,12 @@ func productionCommand(cmd string) bool {
 		}
 	}
 	return false
+}
+
+// AgentEnvironment returns only a consistent server-side environment.
+func AgentEnvironment(i *model.Instance) string {
+	if i == nil {
+		return ""
+	}
+	return deskEnvironment(i)
 }

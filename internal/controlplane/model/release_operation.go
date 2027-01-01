@@ -5,6 +5,8 @@ import "time"
 // ReleaseOperation freezes both sides of a reviewed, single-instance change.
 // Content, including restoration data, is never returned by list endpoints.
 type ReleaseOperation struct {
+	WindowID     uint       `json:"windowId,omitempty"`
+	RecoveryID   uint       `json:"recoveryId,omitempty"`
 	WaveID       uint       `gorm:"index;not null;default:0" json:"waveId,omitempty"`
 	Sequence     int        `gorm:"not null;default:0" json:"sequence,omitempty"`
 	ID           uint       `gorm:"primaryKey" json:"id"`

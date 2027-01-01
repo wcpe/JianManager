@@ -259,6 +259,9 @@ func AutoMigrate(db *gorm.DB) error {
 		&model.GitOpsObservation{},
 		// GitOps P3 工作区、提交链、冲突草稿、环境基线和实例覆盖。
 		&model.DeploymentPin{},
+		&model.MaintenanceRequest{},
+		&model.ServiceWindow{},
+		&model.OperationPlan{}, &model.OperationHold{}, &model.ArchiveJob{},
 		&model.ReleaseOperation{},
 		&model.ReleaseWave{},
 		&model.GitOpsWorkspace{},

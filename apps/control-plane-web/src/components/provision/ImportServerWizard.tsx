@@ -1,4 +1,5 @@
 // 视图已回迁应用侧（迁包已撤销）；本层只做候选取数、探测/预检/权限修复/导入写请求与提示文案。
+import { useGroups } from '@/api/groups'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useNavigate } from 'react-router'
@@ -53,6 +54,7 @@ export default function ImportServerWizard({ open, onClose, onImported, initialN
   const { data: nodes } = useNodes()
 
   // 取数查询键由视图上报（节点草稿留在视图内），本层只保存查询键本身。
+  const groups = useGroups()
   const [query, setQuery] = useState<ImportServerQueryInput>(() => makeImportServerQueryInit(initialNodeId))
   const { data: jdks } = useNodeJDKs(query.nodeId ? Number(query.nodeId) : 0)
 
@@ -70,13 +72,14 @@ export default function ImportServerWizard({ open, onClose, onImported, initialN
     value: String(n.id),
     label: `${n.name} · ${nodeStatusLabel(n.status)}`,
   }))
-  const jdkOptions: ComboboxOption[] = (jdks ?? []).map((j) => ({
-    value: String(j.id),
+  const jdkOptions: (ComboboxOption & { major?: number })[] = (jdks ?? []).map((j) => ({
+    value: String(j.id), major: j.majorVersion,
     label: `${j.vendor} ${j.majorVersion} (${j.version})`,
   }))
 
   return (
     <ImportServerWizardView
+      groups={groups.data ?? []}
       open={open}
       initialNodeId={initialNodeId}
       nodeOptions={nodeOptions}
@@ -125,6 +128,11 @@ export default function ImportServerWizard({ open, onClose, onImported, initialN
               mode: draft.mode,
               name: draft.name.trim(),
               jarPath: draft.jarPath,
+              expectedProxy: draft.expectedProxy,
+              expectedPlatform: draft.expectedPlatform,
+              expectedLauncher: draft.expectedLauncher,
+              expectedPort: draft.expectedPort,
+              groupId: draft.groupId,
               jdkId: draft.jdkId ? Number(draft.jdkId) : undefined,
               registerJdkPaths: draft.jdkPaths.length > 0 ? draft.jdkPaths : undefined,
               memoryMb: draft.memoryMb ? Number(draft.memoryMb) : undefined,

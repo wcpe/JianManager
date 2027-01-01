@@ -280,6 +280,12 @@ service WorkerService {
   // RestoreBackup 按备份链顺序（全量基 + 各增量）回放归档到实例工作目录；
   // 远程归档先据 storage 拉回本地再回放。
   rpc RestoreBackup(RestoreBackupRequest) returns (RestoreBackupResponse);
+  // Restores only to a fresh temporary directory. Does not write the instance.
+  rpc VerifyArchive(VerifyArchiveRequest) returns (VerifyArchiveResponse);
+  rpc ReadRetiredArchive(VerifyArchiveRequest) returns (stream RetiredChunk);
+  rpc StoreRetiredArchive(stream RetiredChunk) returns (VerifyArchiveResponse);
+  rpc RebuildRetiredArchive(RebuildRetiredRequest) returns (VerifyArchiveResponse);
+  rpc PurgeRetiredArchive(VerifyArchiveRequest) returns (VerifyArchiveResponse);
   // TestStorageBackend 对远程备份存储做一次非破坏性读写删除探测。
   rpc TestStorageBackend(TestStorageBackendRequest) returns (TestStorageBackendResponse);
 
@@ -2438,6 +2444,8 @@ message ImportJarCandidate {
   string path = 1;             // 相对导入根、以「/」分隔的路径（深度≤2）
   int64 size = 2;              // 字节
   string main_class_hint = 3;  // MANIFEST Main-Class 嗅探结果（仅排序/展示提示，可为空）
+  string launcher_digest = 5; // 受支持的已安装模组启动器参数文件摘要。
+  int32 minimum_java = 4; // 入口类声明的最低 JVM 版本，未知为 0。
 }
 
 // ImportJdkCandidate 一个内嵌 JDK 候选（jre*/jdk*/runtime/java 子目录经 JDK 探测确认）。
@@ -2457,6 +2465,12 @@ message InspectServerDirResponse {
   int32 server_port = 5;       // server.properties 的 server-port（0=未知）
   bool eula_accepted = 6;      // eula.txt 是否 eula=true
   bool props_found = 7;        // 是否存在可解析的 server.properties
+  // 只回传类型与监听端口，不回传主机地址、配置内容或转发凭据。
+  string proxy_kind = 8;
+  string detected_platform = 9;
+  bool ambiguous = 10;
+  bool active_listener = 11;
+  bool requires_launcher = 12;
 }
 
 message ImportServerDirRequest {
@@ -3469,4 +3483,26 @@ message ManageProxyProbeResponse {
   string identity_state = 3; // missing / present / invalid
   bool connected = 4; // 当前桥会话，不代表新身份已生效
   bool changed = 5;
+}
+
+message VerifyArchiveRequest {
+  string instance_uuid = 1;
+  string backup_uuid = 2;
+  string checksum = 3;
+}
+message VerifyArchiveResponse {
+  bool verified = 1;
+  int64 restored_files = 2;
+}
+
+// Only complete local archives keyed by both server and backup UUID are
+// portable. No source path or absolute destination crosses the tunnel.
+message RetiredChunk {
+  VerifyArchiveRequest archive = 1;
+  uint64 offset = 2;
+  bytes data = 3;
+}
+message RebuildRetiredRequest {
+  VerifyArchiveRequest archive = 1;
+  string slug = 2;
 }

@@ -25,6 +25,7 @@ import ImportReview from './gitops/ImportReview'
 
 type Course = { node: number; id: number; step: number; batch: number }
 type Progress = {
+  platform?: string
   instanceId: number; nodeId: number; environment: string; configured: boolean; inScope: boolean
   source?: string; snapshotId?: number; other?: number; managed: number; checked: number; published?: number; reverted?: number
 }
@@ -116,6 +117,9 @@ function CourseView({ mode, plane, storage }: { mode: string; plane: Deployment;
   const live = useDeskQuery<Progress>('guide/' + id, !!id)
   const status = !live.isError && !instance.isError && live.data?.instanceId === id && instance.data?.id === id &&
     live.data.nodeId === instance.data.nodeId && (!external || node === instance.data.nodeId) ? live.data : undefined
+  const supported = ['paper','folia','purpur','spigot','vanilla','fabric','quilt','forge','neoforge','bedrock']
+  const known = status?.platform && supported.includes(status.platform) ? status.platform : ''
+  const otherProxy = instance.data?.role === 'proxy' && !!instance.data.importedProxyKind && instance.data.importedProxyKind !== 'velocity'
   const bound = status?.inScope && status.configured
   const completeProxy = status?.inScope && !!status.environment && !status.configured && instance.data?.role === 'proxy'
   const bindingEnv = status?.environment || env
@@ -124,9 +128,9 @@ function CourseView({ mode, plane, storage }: { mode: string; plane: Deployment;
   const preview = useCreateImportPreview()
   const refresh = () => { if (external) void nodes.refetch(); if (id) { void instance.refetch(); void live.refetch() } }
   const bind = useMutation({ retry: false, mutationFn: () => api.post(deskRoot + 'guide/' + id + '/bind',
-    { nodeId: status?.nodeId, environment: bindingEnv, name: confirm, platform: instance.data?.role === 'proxy' ? 'velocity' : platform }), onSuccess: refresh })
+    { nodeId: status?.nodeId, environment: bindingEnv, name: confirm, platform: instance.data?.role === 'proxy' ? instance.data.importedProxyKind || 'velocity' : known || platform }), onSuccess: refresh })
   const consistent = status && status.managed > 0 && status.managed === status.checked
-  const release = prod ? 'promote' : status?.environment === 'dev' ? 'dev' : 'test'
+  const release = prod || status?.environment === 'staging' ? 'promote' : status?.environment === 'dev' ? 'dev' : 'test'
   const steps = [...(external ? ['worker'] : []), 'instance', 'backup', 'source', 'adopt', 'check', release, ...(release === 'test' ? ['restore'] : [])]
   const checks: Record<string, boolean> = { worker: connected, instance: !!bound, backup: !!status?.snapshotId, source: !!status?.source,
     adopt: !!status?.managed, check: !!consistent, test: !!status?.published, restore: !!status?.reverted }
@@ -169,12 +173,13 @@ function CourseView({ mode, plane, storage }: { mode: string; plane: Deployment;
         {status && !bound && <div className="space-y-3">
           <p role="alert" className="text-warning-ink">{t('guide.binding')}</p>
           <Link className="underline" to={'/instances/' + id}>{t('guide.inspect')}</Link>
+          {otherProxy && <p role="alert">{t('fleet.nonVelocity')}</p>}
           {(!status.environment || completeProxy) && instance.data?.status === 'STOPPED' && <fieldset disabled={pending} className="min-w-0 space-y-3">
             <NativeSelect aria-label={t('guide.environment')} disabled={!!status.environment} value={bindingEnv} onChange={e => setEnv(e.target.value)}>
-              {(prod ? ['prod'] : ['test','dev']).map(v => <NativeSelectOption value={v} key={v}>{v}</NativeSelectOption>)}
+              {(prod ? ['prod'] : ['test','dev','staging']).map(v => <NativeSelectOption value={v} key={v}>{v}</NativeSelectOption>)}
             </NativeSelect>
-            {instance.data.role !== 'proxy' && <NativeSelect aria-label={t('guide.platform')} value={platform} onChange={e => setPlatform(e.target.value)}>
-              <NativeSelectOption value="paper">Paper</NativeSelectOption><NativeSelectOption value="folia">Folia</NativeSelectOption>
+            {instance.data.role !== 'proxy' && <NativeSelect aria-label={t('guide.platform')} value={known || platform} disabled={!!known} onChange={e => setPlatform(e.target.value)}>
+              {supported.map(v => <NativeSelectOption key={v} value={v}>{({paper:'Paper',folia:'Folia',neoforge:'NeoForge'} as Record<string,string>)[v] ?? v[0]!.toUpperCase()+v.slice(1)}</NativeSelectOption>)}
             </NativeSelect>}
             <Field label={t('desk.typeName', { name: instance.data.name })} value={confirm} onChange={setConfirm} />
             <Button disabled={confirm !== instance.data.name} onClick={() => bind.mutate()}>{t('guide.bind')}</Button>
@@ -206,7 +211,7 @@ function CourseView({ mode, plane, storage }: { mode: string; plane: Deployment;
       {['test','dev','promote','restore'].includes(step) && <>
         {status?.published && <p>{t('guide.receipt')} #{status.published}</p>}
         {step === 'restore' && status?.reverted && <p>{t('guide.restored')} #{status.reverted}</p>}
-        <Button asChild><Link to={(prod ? '/gitops/fleet' : '/gitops/workbench') + '?target=' + id + (step === 'restore' ? '&order=' + status?.published : '')}>{t(prod ? 'nav.gitFleet' : 'nav.releaseDesk')}<ArrowRight /></Link></Button>
+        <Button asChild><Link to={(release === 'promote' ? '/gitops/fleet' : '/gitops/workbench') + '?target=' + id + (step === 'restore' ? '&order=' + status?.published : '')}>{t(release === 'promote' ? 'nav.gitFleet' : 'nav.releaseDesk')}<ArrowRight /></Link></Button>
         {step === 'test' && <p>{t('guide.proofHelp')}</p>}
         {step === 'dev' && <Link className="ml-3 underline" to="/gitops/manifests">{t('nav.gitManifests')}</Link>}
       </>}

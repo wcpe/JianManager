@@ -112,13 +112,13 @@ func TestInspectServerDir_PaperLayout(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, resp.Success, "探测应成功: %s", resp.Error)
 
-	require.Len(t, resp.Jars, 3, "深度≤2 应命中 3 个 jar（deep.jar 除外）")
+	require.Len(t, resp.Jars, 2, "插件与依赖不作为可执行核心")
 	assert.Equal(t, "paper-1.20.4-497.jar", resp.Jars[0].Path, "已知核心名必须排最前")
 	assert.Equal(t, "io.papermc.paperclip.Main", resp.Jars[0].MainClassHint)
 	assert.Positive(t, resp.Jars[0].Size)
 	// 根目录 jar 先于子目录 jar。
 	assert.Equal(t, "zzz-tool.jar", resp.Jars[1].Path)
-	assert.Equal(t, "plugins/Essentials.jar", resp.Jars[2].Path)
+	assert.Equal(t, "paper", resp.DetectedPlatform)
 
 	assert.Equal(t, int32(25577), resp.ServerPort)
 	assert.True(t, resp.EulaAccepted, "eula=TRUE 应视为已接受")

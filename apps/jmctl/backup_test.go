@@ -43,7 +43,7 @@ func TestBackupRestorePrivateSnapshot(t *testing.T) {
 	writeBackupFixture(t, b.root, "workers/lobby/data/var/servers/world/level.dat", "untouched")
 	writeBackupFixture(t, b.root, "workers/lobby/data/etc/other.key", "excluded")
 	writeBackupFixture(t, b.root, "cp/data/etc/jmctl-enroll.token", "excluded")
-	for _, path := range []string{"cp/data/jianmanager.db", "cp/data/jianmanager.db-wal", "cp/data/jianmanager.db-shm", "cp/data/etc/installation.identity", "cp/data/etc/client-key-enc.key", "cp/data/etc/ws-token-secret.key", "cp/data/etc/qq/qq-123.key"} {
+	for _, path := range []string{"cp/data/jianmanager.db", "cp/data/jianmanager.db-wal", "cp/data/jianmanager.db-shm", "cp/data/etc/installation.identity", "cp/data/etc/private-authority.pem", "cp/data/etc/private-listener.json", "cp/data/etc/client-key-enc.key", "cp/data/etc/ws-token-secret.key", "cp/data/etc/qq/qq-123.key"} {
 		writeBackupFixture(t, b.root, path, "before")
 	}
 	out := filepath.Join(t.TempDir(), "private")

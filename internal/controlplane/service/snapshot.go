@@ -505,9 +505,16 @@ type RollbackResult struct {
 // 入队前的停服检查是 TOCTOU 的，入队后实例可能被其它路径拉起。审计写在**终态**
 // （任务体内成功/失败各写一次），而不是 RunAsync 返回后立刻记成功。
 func (s *SnapshotService) Rollback(ctx context.Context, snapshotID, operatorID uint) (*RollbackResult, error) {
+	return s.rollback(ctx, snapshotID, operatorID, false)
+}
+
+func (s *SnapshotService) rollback(ctx context.Context, snapshotID, operatorID uint, stoppedOnly bool) (*RollbackResult, error) {
 	target, err := s.GetRollableByID(snapshotID)
 	if err != nil {
 		return nil, err
+	}
+	if opHold(s.db, target.InstanceID) {
+		return nil, ErrDeskBlocked
 	}
 	inst, err := s.loadInstance(target.InstanceID)
 	if err != nil {
@@ -535,7 +542,12 @@ func (s *SnapshotService) Rollback(ctx context.Context, snapshotID, operatorID u
 			strconv.FormatUint(uint64(inst.ID), 10), "pre_rollback snapshot#"+strconv.FormatUint(uint64(pre.ID), 10), "", true, "")
 	}
 
-	stopped, err := s.stopForRollback(ctx, inst)
+	var stopped bool
+	if stoppedOnly {
+		err = s.ensureStoppedBeforeRestore(inst.ID, ctx)
+	} else {
+		stopped, err = s.stopForRollback(ctx, inst)
+	}
 	if err != nil {
 		// 停服未收敛：回退实例状态并清理本次 pre_rollback（M-5），避免
 		// ①实例悬挂在 STOPPING 且无人知晓 ②每次失败多留一条不受条数裁剪的全量快照。

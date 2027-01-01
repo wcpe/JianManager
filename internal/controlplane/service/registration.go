@@ -198,6 +198,9 @@ func (s *RegistrationService) Create(proxyID uint, req CreateRegistrationRequest
 	if _, err := s.requireProxy(proxyID); err != nil {
 		return nil, err
 	}
+	if opHold(s.db, proxyID) || opHold(s.db, req.BackendID) {
+		return nil, ErrDeskBlocked
+	}
 	backend, err := s.requireBackend(req.BackendID)
 	if err != nil {
 		return nil, err
@@ -258,6 +261,9 @@ func (s *RegistrationService) Update(proxyID, rid uint, req UpdateRegistrationRe
 		return nil, err
 	}
 
+	if opHold(s.db, proxyID) || opHold(s.db, reg.BackendID) {
+		return nil, ErrDeskBlocked
+	}
 	if req.Alias != nil {
 		alias := *req.Alias
 		if !aliasRe.MatchString(alias) {
@@ -300,6 +306,9 @@ func (s *RegistrationService) Delete(proxyID, rid uint) error {
 	reg, err := s.getRegistration(proxyID, rid)
 	if err != nil {
 		return err
+	}
+	if opHold(s.db, proxyID) || opHold(s.db, reg.BackendID) {
+		return ErrDeskBlocked
 	}
 	if err := s.db.Delete(&model.ServerRegistration{}, reg.ID).Error; err != nil {
 		return fmt.Errorf("删除注册关系失败: %w", err)

@@ -44,6 +44,7 @@ func (s *Server) InspectServerDir(_ context.Context, req *workerpb.InspectServer
 	resp.ServerPort = int32(port)
 	resp.PropsFound = found
 	resp.EulaAccepted = parseEulaAccepted(clean)
+	detectImportPlatform(clean, resp)
 	return resp, nil
 }
 
@@ -161,6 +162,9 @@ func scanJarCandidates(root string) []*workerpb.ImportJarCandidate {
 		return nil
 	}
 	appendJar := func(rel string, depth int, info os.FileInfo) {
+		if !info.Mode().IsRegular() {
+			return
+		}
 		found = append(found, cand{rel: filepath.ToSlash(rel), depth: depth, size: info.Size()})
 	}
 	for _, e := range entries {
@@ -170,6 +174,10 @@ func scanJarCandidates(root string) []*workerpb.ImportJarCandidate {
 					appendJar(e.Name(), 1, info)
 				}
 			}
+			continue
+		}
+		switch strings.ToLower(e.Name()) {
+		case "cache", "plugins", "mods", "libraries", "logs", "versions", "backups", "world", "world_nether", "world_the_end":
 			continue
 		}
 		subEntries, err := os.ReadDir(filepath.Join(root, e.Name()))
@@ -199,10 +207,12 @@ func scanJarCandidates(root string) []*workerpb.ImportJarCandidate {
 
 	out := make([]*workerpb.ImportJarCandidate, 0, len(found))
 	for _, c := range found {
+		jar := filepath.Join(root, filepath.FromSlash(c.rel))
+		main := sniffMainClass(jar)
 		out = append(out, &workerpb.ImportJarCandidate{
 			Path:          c.rel,
 			Size:          c.size,
-			MainClassHint: sniffMainClass(filepath.Join(root, filepath.FromSlash(c.rel))),
+			MainClassHint: main, MinimumJava: importJavaMinimum(jar, main),
 		})
 	}
 	return out

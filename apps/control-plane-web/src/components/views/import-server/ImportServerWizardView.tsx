@@ -47,6 +47,8 @@ export interface ImportJarCandidateView {
   /** 字节数（视图格式化展示）。 */
   size: number
   /** MANIFEST Main-Class 嗅探结果（缺省不展示）。 */
+  minimumJava?: number
+  launcherDigest?: string
   mainClassHint?: string
 }
 
@@ -67,6 +69,11 @@ export interface ImportInspectResult {
   /** 内嵌 JDK 候选。 */
   jdks: ImportJdkCandidateView[]
   /** server.properties 的 server-port（0=未知）。 */
+  proxyKind?: string
+  detectedPlatform?: string
+  ambiguous?: boolean
+  activeListener?: boolean
+  requiresLauncher?: boolean
   serverPort: number
   /** EULA 是否已接受。 */
   eulaAccepted: boolean
@@ -143,6 +150,11 @@ export interface ImportServerFormDraft {
   /** 实例名原文（必填）。 */
   name: string
   /** 所选核心 jar 路径（必填；inspect 步的「下一步」即以此为门禁）。 */
+  expectedProxy?: string
+  expectedPlatform?: string
+  expectedLauncher?: string
+  expectedPort?: number
+  groupId?: number
   jarPath: string
   /** 绑定的节点 JDK id 原文（'' = 不绑定，用系统 Java）。 */
   jdkId: string
@@ -171,6 +183,7 @@ export interface ImportServerFormDraft {
  *   并同步把查询键复位回 `initialNodeId` 对应的初值，原实现的 `inspect.reset()` 随之退化为本地复位）。
  */
 export interface ImportServerWizardViewProps {
+  groups?: { id: number; name: string }[]
   /** 是否展示对话框。 */
   open: boolean
   /** 预选节点（节点页入口传当前节点；实例列表入口不传，由向导内选择）。 */
@@ -178,7 +191,7 @@ export interface ImportServerWizardViewProps {
   /** 可选节点（容器已映射为选项，含在线/启动中/离线状态文案）。 */
   nodeOptions: ComboboxOption[]
   /** 选中节点上的可选 JDK（容器调 `useNodeJDKs(query.nodeId)` 映射）。 */
-  jdkOptions: ComboboxOption[]
+  jdkOptions: (ComboboxOption & { major?: number })[]
   /** 导入写请求在途：禁用提交并显示「导入中…」。 */
   importing?: boolean
   /** 目录探测（容器调 `useInspectImportDir()` 的 mutation）：返回结果或失败文案。 */
@@ -237,6 +250,7 @@ export default function ImportServerWizardView({
   onCheckAccess,
   onFixPermission,
   onSubmit,
+  groups = [],
   onImported,
   onNotify,
   onQueryChange,
@@ -257,6 +271,7 @@ export default function ImportServerWizardView({
   const [jdkPaths, setJdkPaths] = useState<string[]>([])
   const [mode, setMode] = useState<ImportServerMode>('in_place')
   const [name, setName] = useState('')
+  const [group, setGroup] = useState('')
   const [memoryMb, setMemoryMb] = useState('2048')
   const [jdkId, setJdkId] = useState('')
   /** 最近一次权限/预检失败文案（内联展示）。 */
@@ -281,6 +296,7 @@ export default function ImportServerWizardView({
     setMode('in_place')
     setName('')
     setMemoryMb('2048')
+    setGroup('')
     setJdkId('')
     setPermError('')
     setWritePrecheckFailed(false)
@@ -314,8 +330,8 @@ export default function ImportServerWizardView({
         setPrecheckHint(rootAccess.reason || t('importServer.precheckNotWritable'))
         return
       }
-      if (res.propsFound) {
-        const propsPath = joinAbsPath(target.path, 'server.properties')
+      if (res.propsFound || res.proxyKind) {
+        const propsPath = joinAbsPath(target.path, res.proxyKind ? (res.proxyKind === 'velocity' ? 'velocity.toml' : 'config.yml') : 'server.properties')
         const fa = await onCheckAccess({ nodeId: target.nodeId, path: propsPath })
         if (fa.exists && !fa.writable) {
           setWritePrecheckFailed(true)
@@ -393,7 +409,12 @@ export default function ImportServerWizardView({
     setJdkPaths((prev) => (prev.includes(p) ? prev.filter((x) => x !== p) : [...prev, p]))
 
   /** 就地且写预检失败时禁止提交。migrate 不要求源可写。 */
-  const submitBlocked = mode === 'in_place' && writePrecheckFailed
+  const minimum = result?.jars.find(x => x.path === jarPath)?.minimumJava ?? 0
+  const wrongJava = !!jdkId && (jdkOptions.find(x => x.value === jdkId)?.major ?? 0) < minimum
+  const native = result?.detectedPlatform === "bedrock"
+  const needsJdk = !native && !!result?.jars.find(j => j.path === jarPath)?.launcherDigest && !jdkId
+  const unsupported = (native && mode !== "in_place") || needsJdk || wrongJava || !!(result?.ambiguous || result?.requiresLauncher || result?.activeListener && (mode !== 'in_place' || result.proxyKind))
+  const submitBlocked = unsupported || mode === 'in_place' && writePrecheckFailed
   const formIncomplete = importing || precheckBusy || !name.trim() || !jarPath || !!validatePositiveInt(memoryMb)
 
   /** 当前草稿（原文）；请求体组装在容器完成。 */
@@ -403,6 +424,11 @@ export default function ImportServerWizardView({
     mode,
     name,
     jarPath,
+    groupId: group ? Number(group) : undefined,
+    expectedProxy: result?.proxyKind,
+    expectedPlatform: result?.detectedPlatform,
+    expectedLauncher: result?.jars.find(j => j.path === jarPath)?.launcherDigest,
+    expectedPort: result?.detectedPlatform ? result.serverPort : undefined,
     jdkId,
     jdkPaths,
     memoryMb,
@@ -500,11 +526,18 @@ export default function ImportServerWizardView({
             <ImportModeStep mode={mode} writePrecheckFailed={writePrecheckFailed} onModeChange={setMode} />
           )}
 
+          {step === 'config' && groups.length > 0 && <label className="mb-4 grid gap-2 text-sm">
+            {t('window.group')}
+            <select className="h-9 w-full rounded-md border bg-background px-2" value={group} onChange={e => setGroup(e.target.value)} disabled={importing}>
+              <option value="">{t('window.noGroup')}</option>
+              {groups.map(g => <option value={g.id} key={g.id}>{g.name}</option>)}
+            </select>
+          </label>}
           {step === 'config' && (
             <ImportConfigStep
               name={name}
               memoryMb={memoryMb}
-              jdkId={jdkId}
+              native={native} jdkId={jdkId}
               jdkOptions={jdkOptions}
               mode={mode}
               submitBlocked={submitBlocked}
@@ -516,6 +549,8 @@ export default function ImportServerWizardView({
         </ScrollableDialogBody>
 
         <DialogFooter className="flex-row justify-end gap-2 pt-2">
+          {needsJdk && <span role="alert" className="text-sm text-danger-ink">{t('fleet.jdk')}</span>}
+          {wrongJava && <span role="alert" className="text-sm text-danger-ink">{t('privateAccess.java', { n: minimum })}</span>}
           <Button type="button" variant="outline" disabled={importing} onClick={close}>
             {t('common.cancel')}
           </Button>
@@ -533,7 +568,7 @@ export default function ImportServerWizardView({
             <Button
               type="button"
               disabled={
-                (step === 'inspect' && (!jarPath || precheckBusy)) ||
+                (step === 'inspect' && (!jarPath || precheckBusy || result?.ambiguous || result?.requiresLauncher || !!result?.proxyKind && result.activeListener)) ||
                 (step === 'mode' && mode === 'in_place' && writePrecheckFailed)
               }
               onClick={() => setStep(step === 'inspect' ? 'mode' : 'config')}
@@ -798,7 +833,7 @@ function ImportInspectStep({
                     <label htmlFor={itemId} className="min-w-0 flex-1 cursor-pointer px-1.5">
                       <span className="block truncate font-mono text-xs">{j.path}</span>
                       <span className="block text-xs text-muted-foreground">
-                        {formatFileSize(j.size)}
+                        {j.launcherDigest && (j.mainClassHint==="bedrock"?"Bedrock":t("fleet.argFile")) + " · "}{formatFileSize(j.size)}{j.minimumJava ? ' · Java ≥ ' + j.minimumJava : ''}
                         {j.mainClassHint ? ` · Main-Class: ${j.mainClassHint}` : ''}
                       </span>
                     </label>
@@ -833,15 +868,21 @@ function ImportInspectStep({
         )}
       </div>
 
+      {result.detectedPlatform && <div className="space-y-1 rounded-md border p-3 text-sm">
+        <strong>{t(result.proxyKind ? 'privateAccess.proxy' : 'privateAccess.core')} · {result.detectedPlatform}</strong>
+        {result.ambiguous && <p role="alert">{t('privateAccess.ambiguous')}</p>}
+        {result.requiresLauncher && <p role="alert">{t('privateAccess.launcher')}</p>}
+        {result.activeListener && <p role="alert">{t('privateAccess.running')}</p>}
+      </div>}
       <div className="grid grid-cols-2 gap-3 text-sm">
         <div>
           <span className="text-xs text-muted-foreground">{t('importServer.portLabel')}</span>
-          <p>{result.propsFound && result.serverPort > 0 ? result.serverPort : t('importServer.portUnknown')}</p>
+          <p>{(result.propsFound || result.proxyKind) && result.serverPort > 0 ? result.serverPort : t('importServer.portUnknown')}</p>
         </div>
         <div>
           <span className="text-xs text-muted-foreground">{t('importServer.eulaLabel')}</span>
           <p className={result.eulaAccepted ? '' : 'text-yellow-600'}>
-            {result.eulaAccepted ? t('importServer.eulaAccepted') : t('importServer.eulaMissing')}
+            {result.proxyKind ? '—' : result.eulaAccepted ? t('importServer.eulaAccepted') : t('importServer.eulaMissing')}
           </p>
         </div>
       </div>
@@ -910,11 +951,12 @@ function ImportModeStep({ mode, writePrecheckFailed, onModeChange }: ImportModeS
 
 /** 配置步：实例名 / 内存 / 绑定 JDK + 当前模式说明（预检未通过时二次提示阻断）。 */
 interface ImportConfigStepProps {
+  native:boolean
   name: string
   memoryMb: string
   /** 绑定 JDK id 原文（'' = 不绑定）。 */
   jdkId: string
-  jdkOptions: ComboboxOption[]
+  jdkOptions: (ComboboxOption & { major?: number })[]
   mode: ImportServerMode
   /** 就地且预检未通过（提交被门禁）。 */
   submitBlocked: boolean
@@ -924,6 +966,7 @@ interface ImportConfigStepProps {
 }
 
 function ImportConfigStep({
+  native,
   name,
   memoryMb,
   jdkId,
@@ -963,7 +1006,7 @@ function ImportConfigStep({
           />
           {validatePositiveInt(memoryMb) && <p className="mt-1 text-xs text-status-danger">{t('validation.positive')}</p>}
         </div>
-        <div>
+        {native ? <p>{t('opsBoard.native')}</p> : <div>
           <FieldLabel>{t('importServer.jdkBindLabel')}</FieldLabel>
           <div className="mt-1">
             <Combobox
@@ -974,7 +1017,7 @@ function ImportConfigStep({
               placeholder={t('importServer.noJdkBind')}
             />
           </div>
-        </div>
+        </div>}
       </div>
       <p className="rounded bg-muted/40 px-2 py-1.5 text-xs text-muted-foreground">
         {mode === 'in_place' ? t('importServer.modeInPlaceDesc') : t('importServer.modeMigrateDesc')}

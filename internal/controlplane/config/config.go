@@ -235,6 +235,7 @@ type ServerConfig struct {
 
 // GRPCConfig gRPC 服务器配置。
 type GRPCConfig struct {
+	BindHost     string                  `mapstructure:"bind_host"`
 	Port         int                     `mapstructure:"port"`
 	TLS          grpctransport.ServerTLS `mapstructure:"tls"`
 	TrustedCIDRs []string                `mapstructure:"trusted_cidrs"`
@@ -527,6 +528,7 @@ func decodeConfig(readConfig func(*viper.Viper) error, useEnvironment bool) (*Co
 	v.SetDefault("server.deployment", "")
 	v.SetDefault("server.simulated_prod_instances", []string{})
 	v.SetDefault("server.test_verify_key", "")
+	v.SetDefault("grpc.bind_host", "")
 	v.SetDefault("grpc.port", 9100)
 	v.SetDefault("grpc.tls.enabled", false)
 	v.SetDefault("grpc.tls.cert_file", "")
@@ -631,6 +633,7 @@ func bindEnvironment(v *viper.Viper) error {
 		"beacon.topology-namespaces": "JIANMANAGER_BEACON_TOPOLOGY_NAMESPACES",
 		"server.deployment":          "JIANMANAGER_SERVER_DEPLOYMENT",
 		"server.test_verify_key":     "JIANMANAGER_TEST_VERIFY_KEY",
+		"grpc.bind_host":             "JIANMANAGER_GRPC_BIND_HOST",
 		"grpc.tls.enabled":           "JIANMANAGER_GRPC_TLS_ENABLED",
 		"grpc.tls.cert_file":         "JIANMANAGER_GRPC_TLS_CERT_FILE",
 		"grpc.tls.key_file":          "JIANMANAGER_GRPC_TLS_KEY_FILE",

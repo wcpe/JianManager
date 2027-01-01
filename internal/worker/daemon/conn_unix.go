@@ -59,3 +59,10 @@ func SocketReachable(addr string, timeout time.Duration) bool {
 func RemoveSocket(addr string) {
 	_ = os.Remove(addr)
 }
+
+func ValidateSocketAddr(addr string) error {
+	if len(addr) > unixSocketPathMax {
+		return fmt.Errorf("守护进程套接字路径过长，当前 %d 字节，上限 %d 字节。请使用较短的受管目录", len(addr), unixSocketPathMax)
+	}
+	return nil
+}

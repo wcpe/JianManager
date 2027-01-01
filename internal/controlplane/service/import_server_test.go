@@ -427,3 +427,25 @@ func TestImportServer_ReservedDirectorySurvivesEarlyStart(t *testing.T) {
 	require.Len(t, worker.removed, 1)
 	require.True(t, worker.removed[0].SkipWorkDir)
 }
+
+func TestImportedProxyRequiresMatchingPreviewAndPreservesFiles(t *testing.T) {
+	svc, w, db, node := newImportEnv(t)
+	w.inspectResp = &workerpb.InspectServerDirResponse{Success: true, ProxyKind: "velocity", DetectedPlatform: "velocity", ServerPort: 25577, Jars: []*workerpb.ImportJarCandidate{{Path: "server.jar", MinimumJava: 25}}}
+	req := ImportServerRequest{NodeID: node.ID, Mode: "in_place", Name: "test-proxy", Path: t.TempDir(), JarPath: "server.jar", ExpectedPort: 25577, MemoryMb: 1024}
+	_, _, e := svc.Import(t.Context(), req)
+	require.ErrorIs(t, e, ErrImportRejected)
+	req.ExpectedProxy = "velocity"
+	jdk := model.NodeJDK{NodeID: node.ID, MajorVersion: 21}
+	require.NoError(t, db.Create(&jdk).Error)
+	req.JDKID = jdk.ID
+	_, _, e = svc.Import(t.Context(), req)
+	require.ErrorIs(t, e, ErrImportRejected)
+	require.NoError(t, db.Model(&jdk).Update("major_version", 25).Error)
+	i, _, e := svc.Import(t.Context(), req)
+	require.NoError(t, e)
+	require.Equal(t, model.InstanceRoleProxy, i.Role)
+	require.Equal(t, model.InstanceKindProxy, i.Kind)
+	require.Equal(t, "velocity", i.ImportedProxyKind)
+	_, e = (&ProxyService{db: db}).syncProxyDetailed(i.ID)
+	require.ErrorContains(t, e, "未自动写入")
+}

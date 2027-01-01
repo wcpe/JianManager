@@ -9,6 +9,7 @@ export type Change = { path: string; repoPath: string; kind: 'added' | 'modified
 export type Preview = { revision: number; items: Change[]; ignored: number; digest: string }
 export type Value = { missing?: boolean; sha256: string; text?: string; jar?: Jar }
 export type Order = {
+  recoveryId?: number; windowId?: number
   waveId?: number; id: number; target?: number; instanceId: number; instanceName: string; environment: string
   kind: 'test' | 'emergency' | 'promote' | 'rollback' | 'restart' | 'start' | 'stop'
   state: string; digest: string; createdAt: string; expiresAt: string; reason: string
@@ -81,9 +82,9 @@ export async function droppedFiles(dt: DataTransfer) {
 export type Deployment = { role: 'development' | 'production'; trusted: boolean; secureWorker: boolean; publicKey?: string }
 export type Wave = {
   id: number; ownerId: number; environment: string; kind: Order['kind']; state: string
-  position: number; digest: string; size: number; parentId?: number
+  position: number; digest: string; size: number; parentId?: number; spread?: boolean; runAt?: string
 }
-export type WaveDetail = Wave & { orders: Order[]; confirmation?: string }
+export type WaveDetail = Wave & { orders: Order[]; confirmation?: string; nodes?: number[] }
 export async function waveAction(path: string, body: object) {
   const row = (await api.post<WaveDetail>(deskRoot + 'waves' + path, body, { timeout: 0 })).data
   if (!row?.id || !row.orders?.length || !row.digest || !row.state) throw Error('unconfirmed')

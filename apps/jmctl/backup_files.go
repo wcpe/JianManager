@@ -110,7 +110,7 @@ func (b backupTarget) collect(src, dst string) (map[string]string, error) {
 		if c.Role == "worker" {
 			paths = append(paths, etc+"node-identity.json", etc+"node-binding.json", etc+"import-ca.pem")
 		} else {
-			paths = append(paths, etc+"jmctl-jwt.key", etc+"installation.identity", etc+"ws-token-secret.key", etc+"client-key-enc.key",
+			paths = append(paths, etc+"jmctl-jwt.key", etc+"installation.identity", etc+"private-authority.pem", etc+"private-listener.json", etc+"ws-token-secret.key", etc+"client-key-enc.key",
 				etc+"import-cert_file.pem", etc+"import-key_file.pem")
 			for _, suffix := range []string{"", "-shm", "-wal", "-journal"} {
 				paths = append(paths, c.DataPath+"/jianmanager.db"+suffix)

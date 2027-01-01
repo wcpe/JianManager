@@ -21,6 +21,22 @@ func registerGitOpsWorkspace(protected *gin.RouterGroup, svc *gitops.WorkspaceSe
 	group := protected.Group("/gitops", workspaceAudit(audit), middleware.RequirePerm("workspace.read"))
 	write := middleware.RequirePerm("workspace.write")
 	push := middleware.RequirePerm("workspace.push")
+	for _, action := range []string{"read", "create", "approve", "request-changes", "merge"} {
+		group.POST("/workspaces/:id/review/"+action, write, push, func(c *gin.Context) {
+			access := getAccess(c)
+			if !jarHumanSession(c) || access == nil || (action == "approve" || action == "request-changes") && !access.Can("approval.decide") || action == "merge" && !middleware.IsPlatformAdmin(c) {
+				workspaceError(c, gitops.ErrForbidden)
+				return
+			}
+			var input gitops.ReviewInput
+			if !decodeWorkspaceJSON(c, &input) {
+				workspaceError(c, gitops.ErrInvalidRequest)
+				return
+			}
+			out, err := svc.Review(c.Request.Context(), currentUserID(c), workspaceID(c), action, input)
+			workspaceReply(c, http.StatusOK, out, err)
+		})
+	}
 	group.POST("/workspaces", write, func(c *gin.Context) {
 		var in struct {
 			SourceID uint   `json:"sourceId"`

@@ -46,9 +46,10 @@ type ApprovalAdapterWithResult func(ctx context.Context, t *model.ApprovalTicket
 
 // ApprovalExecutor 审批执行器。
 type ApprovalExecutor struct {
-	testLeases *TestLeaseService
-	db         *gorm.DB
-	svc        *ApprovalService
+	AgentWriteAllowed func(*model.ApprovalTicket) bool
+	testLeases        *TestLeaseService
+	db                *gorm.DB
+	svc               *ApprovalService
 	// tasks 用于承载长操作；为 nil 时退化为同步执行（仅测试/未装配场景）。
 	tasks *TaskService
 	// adapters action → 领域执行器（登记）。
@@ -176,6 +177,9 @@ func (e *ApprovalExecutor) Execute(ctx context.Context, ticketID uint) error {
 
 	// 队列期间可能已换手。只在真正进入适配器时重验冻结的租约编号。
 	run := func(ctx context.Context) error {
+		if ticket.ApplicantKind == model.ApprovalApplicantAgent && e.AgentWriteAllowed != nil && !e.AgentWriteAllowed(&ticket) {
+			return ErrAgentForbidden
+		}
 		claim, err := e.testLeases.beginApproved(ctx, &ticket, frozen)
 		if err != nil {
 			return err

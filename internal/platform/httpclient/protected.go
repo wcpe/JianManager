@@ -45,6 +45,9 @@ var ErrBlockedTarget = errors.New("目标地址被出站准入拒绝")
 // 内网模型网关或 MCP 服务时，需显式给出 CIDR——放行粒度是网络段而不是「允许内网」
 // 这种粗开关，避免一次放行把整片私网（含同机的其它服务）都暴露出去。
 type GuardOptions struct {
+	// Denied is evaluated for every request including redirects and pooled connections.
+	Denied    func() bool
+	LocalOnly func() bool
 	// AllowPrivate 允许访问的私网/回环地址段（精确 CIDR，如 10.0.0.0/8 或 127.0.0.1/32）。
 	// 为空表示禁止一切非公网目标。
 	AllowPrivate []netip.Prefix
@@ -135,6 +138,23 @@ var metadataPrefixes = []netip.Prefix{
 }
 
 // Guard 受保护出站客户端工厂。
+type conditionalTransport struct {
+	base      *http.Transport
+	denied    func() bool
+	localOnly func() bool
+}
+
+func (c conditionalTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if c.denied != nil && c.denied() || c.localOnly != nil && c.localOnly() && (!localLiteral(r.URL.Hostname()) || c.base.Proxy != nil) {
+		if r.Body != nil {
+			_ = r.Body.Close()
+		}
+		return nil, ErrBlockedTarget
+	}
+	return c.base.RoundTrip(r)
+}
+func (c conditionalTransport) CloseIdleConnections() { c.base.CloseIdleConnections() }
+
 type Guard struct {
 	opts GuardOptions
 	// dialer 基础拨号器（保留连接级超时与 keepalive）。
@@ -300,6 +320,9 @@ func (g *Guard) clientWithProxy(proxyFn func(*http.Request) (*url.URL, error)) *
 		ResponseHeaderTimeout: g.opts.ResponseHeaderTimeout,
 	}
 	client := &http.Client{Transport: tr, Timeout: g.opts.Timeout}
+	if g.opts.Denied != nil || g.opts.LocalOnly != nil {
+		client.Transport = conditionalTransport{tr, g.opts.Denied, g.opts.LocalOnly}
+	}
 	// 默认不跟随重定向：一次 302 就能把已校验的公网目标换成内网地址，
 	// 而 Go 的重定向会复用同一 client（不重新过我们的拨号校验之外的目标判断）。
 	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
@@ -327,6 +350,15 @@ func (g *Guard) clientWithProxy(proxyFn func(*http.Request) (*url.URL, error)) *
 // 这里只做**静态**校验（协议、userinfo、query、fragment）；域名解析与 IP 准入在
 // 实际拨号时做——配置时能解析不代表运行时可解析（DNS 会变），反之亦然。
 func (g *Guard) ValidateBaseURL(raw string) (*url.URL, error) {
+	if g.opts.Denied != nil && g.opts.Denied() {
+		return nil, ErrBlockedTarget
+	}
+	if g.opts.LocalOnly != nil && g.opts.LocalOnly() {
+		u, err := url.Parse(strings.TrimSpace(raw))
+		if err != nil || !localLiteral(u.Hostname()) {
+			return nil, ErrBlockedTarget
+		}
+	}
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return nil, fmt.Errorf("%w: 地址为空", ErrBlockedTarget)
@@ -352,9 +384,15 @@ func (g *Guard) ValidateBaseURL(raw string) (*url.URL, error) {
 
 // dialContext 是准入的**唯一强制点**：任何请求（含重定向后的）都必须经此拨号。
 func (g *Guard) dialContext(ctx context.Context, network, addr string) (net.Conn, error) {
+	if g.opts.Denied != nil && g.opts.Denied() {
+		return nil, ErrBlockedTarget
+	}
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil {
 		return nil, fmt.Errorf("%w: 目标地址格式非法", ErrBlockedTarget)
+	}
+	if g.opts.LocalOnly != nil && g.opts.LocalOnly() && !localLiteral(host) {
+		return nil, ErrBlockedTarget
 	}
 	// 代理模式下拨号目标是代理而非业务域名，我们无法证明最终目标 = 已校验 IP，
 	// 因此直接拒绝并要求管理员为该域名配置 NO_PROXY。
@@ -553,4 +591,9 @@ func effectivePort(u *url.URL) string {
 		return "443"
 	}
 	return "80"
+}
+
+func localLiteral(host string) bool {
+	v, e := netip.ParseAddr(host)
+	return e == nil && v.Zone() == "" && v.Unmap().IsLoopback()
 }

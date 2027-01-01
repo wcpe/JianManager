@@ -155,7 +155,7 @@ func PinDeployment(db *gorm.DB, role, filename, trusted string, secure bool, sim
 }
 
 func (d *Deployment) permits(env string) bool {
-	return d == nil || d.Role == DevelopmentPlane && (env == "test" || env == "dev") || d.Role == ProductionPlane && env == "prod"
+	return d == nil || d.Role == DevelopmentPlane && (env == "test" || env == "dev" || env == "staging") || d.Role == ProductionPlane && env == "prod"
 }
 func (s *ReleaseDesk) WithDeployment(d *Deployment) *ReleaseDesk { s.plane = d; return s }
 
@@ -166,6 +166,7 @@ type evidenceItem struct {
 	Jar      *DeskJar `json:"jar,omitempty"`
 }
 type proofClaims struct {
+	Stage      string             `json:"stage,omitempty"`
 	Format     string             `json:"format"`
 	Commit     string             `json:"commit"`
 	Role       model.InstanceRole `json:"role"`
@@ -184,12 +185,16 @@ func proofBytes(c proofClaims) []byte { b, _ := json.Marshal(c); return b }
 func (s *ReleaseDesk) ExportProof(ctx context.Context, actor, id uint) (TestProof, error) {
 	var p TestProof
 	row, err := s.Detail(ctx, actor, id)
-	if err != nil || row.OwnerID != actor || row.Environment != "test" || row.Kind != "test" || row.State != "verified" || row.VerifiedAt == nil || time.Since(*row.VerifiedAt) >= 7*24*time.Hour || time.Until(*row.VerifiedAt) > 0 || !validSum(row.Receipt) || len(row.Commit) != 40 || len(row.Files) == 0 || s.plane == nil || s.plane.Role != DevelopmentPlane || len(s.plane.private) != ed25519.PrivateKeySize {
+	if err != nil || row.OwnerID != actor || !(row.Environment == "test" && row.Kind == "test" || row.Environment == "staging" && row.Kind == "promote" && row.ReviewerID != 0 && row.ReviewerID != actor) || row.State != "verified" || row.VerifiedAt == nil || time.Since(*row.VerifiedAt) >= 7*24*time.Hour || time.Until(*row.VerifiedAt) > 0 || !validSum(row.Receipt) || len(row.Commit) != 40 || len(row.Files) == 0 || s.plane == nil || s.plane.Role != DevelopmentPlane || len(s.plane.private) != ed25519.PrivateKeySize {
+		return p, ErrTestProof
+	}
+	var undone int64
+	if s.db.WithContext(ctx).Model(&model.ReleaseOperation{}).Where("parent_id=? AND kind=? AND state IN ?", row.ID, "rollback", []string{"running", "verified", "pending_restart"}).Count(&undone).Error != nil || undone != 0 {
 		return p, ErrTestProof
 	}
 	if row.WaveID != 0 {
 		wave, err := s.Wave(ctx, actor, row.WaveID)
-		if err != nil || wave.Position != len(wave.Orders) || (wave.State != "verified" && wave.State != "reverted") {
+		if err != nil || wave.Position != len(wave.Orders) || wave.State != "verified" {
 			return p, ErrTestProof
 		}
 		for _, member := range wave.Orders {
@@ -203,6 +208,14 @@ func (s *ReleaseDesk) ExportProof(ctx context.Context, actor, id uint) (TestProo
 		return p, ErrTestProof
 	}
 	c := proofClaims{Format: "jm-test-receipt-v1", Commit: row.Commit, Role: meta.Role, Digest: row.Digest, Generation: row.Receipt, Verified: row.VerifiedAt.Unix()}
+	if row.Environment == "staging" {
+		if meta.Proof == nil || meta.Proof.Claims.Stage != "" || meta.Proof.Claims.Format != "jm-test-receipt-v1" || meta.Proof.Claims.Commit != row.Commit || len(meta.Source) != 40 || !ed25519.Verify(s.plane.private.Public().(ed25519.PublicKey), proofBytes(meta.Proof.Claims), meta.Proof.Signature) {
+			return p, ErrTestProof
+		}
+		c.Stage = "staging"
+		c.Format = "jm-staging-receipt-v1"
+		c.Commit = meta.Source
+	}
 	for _, f := range row.Files {
 		item := evidenceItem{Path: f.Path, Digest: f.After.SHA256, Jar: f.After.Jar, Addition: f.Before.Missing}
 		if item.Jar == nil && !item.Addition {
@@ -219,11 +232,23 @@ func (s *ReleaseDesk) ExportProof(ctx context.Context, actor, id uint) (TestProo
 }
 
 func (d *Deployment) verify(p *TestProof, i *model.Instance, now time.Time) ([]deskFile, error) {
-	if p == nil || d == nil || d.Role != ProductionPlane || !d.SecureWorker || len(d.verifier) != ed25519.PublicKeySize || !ed25519.Verify(d.verifier, proofBytes(p.Claims), p.Signature) {
+	if p == nil || d == nil || i == nil {
+		return nil, ErrTestProof
+	}
+	env := deskEnvironment(i)
+	pub := d.verifier
+	isTest := p.Claims.Format == "jm-test-receipt-v1" && p.Claims.Stage == ""
+	isStage := p.Claims.Format == "jm-staging-receipt-v1" && p.Claims.Stage == "staging"
+	if d.Role == DevelopmentPlane && env == "staging" && isTest && len(d.private) == ed25519.PrivateKeySize {
+		pub = d.private.Public().(ed25519.PublicKey)
+	} else if d.Role != ProductionPlane || env != "prod" || !d.SecureWorker || !isStage {
+		return nil, ErrTestProof
+	}
+	if len(pub) != ed25519.PublicKeySize || !ed25519.Verify(pub, proofBytes(p.Claims), p.Signature) {
 		return nil, ErrTestProof
 	}
 	c := p.Claims
-	if c.Format != "jm-test-receipt-v1" || c.Role != i.Role || deskEnvironment(i) != "prod" || len(c.Commit) != 40 || strings.Trim(c.Commit, "0123456789abcdef") != "" || !validSum(c.Digest) || !validSum(c.Generation) || len(c.Files) == 0 || len(c.Files) > maxDeskEntries || now.Unix() < c.Verified || c.Verified <= now.Add(-7*24*time.Hour).Unix() {
+	if c.Role != i.Role || len(c.Commit) != 40 || strings.Trim(c.Commit, "0123456789abcdef") != "" || !validSum(c.Digest) || !validSum(c.Generation) || len(c.Files) == 0 || len(c.Files) > maxDeskEntries || now.Unix() < c.Verified || c.Verified <= now.Add(-7*24*time.Hour).Unix() {
 		return nil, ErrTestProof
 	}
 	files := []deskFile{}

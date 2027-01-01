@@ -109,6 +109,11 @@ const (
 	WorkerService_RemoveImage_FullMethodName                 = "/worker.WorkerService/RemoveImage"
 	WorkerService_CreateBackup_FullMethodName                = "/worker.WorkerService/CreateBackup"
 	WorkerService_RestoreBackup_FullMethodName               = "/worker.WorkerService/RestoreBackup"
+	WorkerService_VerifyArchive_FullMethodName               = "/worker.WorkerService/VerifyArchive"
+	WorkerService_ReadRetiredArchive_FullMethodName          = "/worker.WorkerService/ReadRetiredArchive"
+	WorkerService_StoreRetiredArchive_FullMethodName         = "/worker.WorkerService/StoreRetiredArchive"
+	WorkerService_RebuildRetiredArchive_FullMethodName       = "/worker.WorkerService/RebuildRetiredArchive"
+	WorkerService_PurgeRetiredArchive_FullMethodName         = "/worker.WorkerService/PurgeRetiredArchive"
 	WorkerService_TestStorageBackend_FullMethodName          = "/worker.WorkerService/TestStorageBackend"
 	WorkerService_CreateBot_FullMethodName                   = "/worker.WorkerService/CreateBot"
 	WorkerService_DeleteBot_FullMethodName                   = "/worker.WorkerService/DeleteBot"
@@ -409,6 +414,12 @@ type WorkerServiceClient interface {
 	// RestoreBackup 按备份链顺序（全量基 + 各增量）回放归档到实例工作目录；
 	// 远程归档先据 storage 拉回本地再回放。
 	RestoreBackup(ctx context.Context, in *RestoreBackupRequest, opts ...grpc.CallOption) (*RestoreBackupResponse, error)
+	// Restores only to a fresh temporary directory. Does not write the instance.
+	VerifyArchive(ctx context.Context, in *VerifyArchiveRequest, opts ...grpc.CallOption) (*VerifyArchiveResponse, error)
+	ReadRetiredArchive(ctx context.Context, in *VerifyArchiveRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[RetiredChunk], error)
+	StoreRetiredArchive(ctx context.Context, opts ...grpc.CallOption) (grpc.ClientStreamingClient[RetiredChunk, VerifyArchiveResponse], error)
+	RebuildRetiredArchive(ctx context.Context, in *RebuildRetiredRequest, opts ...grpc.CallOption) (*VerifyArchiveResponse, error)
+	PurgeRetiredArchive(ctx context.Context, in *VerifyArchiveRequest, opts ...grpc.CallOption) (*VerifyArchiveResponse, error)
 	// TestStorageBackend 对远程备份存储做一次非破坏性读写删除探测。
 	TestStorageBackend(ctx context.Context, in *TestStorageBackendRequest, opts ...grpc.CallOption) (*TestStorageBackendResponse, error)
 	// CreateBot 在 Worker 上创建 Bot 连接。
@@ -1470,6 +1481,68 @@ func (c *workerServiceClient) RestoreBackup(ctx context.Context, in *RestoreBack
 	return out, nil
 }
 
+func (c *workerServiceClient) VerifyArchive(ctx context.Context, in *VerifyArchiveRequest, opts ...grpc.CallOption) (*VerifyArchiveResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(VerifyArchiveResponse)
+	err := c.cc.Invoke(ctx, WorkerService_VerifyArchive_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *workerServiceClient) ReadRetiredArchive(ctx context.Context, in *VerifyArchiveRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[RetiredChunk], error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	stream, err := c.cc.NewStream(ctx, &WorkerService_ServiceDesc.Streams[8], WorkerService_ReadRetiredArchive_FullMethodName, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	x := &grpc.GenericClientStream[VerifyArchiveRequest, RetiredChunk]{ClientStream: stream}
+	if err := x.ClientStream.SendMsg(in); err != nil {
+		return nil, err
+	}
+	if err := x.ClientStream.CloseSend(); err != nil {
+		return nil, err
+	}
+	return x, nil
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type WorkerService_ReadRetiredArchiveClient = grpc.ServerStreamingClient[RetiredChunk]
+
+func (c *workerServiceClient) StoreRetiredArchive(ctx context.Context, opts ...grpc.CallOption) (grpc.ClientStreamingClient[RetiredChunk, VerifyArchiveResponse], error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	stream, err := c.cc.NewStream(ctx, &WorkerService_ServiceDesc.Streams[9], WorkerService_StoreRetiredArchive_FullMethodName, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	x := &grpc.GenericClientStream[RetiredChunk, VerifyArchiveResponse]{ClientStream: stream}
+	return x, nil
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type WorkerService_StoreRetiredArchiveClient = grpc.ClientStreamingClient[RetiredChunk, VerifyArchiveResponse]
+
+func (c *workerServiceClient) RebuildRetiredArchive(ctx context.Context, in *RebuildRetiredRequest, opts ...grpc.CallOption) (*VerifyArchiveResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(VerifyArchiveResponse)
+	err := c.cc.Invoke(ctx, WorkerService_RebuildRetiredArchive_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *workerServiceClient) PurgeRetiredArchive(ctx context.Context, in *VerifyArchiveRequest, opts ...grpc.CallOption) (*VerifyArchiveResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(VerifyArchiveResponse)
+	err := c.cc.Invoke(ctx, WorkerService_PurgeRetiredArchive_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *workerServiceClient) TestStorageBackend(ctx context.Context, in *TestStorageBackendRequest, opts ...grpc.CallOption) (*TestStorageBackendResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(TestStorageBackendResponse)
@@ -1542,7 +1615,7 @@ func (c *workerServiceClient) RunBotScript(ctx context.Context, in *RunBotScript
 
 func (c *workerServiceClient) StreamBotEvents(ctx context.Context, in *StreamBotEventsRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[BotEvent], error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	stream, err := c.cc.NewStream(ctx, &WorkerService_ServiceDesc.Streams[8], WorkerService_StreamBotEvents_FullMethodName, cOpts...)
+	stream, err := c.cc.NewStream(ctx, &WorkerService_ServiceDesc.Streams[10], WorkerService_StreamBotEvents_FullMethodName, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -1591,7 +1664,7 @@ func (c *workerServiceClient) GetBotFleetSnapshot(ctx context.Context, in *GetBo
 
 func (c *workerServiceClient) StreamBotFleetEvents(ctx context.Context, in *StreamBotFleetEventsRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[BotFleetEvent], error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	stream, err := c.cc.NewStream(ctx, &WorkerService_ServiceDesc.Streams[9], WorkerService_StreamBotFleetEvents_FullMethodName, cOpts...)
+	stream, err := c.cc.NewStream(ctx, &WorkerService_ServiceDesc.Streams[11], WorkerService_StreamBotFleetEvents_FullMethodName, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -1650,7 +1723,7 @@ func (c *workerServiceClient) CancelBotCommandSchedules(ctx context.Context, in 
 
 func (c *workerServiceClient) StreamPluginEvents(ctx context.Context, in *StreamPluginEventsRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[PluginEvent], error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	stream, err := c.cc.NewStream(ctx, &WorkerService_ServiceDesc.Streams[10], WorkerService_StreamPluginEvents_FullMethodName, cOpts...)
+	stream, err := c.cc.NewStream(ctx, &WorkerService_ServiceDesc.Streams[12], WorkerService_StreamPluginEvents_FullMethodName, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -1759,7 +1832,7 @@ func (c *workerServiceClient) UpgradeWorker(ctx context.Context, in *UpgradeWork
 
 func (c *workerServiceClient) TerminalSession(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[TerminalFrame, TerminalFrame], error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	stream, err := c.cc.NewStream(ctx, &WorkerService_ServiceDesc.Streams[11], WorkerService_TerminalSession_FullMethodName, cOpts...)
+	stream, err := c.cc.NewStream(ctx, &WorkerService_ServiceDesc.Streams[13], WorkerService_TerminalSession_FullMethodName, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -2122,6 +2195,12 @@ type WorkerServiceServer interface {
 	// RestoreBackup 按备份链顺序（全量基 + 各增量）回放归档到实例工作目录；
 	// 远程归档先据 storage 拉回本地再回放。
 	RestoreBackup(context.Context, *RestoreBackupRequest) (*RestoreBackupResponse, error)
+	// Restores only to a fresh temporary directory. Does not write the instance.
+	VerifyArchive(context.Context, *VerifyArchiveRequest) (*VerifyArchiveResponse, error)
+	ReadRetiredArchive(*VerifyArchiveRequest, grpc.ServerStreamingServer[RetiredChunk]) error
+	StoreRetiredArchive(grpc.ClientStreamingServer[RetiredChunk, VerifyArchiveResponse]) error
+	RebuildRetiredArchive(context.Context, *RebuildRetiredRequest) (*VerifyArchiveResponse, error)
+	PurgeRetiredArchive(context.Context, *VerifyArchiveRequest) (*VerifyArchiveResponse, error)
 	// TestStorageBackend 对远程备份存储做一次非破坏性读写删除探测。
 	TestStorageBackend(context.Context, *TestStorageBackendRequest) (*TestStorageBackendResponse, error)
 	// CreateBot 在 Worker 上创建 Bot 连接。
@@ -2492,6 +2571,21 @@ func (UnimplementedWorkerServiceServer) CreateBackup(context.Context, *CreateBac
 }
 func (UnimplementedWorkerServiceServer) RestoreBackup(context.Context, *RestoreBackupRequest) (*RestoreBackupResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method RestoreBackup not implemented")
+}
+func (UnimplementedWorkerServiceServer) VerifyArchive(context.Context, *VerifyArchiveRequest) (*VerifyArchiveResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method VerifyArchive not implemented")
+}
+func (UnimplementedWorkerServiceServer) ReadRetiredArchive(*VerifyArchiveRequest, grpc.ServerStreamingServer[RetiredChunk]) error {
+	return status.Errorf(codes.Unimplemented, "method ReadRetiredArchive not implemented")
+}
+func (UnimplementedWorkerServiceServer) StoreRetiredArchive(grpc.ClientStreamingServer[RetiredChunk, VerifyArchiveResponse]) error {
+	return status.Errorf(codes.Unimplemented, "method StoreRetiredArchive not implemented")
+}
+func (UnimplementedWorkerServiceServer) RebuildRetiredArchive(context.Context, *RebuildRetiredRequest) (*VerifyArchiveResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method RebuildRetiredArchive not implemented")
+}
+func (UnimplementedWorkerServiceServer) PurgeRetiredArchive(context.Context, *VerifyArchiveRequest) (*VerifyArchiveResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method PurgeRetiredArchive not implemented")
 }
 func (UnimplementedWorkerServiceServer) TestStorageBackend(context.Context, *TestStorageBackendRequest) (*TestStorageBackendResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method TestStorageBackend not implemented")
@@ -4178,6 +4272,78 @@ func _WorkerService_RestoreBackup_Handler(srv interface{}, ctx context.Context, 
 	return interceptor(ctx, in, info, handler)
 }
 
+func _WorkerService_VerifyArchive_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(VerifyArchiveRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(WorkerServiceServer).VerifyArchive(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: WorkerService_VerifyArchive_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(WorkerServiceServer).VerifyArchive(ctx, req.(*VerifyArchiveRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _WorkerService_ReadRetiredArchive_Handler(srv interface{}, stream grpc.ServerStream) error {
+	m := new(VerifyArchiveRequest)
+	if err := stream.RecvMsg(m); err != nil {
+		return err
+	}
+	return srv.(WorkerServiceServer).ReadRetiredArchive(m, &grpc.GenericServerStream[VerifyArchiveRequest, RetiredChunk]{ServerStream: stream})
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type WorkerService_ReadRetiredArchiveServer = grpc.ServerStreamingServer[RetiredChunk]
+
+func _WorkerService_StoreRetiredArchive_Handler(srv interface{}, stream grpc.ServerStream) error {
+	return srv.(WorkerServiceServer).StoreRetiredArchive(&grpc.GenericServerStream[RetiredChunk, VerifyArchiveResponse]{ServerStream: stream})
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type WorkerService_StoreRetiredArchiveServer = grpc.ClientStreamingServer[RetiredChunk, VerifyArchiveResponse]
+
+func _WorkerService_RebuildRetiredArchive_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RebuildRetiredRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(WorkerServiceServer).RebuildRetiredArchive(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: WorkerService_RebuildRetiredArchive_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(WorkerServiceServer).RebuildRetiredArchive(ctx, req.(*RebuildRetiredRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _WorkerService_PurgeRetiredArchive_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(VerifyArchiveRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(WorkerServiceServer).PurgeRetiredArchive(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: WorkerService_PurgeRetiredArchive_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(WorkerServiceServer).PurgeRetiredArchive(ctx, req.(*VerifyArchiveRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _WorkerService_TestStorageBackend_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(TestStorageBackendRequest)
 	if err := dec(in); err != nil {
@@ -5130,6 +5296,18 @@ var WorkerService_ServiceDesc = grpc.ServiceDesc{
 			Handler:    _WorkerService_RestoreBackup_Handler,
 		},
 		{
+			MethodName: "VerifyArchive",
+			Handler:    _WorkerService_VerifyArchive_Handler,
+		},
+		{
+			MethodName: "RebuildRetiredArchive",
+			Handler:    _WorkerService_RebuildRetiredArchive_Handler,
+		},
+		{
+			MethodName: "PurgeRetiredArchive",
+			Handler:    _WorkerService_PurgeRetiredArchive_Handler,
+		},
+		{
 			MethodName: "TestStorageBackend",
 			Handler:    _WorkerService_TestStorageBackend_Handler,
 		},
@@ -5299,6 +5477,16 @@ var WorkerService_ServiceDesc = grpc.ServiceDesc{
 			StreamName:    "FetchBinary",
 			Handler:       _WorkerService_FetchBinary_Handler,
 			ServerStreams: true,
+		},
+		{
+			StreamName:    "ReadRetiredArchive",
+			Handler:       _WorkerService_ReadRetiredArchive_Handler,
+			ServerStreams: true,
+		},
+		{
+			StreamName:    "StoreRetiredArchive",
+			Handler:       _WorkerService_StoreRetiredArchive_Handler,
+			ClientStreams: true,
 		},
 		{
 			StreamName:    "StreamBotEvents",

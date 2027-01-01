@@ -2,6 +2,7 @@ package router
 
 import (
 	"encoding/json"
+	"github.com/wcpe/JianManager/internal/controlplane/privateaccess"
 	"log/slog"
 	"strconv"
 	"strings"
@@ -21,10 +22,11 @@ import (
 
 // Services 聚合所有服务依赖。
 type Services struct {
-	Auth  *service.AuthService
-	User  *service.UserService
-	Group *service.GroupService
-	Node  *service.NodeService
+	PrivateAccess *privateaccess.Manager
+	Auth          *service.AuthService
+	User          *service.UserService
+	Group         *service.GroupService
+	Node          *service.NodeService
 	// DevMode 启动配置 server.dev_mode 的只读快照：true 时 MCP 审批豁免、
 	// 探针只读门禁放开。/auth/me 透传给页眉展示，运行时不可经 API 翻转。
 	DevMode    bool
@@ -452,6 +454,9 @@ func setupWithAccessLog(svcs *Services, jwtSecret string, access gin.LoggerConfi
 	}
 	if svcs.GitOpsManifest != nil {
 		registerGitOpsManifest(protected, svcs.GitOpsManifest, svcs.Authz, svcs.Audit)
+	}
+	if svcs.PrivateAccess != nil {
+		registerPrivateAccess(protected, svcs)
 	}
 	if svcs.GitOpsRollback != nil {
 		registerGitOpsRollback(protected, svcs.GitOpsRollback, svcs.Authz, svcs.Audit, svcs.UserToken)
@@ -1098,9 +1103,14 @@ func setupWithAccessLog(svcs *Services, jwtSecret string, access gin.LoggerConfi
 	// Agent 运维面：Bearer Agent Token（jmat_*），不走人类 JWT；策略在 CP 唯一真源。
 	if svcs.AgentToken != nil && svcs.Instance != nil && svcs.Node != nil {
 		agentGroup := api.Group("")
+		agentGroup.Use(privateAgentGate(svcs.PrivateAccess, false))
 		agentGroup.Use(middleware.AgentAuth(svcs.AgentToken))
 		// 要求已注入 agent principal，否则 401（拒绝纯 JWT 误入此组的写路径混用）
 		agentGroup.Use(func(c *gin.Context) {
+			if a := middleware.GetAgentPrincipal(c); a != nil && svcs.PrivateAccess.Paused(a.ActAsUserID, a.TokenID) {
+				c.AbortWithStatus(403)
+				return
+			}
 			if middleware.GetAgentPrincipal(c) == nil {
 				c.AbortWithStatusJSON(401, gin.H{"error": "UNAUTHORIZED", "message": "需要有效的 Agent Token（jmat_ 前缀）"})
 				return
@@ -1165,9 +1175,14 @@ func setupWithAccessLog(svcs *Services, jwtSecret string, access gin.LoggerConfi
 	// （外部连接器）。两者都归结为 AgentPrincipal，MCP 工具层的权限判定完全复用。
 	if svcs.MCP != nil && svcs.AgentToken != nil {
 		mcpGroup := api.Group("/mcp")
+		mcpGroup.Use(privateAgentGate(svcs.PrivateAccess, true))
 		mcpGroup.Use(middleware.AgentAuth(svcs.AgentToken))
 		mcpGroup.Use(middleware.OAuthAuth(svcs.OAuth, svcs.AgentToken, svcs.Authz))
 		mcpGroup.Use(func(c *gin.Context) {
+			if a := middleware.GetAgentPrincipal(c); a != nil && svcs.PrivateAccess.Paused(a.ActAsUserID, a.TokenID) {
+				c.AbortWithStatus(403)
+				return
+			}
 			if middleware.GetAgentPrincipal(c) == nil {
 				// 按 MCP 授权规范返回 WWW-Authenticate。元数据 URL 必须对应当前资源：
 				// SSE 客户端会校验 metadata.resource 与 /api/v1/mcp/sse 精确一致。
