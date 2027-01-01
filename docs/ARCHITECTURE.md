@@ -2021,7 +2021,7 @@ log_export:
 ```
 data/
 ├── bin/              # 平台/辅助可执行
-├── etc/              # 平台与节点配置；当前 OTA 不再生成 client-sign-key.pem 作为信任根，凭据主密钥优先从 JIANMANAGER_CLIENT_KEY_ENC_SECRET 读取，生产模式拒绝内置开发密钥，业务表迁移和任务恢复前先核对现有密文，离线迁移以原工作目录逐段解析 SQLite 路径，写入前在事务内复验数据库身份、凭据快照和目标密钥，无密文的新库可自动生成 client-key-enc.key；CP 侧 WS 令牌密钥生产 autogen 持久化为 ws-token-secret.key（0600，FR-275/ADR-061，勿删——删除即轮换、已下发探针 token 失效）；Worker 侧 node-identity.json 含 wsTokenSecret
+├── etc/              # 平台与节点配置；当前 OTA 不再生成 client-sign-key.pem 作为信任根，凭据主密钥优先从 JIANMANAGER_CLIENT_KEY_ENC_SECRET 读取，生产模式拒绝内置开发密钥，业务表迁移和任务恢复前先核对现有密文，面板与离线迁移共用 SQLite 路径及 URI 定位规则，按原工作目录解析链接、保留有效文件名，受管导入复核文件身份，写入前在事务内复验数据库身份、凭据快照和目标密钥，无密文的新库可自动生成 client-key-enc.key；CP 侧 WS 令牌密钥生产 autogen 持久化为 ws-token-secret.key（0600，FR-275/ADR-061，勿删——删除即轮换、已下发探针 token 失效）；Worker 侧 node-identity.json 含 wsTokenSecret
 ├── opt/jdks/         # 便携 JDK：<vendor>-<ver>/（取代旧的 <serversDir>/jdks）
 ├── var/
 │   ├── servers/      # 服务器工作目录：<slug>-<shortid>/（系统分配）

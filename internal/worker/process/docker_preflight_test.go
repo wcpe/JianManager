@@ -76,7 +76,11 @@ func TestDockerPreflightRequiresCurrentHandleForRunningContainer(t *testing.T) {
 	d := newDockerStrategy(m, CommandSpec{UUID: "docker-a", Image: "example"})
 	d.cli = fake
 	var changed atomic.Bool
-	fakePreflightDocker(t, func(w http.ResponseWriter, _ *http.Request) {
+	fakePreflightDocker(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/info") {
+			_ = json.NewEncoder(w).Encode(map[string]string{"ID": "test-engine"})
+			return
+		}
 		c := containertypes.Summary{
 			ID: "fakecontainerid0001", Names: []string{"/jianmanager-docker-a"}, State: "running",
 			Labels: map[string]string{containerManagedLabelKey: containerManagedLabelValue, containerInstanceLabelKey: "docker-a", containerWorkerLabelKey: owner},
@@ -292,6 +296,8 @@ func TestDockerRunWriteFailurePreventsLaunch(t *testing.T) {
 	root := t.TempDir()
 	require.Error(t, NewManager("").saveDockerRun("server-a", "id"))
 	require.Error(t, NewManager(root).saveDockerRun("", ""))
+	// 先完成身份登记，单独模拟容器创建后的记录落盘失败。
+	require.NoError(t, NewManager(root).checkDockerBinding(t.Context(), newFakeDockerClient(), true))
 	// 以同名目录模拟落盘被拒。
 	require.NoError(t, os.Mkdir(filepath.Join(root, dockerRunName("fakecontainerid0001")), 0700))
 	fake := newFakeDockerClient()
@@ -371,9 +377,14 @@ func TestUpgradeUsesRecordedEngine(t *testing.T) {
 	calls := atomic.Int32{}
 	fakePreflightDocker(t, func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
+		if strings.HasSuffix(r.URL.Path, "/info") {
+			_ = json.NewEncoder(w).Encode(map[string]string{"ID": "test-engine"})
+			return
+		}
 		_, _ = w.Write([]byte("{\"ApiVersion\":\"1.47\",\"Version\":\"test\"}"))
 	})
 	original := os.Getenv("DOCKER_HOST")
+	require.NoError(t, client.checkDockerBinding(t.Context(), newFakeDockerClient(), true))
 	require.NoError(t, client.saveDockerRun("mine", "prior"))
 	endpoint, err := VerifyUpgradeEngine(t.Context(), dir, "")
 	require.NoError(t, err)
@@ -407,6 +418,12 @@ func TestDockerHintsRequireCompleteIndex(t *testing.T) {
 	})
 	for _, body := range []string{
 		"{\"instances\":[{\"uuid\":\"x\"}]}", "{\"instances\":[{\"uuid\":\"x\",\"state\":\"STOPPED\"},{\"uuid\":\"x\",\"state\":\"RUNNING\"}]}",
+		"{\"instances\":[{\"uuid\":\"x\",\"state\":\"unrecognized\"}]}",
+		"{\"instances\":[{\"uuid\":\"x\",\"state\":\"RUNNING\",\"processType\":\"docker\"}],\"instances\":[]}",
+		"{\"instances\":[],\"Instances\":[]}",
+		"{\"instances\":[{\"uuid\":\"x\",\"state\":\"RUNNING\",\"processType\":\"docker\",\"process\\u0054ype\":\"direct\"}]}",
+		"{\"instances\":[{\"uuid\":\"x\",\"state\":\"RUNNING\",\"STATE\":\"STOPPED\"}]}",
+		"{\"instances\":[{\"uuid\":\"x\",\"state\":\"RUNNING\",\"processType\":null}]}",
 		"null", "{}", "{\"instances\":null}", "{\"instances\":[null]}",
 		"{\"instances\":[{}]}", "{\"instances\":[{\"uuid\":\"x\",\"processType\":\"unknown\"}]}",
 		"{\"instances\":[]} {\"instances\":[{\"uuid\":\"x\",\"processType\":\"docker\"}]}",
@@ -422,4 +439,98 @@ func TestDockerHintsRequireCompleteIndex(t *testing.T) {
 		require.NoError(t, CheckDockerUpgrade(t.Context(), dir))
 		require.True(t, NewManager(dir).SnapshotStop(t.Context()).LoadKnown)
 	}
+}
+
+func TestStoppedDockerRejectsDifferentEngine(t *testing.T) {
+	dir := t.TempDir()
+	m := NewManager(dir)
+	makeEngine := func(id string) {
+		fakePreflightDocker(t, func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasSuffix(r.URL.Path, "/version") {
+				_, _ = w.Write([]byte("{\"ApiVersion\":\"1.47\",\"Version\":\"example\"}"))
+				return
+			}
+			if strings.HasSuffix(r.URL.Path, "/info") {
+				_ = json.NewEncoder(w).Encode(map[string]string{"ID": id})
+				return
+			}
+			http.Error(w, "unexpected", 400)
+		})
+	}
+	makeEngine("engine-a")
+	require.NoError(t, m.saveDockerRun("stopped", "old"))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, InstanceIndexFilename), []byte("{\"instances\":[{\"uuid\":\"stopped\",\"state\":\"STOPPED\",\"processType\":\"docker\"}]}"), 0600))
+	m.forgetDockerRun("old")
+	makeEngine("engine-b")
+	require.ErrorContains(t, CheckDockerUpgrade(t.Context(), dir), "--docker-engine-id")
+	_, err := CheckUpgradeBinding(t.Context(), dir, UpgradeEngineCheck{LegacyID: "engine-a"})
+	require.Error(t, err, "只剩清单的旧节点不能默认信任当前终端连接")
+	proof, err := CheckUpgradeBinding(t.Context(), dir, UpgradeEngineCheck{LegacyID: "engine-b"})
+	require.NoError(t, err)
+	require.NoFileExists(t, filepath.Join(dir, dockerBindingFile))
+	_, err = CheckUpgradeBinding(t.Context(), dir, UpgradeEngineCheck{Expected: proof, Commit: true})
+	require.NoError(t, err)
+	require.NoError(t, CheckDockerUpgrade(t.Context(), dir))
+	require.NoError(t, m.saveDockerRun("stopped", "new"))
+	m.forgetDockerRun("new")
+	require.FileExists(t, filepath.Join(dir, dockerBindingFile))
+	makeEngine("engine-b")
+	require.Error(t, CheckDockerUpgrade(t.Context(), dir))
+	_, err = CheckUpgradeBinding(t.Context(), dir, UpgradeEngineCheck{LegacyID: "engine-b"})
+	require.Error(t, err, "显式参数也不能替换已有节点绑定")
+}
+
+func TestDaemonReplacementOnSameSocket(t *testing.T) {
+	var changed atomic.Bool
+	fakePreflightDocker(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/version") {
+			_, _ = w.Write([]byte("{\"ApiVersion\":\"1.47\",\"Version\":\"example\"}"))
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, "/info") {
+			id := "engine-a"
+			if changed.Load() {
+				id = "engine-b"
+			}
+			_ = json.NewEncoder(w).Encode(map[string]string{"ID": id})
+			return
+		}
+		http.Error(w, "unexpected", 400)
+	})
+	dir := t.TempDir()
+	m := NewManager(dir)
+	require.NoError(t, m.saveDockerRun("mine", "old"))
+	cli, err := dockerClientFromEnv()
+	require.NoError(t, err)
+	defer cli.Close()
+	require.NoError(t, m.checkDockerBinding(t.Context(), cli, true))
+	proof, err := VerifyUpgradeEngine(t.Context(), dir, "")
+	require.NoError(t, err)
+	changed.Store(true)
+	_, err = VerifyUpgradeEngine(t.Context(), dir, proof)
+	require.Error(t, err, "同一地址后端引擎已变化")
+}
+func TestDecodeInstanceIndexLegacyStates(t *testing.T) {
+	raw := []byte("{\"instances\":[{\"state\":\"STOPPED\"}]}")
+	_, err := DecodeInstanceIndex(raw, true)
+	require.NoError(t, err)
+	_, err = DecodeInstanceIndex(raw, false)
+	require.Error(t, err)
+	for _, state := range []InstanceState{StateStarting, StateStopped, StateRunning, StateStopping, StateCrashed} {
+		data, err := json.Marshal(InstanceIndex{Instances: []InstanceEntry{{UUID: "one", State: string(state), ProcessType: "daemon"}}})
+		require.NoError(t, err)
+		_, err = DecodeInstanceIndex(data, false)
+		require.NoError(t, err)
+	}
+}
+
+func TestDockerFirstBindingRejectsInvalidPriorRecord(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(dir, dockerRunName("unfinished")), 0700))
+	client := newFakeDockerClient()
+	d := newDockerStrategyWithFake(NewManager(dir), CommandSpec{UUID: "server-a", Image: "example"}, client)
+	require.ErrorIs(t, d.Start(t.Context()), errDockerBinding)
+	require.False(t, client.started)
+	require.NoFileExists(t, filepath.Join(dir, dockerBindingFile))
+	require.NoError(t, d.Close())
 }

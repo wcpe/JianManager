@@ -2,7 +2,6 @@ package process
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"net/netip"
@@ -26,24 +25,17 @@ func (m *Manager) legacyDockerHints(known map[string]bool) error {
 		return err
 	}
 	defer f.Close()
-	const maxIndexBytes = 8 << 20
 	raw, err := io.ReadAll(io.LimitReader(f, maxIndexBytes+1))
-	var idx InstanceIndex
-	if err != nil || len(raw) > maxIndexBytes || json.Unmarshal(raw, &idx) != nil || idx.Instances == nil {
-		return errors.New("节点实例清单不完整")
+	if err != nil {
+		return err
 	}
-	seen := make(map[string]bool, len(idx.Instances))
+	idx, err := DecodeInstanceIndex(raw, false)
+	if err != nil {
+		return err
+	}
 	for _, inst := range idx.Instances {
-		if strings.TrimSpace(inst.UUID) == "" || seen[inst.UUID] || strings.TrimSpace(inst.State) == "" {
-			return errors.New("节点实例标识或状态缺失，或标识重复")
-		}
-		seen[inst.UUID] = true
-		switch ProcessType(inst.ProcessType) {
-		case ProcessTypeDocker:
+		if inst.ProcessType == string(ProcessTypeDocker) {
 			known[inst.UUID] = true
-		case "", ProcessTypeDirect, ProcessTypeDaemon, ProcessTypeRCON: // 旧清单允许省略启动方式。
-		default:
-			return errors.New("节点实例启动方式未知")
 		}
 	}
 	return nil
@@ -187,6 +179,12 @@ func (m *Manager) checkDockerStop(ctx context.Context, entries []os.DirEntry, e 
 		return
 	}
 	defer cli.Close()
+	if len(known) > 0 {
+		if err := m.checkDockerBinding(ctx, cli, false); err != nil {
+			e.blockDocker("")
+			return
+		}
+	}
 	list, err := listDockerStopContainers(ctx, cli)
 	if err != nil {
 		// 该节点从未登记过 Docker，且宿主未安装或当前账户无权使用引擎。

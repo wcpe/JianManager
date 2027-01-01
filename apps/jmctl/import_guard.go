@@ -143,8 +143,8 @@ func checkOfflineIndex(path string, verifyDockerSeparately bool) error {
 		}
 		return checkLegacyPID(rec.PID)
 	}
-	var idx instanceIndex
-	if json.Unmarshal(raw, &idx) != nil || idx.Instances == nil {
+	idx, err := workerprocess.DecodeInstanceIndex(raw, !verifyDockerSeparately)
+	if err != nil {
 		return errors.New("无法解析实例清单")
 	}
 	for _, instance := range idx.Instances {

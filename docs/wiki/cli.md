@@ -200,6 +200,15 @@ jmctl cp info
 
 重启和版本切换会比较停机前后应保活的实例、守护进程与游戏进程代次。即使节点已经连上面板，原实例缺失或换代时仍会报告部分完成，暂停后续组件。请查看 `jmctl status` 或 `jmctl doctor`，逐个核对实例和日志。若中断时服务随系统启动，先重新预览，按当次影响确认停机。程序回退不回退数据库和存档。
 
+旧 Worker 有 Docker 实例但缺少引擎绑定时，先用原 Worker 的服务账户和连接配置核实 `docker info --format '{{.ID}}'`。确认旧容器、节点与守护进程的对应关系后，再把下面的 `NAME`、`ENGINE_ID` 和 `DIR` 换成实际值。首条只预览，把结果中的 `fingerprint` 填入第二条的 `HASH`。
+
+```text
+jmctl upgrade worker --dir DIR --name NAME --docker-engine-id ENGINE_ID --dry-run
+jmctl upgrade worker --dir DIR --name NAME --docker-engine-id ENGINE_ID --expected-plan HASH
+```
+
+若有停机影响，仍需按预览结果确认。首次核对仅适用于指定的单个旧节点，不能覆盖现有绑定或改变中断待办的引擎。登记后常规升级不再填写该参数。普通节点无需提供 Docker ID。遇到清单重复字段、未知状态或引擎不一致时，应先核对原服务与实例记录，不能将异常清单视为空载。
+
 面板停机命令失去应答时，先检查服务状态。若原代仍在运行，请等待系统服务管理器完成操作。工具提示需确认时，执行 `jmctl rollback --dir DIR --dry-run` 查看当前计划，核实系统不再有待执行的停机请求，再按提示使用 `--expected-plan`。不要反复发送停止命令。
 
 建议先留好[数据快照](#备份与恢复)，另行备份外部数据库和存档。以升级整套本机部署为例，先执行前两条，核对版本、来源、影响和备份条件，再执行第三条。

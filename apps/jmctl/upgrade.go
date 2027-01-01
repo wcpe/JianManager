@@ -18,6 +18,7 @@ import (
 const upgradeWarning = "仅切换程序和服务计划，保留当前配置、身份和业务数据。数据库迁移不能自动回退，升级前请单独备份数据并核实版本兼容性。"
 
 type upgradeOptions struct {
+	dockerEngineID string
 	targetSelection
 	role, action, source, version, expected string
 	json, dryRun                            bool
@@ -72,6 +73,7 @@ func parseUpgradeOptions(role, action string, args []string) (upgradeOptions, er
 	fs.BoolVar(&o.dryRun, "preview", false, "预检")
 	bindTargetValue(fs, "expected-plan", "复核预览指纹", &o.expected)
 	if action == "upgrade" {
+		bindTargetValue(fs, "docker-engine-id", "原 Worker 的 Docker 守护进程 ID（首次核对旧节点）", &o.dockerEngineID)
 		bindTargetValue(fs, "source", "制品目录", &o.source)
 		bindTargetValue(fs, "version", "目标版本", &o.version)
 	}
@@ -89,6 +91,9 @@ func parseUpgradeOptions(role, action string, args []string) (upgradeOptions, er
 	}
 	if o.worker != "" {
 		o.role = "worker"
+	}
+	if o.dockerEngineID != "" && (o.role != "worker" || o.worker == "") {
+		return o, fmt.Errorf("%w: --docker-engine-id 需要指定单个 Worker 名称", errUsage)
 	}
 	return o, nil
 }
@@ -241,6 +246,9 @@ func (o upgradeOptions) run(ctx context.Context, rt upgradeRuntime) (upgradeResu
 		targets = append(targets, tool)
 	}
 	if m.PendingUpgrade != nil {
+		if o.dockerEngineID != "" {
+			return result, fmt.Errorf("%w: 续办时不能重新指定引擎身份", errUsage)
+		}
 		return rt.resume(ctx, o, targets)
 	}
 	var artifacts map[string]PlannedArtifact
@@ -265,7 +273,7 @@ func (o upgradeOptions) run(ctx context.Context, rt upgradeRuntime) (upgradeResu
 	}
 	var changes []upgradeChange
 	for _, t := range targets {
-		change, err := rt.plan(ctx, t, tool.Component, artifacts, kind)
+		change, err := rt.plan(ctx, t, tool.Component, artifacts, kind, o.dockerEngineID)
 		if err != nil {
 			return result, fmt.Errorf("%w: %s %s: %w", errRefused, t.Role, t.Worker, err)
 		}

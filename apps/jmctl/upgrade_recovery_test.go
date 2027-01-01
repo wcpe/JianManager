@@ -2,9 +2,13 @@ package main
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -248,4 +252,69 @@ func TestUpgradePendingKeepsDockerEndpoint(t *testing.T) {
 	require.ErrorContains(t, p.verifyEngine(t.Context(), target), "端点")
 	p.Action = "rollback"
 	require.NoError(t, p.verifyEngine(t.Context(), target))
+}
+
+func TestUpgradeDockerIdentityNeedsOneWorker(t *testing.T) {
+	for _, args := range [][]string{{"--docker-engine-id", "example"}, {"worker", "--docker-engine-id", "example"}, {"cp", "--docker-engine-id", "example"}} {
+		_, err := parseUpgradeOptions("", "upgrade", args)
+		require.Error(t, err)
+	}
+	options, err := parseUpgradeOptions("", "upgrade", []string{"worker", "--name", "lobby", "--docker-engine-id", "example", "--dry-run"})
+	require.NoError(t, err)
+	require.Equal(t, "example", options.dockerEngineID)
+}
+
+func TestUpgradeLegacyDockerPreviewAndCommit(t *testing.T) {
+	f := newManagedUpgradeFixture(t)
+	f.opts.role = "worker"
+	f.opts.worker = "survival"
+	f.opts.dryRun = true
+	dir := filepath.Join(f.opts.root, "workers", "survival", "data", "var", "servers")
+	require.NoError(t, os.MkdirAll(dir, 0700))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "instances.json"), []byte("{\"instances\":[{\"uuid\":\"old\",\"state\":\"STOPPED\",\"processType\":\"docker\"}]}"), 0600))
+	var switched atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			t.Error("不得修改引擎")
+		}
+		switch {
+		case r.URL.Path == "/_ping":
+			w.Header().Set("API-Version", "1.47")
+		case strings.HasSuffix(r.URL.Path, "/version"):
+			_, _ = w.Write([]byte("{\"ApiVersion\":\"1.47\",\"Version\":\"example\"}"))
+		case strings.HasSuffix(r.URL.Path, "/info"):
+			if switched.Load() {
+				_, _ = w.Write([]byte("{\"ID\":\"replacement\"}"))
+			} else {
+				_, _ = w.Write([]byte("{\"ID\":\"fixture-daemon\"}"))
+			}
+		default:
+			http.Error(w, "unexpected", 400)
+		}
+	}))
+	defer srv.Close()
+	t.Setenv("DOCKER_HOST", "tcp://"+srv.Listener.Addr().String())
+	for _, name := range []string{"DOCKER_API_VERSION", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH"} {
+		t.Setenv(name, "")
+	}
+	_, err := f.run()
+	require.ErrorContains(t, err, "--docker-engine-id")
+	f.opts.dockerEngineID = "fixture-daemon"
+	plan, err := f.run()
+	require.NoError(t, err)
+	require.Len(t, plan.Components, 1)
+	require.Len(t, plan.Components[0].DockerEndpoint, 64)
+	require.NoFileExists(t, filepath.Join(dir, ".jm-docker-engine"))
+	f.opts.expected = plan.Fingerprint
+	f.opts.dryRun = false
+	switched.Store(true)
+	_, err = f.run()
+	require.Error(t, err)
+	require.Empty(t, f.events)
+	require.NoFileExists(t, filepath.Join(dir, ".jm-docker-engine"))
+	switched.Store(false)
+	_, err = f.run()
+	require.NoError(t, err)
+	require.FileExists(t, filepath.Join(dir, ".jm-docker-engine"))
+	require.Equal(t, "v2", f.current["survival"])
 }

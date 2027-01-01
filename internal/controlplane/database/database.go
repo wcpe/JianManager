@@ -9,7 +9,6 @@ import (
 	"log"
 	"log/slog"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -22,6 +21,7 @@ import (
 
 	"github.com/wcpe/JianManager/internal/controlplane/config"
 	"github.com/wcpe/JianManager/internal/controlplane/model"
+	"github.com/wcpe/JianManager/internal/controlplane/sqlitepath"
 )
 
 // New 创建并返回数据库连接。
@@ -38,11 +38,11 @@ func New(cfg config.DatabaseConfig) (*gorm.DB, error) {
 		dsn.ParseTime = true
 		dialector = mysql.New(mysql.Config{DSNConfig: dsn})
 	case "sqlite":
-		// 首次部署自动创建数据库文件的父目录（含多级）：否则 modernc/glebarez 打开
-		// 不存在目录下的文件报 SQLITE_CANTOPEN（表象 "out of memory (14)"），逼运维手动 mkdir。
-		if err := ensureSQLiteParentDir(cfg.DSN); err != nil {
+		location, err := sqlitepath.Resolve(cfg.DSN, "", true)
+		if err != nil {
 			return nil, err
 		}
+		cfg.DSN = location.DSN()
 		// SQLite 走自建连接池（机制化防护，见 sqlite_pool.go）：
 		// ① 每条物理连接经 guardConn 包装，让「连接带未提交事务」可被 database/sql 在回池前
 		//    检测并驱逐（原先靠 SetMaxOpenConns(1) 消灭锁竞争来回避，放开连接数后必须换成检测）；
@@ -94,37 +94,6 @@ func logSQLitePoolPlan(plan sqlitePoolPlan) {
 		slog.Warn("SQLite 已显式收敛为单连接（逃生阀），退回原始行为",
 			"max_open_conns", plan.MaxOpenConns, "reason", plan.Reason)
 	}
-}
-
-// ensureSQLiteParentDir 在打开 SQLite 文件前创建其父目录（含多级）。
-// 纯内存库（:memory: / file::memory:）与无目录段的纯文件名跳过。
-func ensureSQLiteParentDir(dsn string) error {
-	path := sqliteFilePath(dsn)
-	if path == "" {
-		return nil
-	}
-	dir := filepath.Dir(path)
-	if dir == "" || dir == "." {
-		return nil
-	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return fmt.Errorf("创建数据库目录 %s 失败: %w", dir, err)
-	}
-	return nil
-}
-
-// sqliteFilePath 从 SQLite DSN 提取磁盘文件路径；内存库等无磁盘路径返回空串。
-// 处理 modernc/glebarez 支持的 file: 方案前缀与 ?query 参数。
-func sqliteFilePath(dsn string) string {
-	s := strings.TrimSpace(dsn)
-	s = strings.TrimPrefix(s, "file:")
-	if i := strings.IndexByte(s, '?'); i >= 0 {
-		s = s[:i]
-	}
-	if s == "" || s == ":memory:" {
-		return ""
-	}
-	return s
 }
 
 // AutoMigrate 自动迁移所有模型。

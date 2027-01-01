@@ -10,6 +10,7 @@ import (
 	"time"
 
 	cpconfig "github.com/wcpe/JianManager/internal/controlplane/config"
+	"github.com/wcpe/JianManager/internal/controlplane/sqlitepath"
 	"github.com/wcpe/JianManager/internal/worker/register"
 	"gopkg.in/yaml.v3"
 )
@@ -103,7 +104,12 @@ func (c *legacyPart) prepareCP(root, dest string, req *InstallRequest, doc map[s
 	if err != nil {
 		return err
 	}
-	if st, err := os.Stat(c.Database); err != nil || !st.Mode().IsRegular() || st.Size() == 0 {
+	// 导入仍只允许部署根内的普通文件。清理路径后的导入候选必须与旧面板实际打开的文件一致。
+	loc, err := sqlitepath.Resolve(cfg.Database.DSN, c.work, false)
+	if err != nil {
+		return errors.New("面板原数据库不存在或为空，禁止初始化新库")
+	}
+	if st, err := os.Stat(c.Database); err != nil || !os.SameFile(st, loc.File) || st.Size() == 0 {
 		return errors.New("面板原数据库不存在或为空，禁止初始化新库")
 	}
 	c.Data, err = c.path(root, dataDir)

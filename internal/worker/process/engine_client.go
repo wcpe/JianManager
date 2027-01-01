@@ -10,6 +10,7 @@ import (
 
 // dockerAPI 只保留 Worker 实际调用的客户端操作，隔离 SDK 对流、等待通道和列表的封装。
 type dockerAPI interface {
+	DockerDaemon(context.Context) (string, error)
 	dockerImageClient
 	ServerVersion(context.Context, client.ServerVersionOptions) (client.ServerVersionResult, error)
 	ContainerCreate(context.Context, client.ContainerCreateOptions) (client.ContainerCreateResult, error)
@@ -25,6 +26,17 @@ type dockerAPI interface {
 }
 
 type engineClient struct{ *client.Client }
+
+func (c engineClient) DockerDaemon(ctx context.Context) (string, error) {
+	result, err := c.Client.Info(ctx, client.InfoOptions{})
+	if err != nil {
+		return "", err
+	}
+	if dockerDigest(c.Client.DaemonHost()) != dockerEngineDigest() {
+		return "", errDockerBinding
+	}
+	return result.Info.ID, nil
+}
 
 func (c engineClient) ContainerInspect(ctx context.Context, id string) (container.InspectResponse, error) {
 	r, err := c.Client.ContainerInspect(ctx, id, client.ContainerInspectOptions{})

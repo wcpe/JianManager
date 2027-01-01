@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net/url"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/glebarez/sqlite"
@@ -14,6 +13,7 @@ import (
 	"gorm.io/gorm/logger"
 
 	"github.com/wcpe/JianManager/internal/controlplane/config"
+	"github.com/wcpe/JianManager/internal/controlplane/sqlitepath"
 )
 
 // MigrationTarget 将离线命令绑定到原服务的数据库，禁止隐式套用终端当前目录。
@@ -34,56 +34,20 @@ func ResolveMigrationTarget(cfg config.DatabaseConfig, workDir string) (Migratio
 		}
 		identity = parsed.Net + "\x00" + parsed.Addr + "\x00" + parsed.DBName
 	case "sqlite":
-		invalid := errors.New("需要已有的 SQLite 数据库")
-		dsn := strings.TrimSpace(cfg.DSN)
-		if isMemorySQLiteDSN(dsn) {
-			return target, invalid
-		}
-		path := sqliteFilePath(dsn)
-		if strings.HasPrefix(dsn, "file:") {
-			var err error
-			path, err = url.PathUnescape(path)
-			if err != nil || strings.ContainsRune(path, 0) {
-				return target, invalid
-			}
-			if os.PathSeparator == '\\' && len(path) > 3 && path[0] == '/' && path[2] == ':' {
-				path = path[1:]
-			}
-		}
-		if !filepath.IsAbs(path) {
-			if !filepath.IsAbs(workDir) || filepath.VolumeName(path) != "" {
-				return target, errors.New("相对数据库路径必须用 --work-dir 指定原服务的绝对工作目录")
-			}
-			// Join 会先消去“链接/..”，与 SQLite 逐段跟随目录链接的结果不同。
-			// 保留原始层级直到 EvalSymlinks，再对照文件系统实际打开的目标。
-			path = workDir + string(filepath.Separator) + path
-		}
-		original, err := os.Stat(path)
-		if err != nil || !original.Mode().IsRegular() || original.Size() == 0 {
-			return target, invalid
-		}
-		path, err = filepath.EvalSymlinks(path)
+		loc, err := sqlitepath.Resolve(cfg.DSN, workDir, false)
 		if err != nil {
-			return target, invalid
+			return target, err
 		}
-		info, err := os.Stat(path)
-		if err != nil || !os.SameFile(original, info) {
-			return target, invalid
-		}
-		_, query, _ := strings.Cut(dsn, "?")
-		params, err := url.ParseQuery(query)
-		if err != nil {
-			return target, invalid
-		}
-		switch params.Get("mode") {
+		switch loc.Query.Get("mode") {
 		case "", "rw", "rwc":
-			params.Set("mode", "rw")
+			loc.Query.Set("mode", "rw")
 		case "ro":
 		default:
-			return target, invalid
+			return target, errors.New("不支持的 SQLite 打开模式")
 		}
-		// 使用现有文件，禁止驱动在路径被移除后创建空库。
-		cfg.DSN = "file:" + (&url.URL{Path: filepath.ToSlash(path)}).EscapedPath() + "?" + params.Encode()
+		path := loc.Path
+		info := loc.File
+		cfg.DSN = loc.DSN()
 		target.file = info
 		fileID, err := migrationFileID(path, info)
 		if err != nil {

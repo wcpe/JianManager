@@ -54,6 +54,8 @@ func newFakeDockerClient() *fakeDockerClient {
 	}
 }
 
+func (f *fakeDockerClient) DockerDaemon(context.Context) (string, error) { return "test-engine", nil }
+
 func (f *fakeDockerClient) ImageList(_ context.Context, _ client.ImageListOptions) ([]imagetypes.Summary, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

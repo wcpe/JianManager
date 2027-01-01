@@ -179,7 +179,7 @@ func (rt upgradeRuntime) apply(ctx context.Context, change upgradeChange, action
 			return err
 		}
 	}
-	if err := p.precheck(ctx, rt, t); err != nil {
+	if err := p.precheck(ctx, rt, t, change.confirmLegacyEngine); err != nil {
 		return err
 	}
 	if err := p.checkpoint(t, "stopping"); err != nil {
@@ -192,7 +192,7 @@ func (p upgradePending) verifyEngine(ctx context.Context, t componentTarget) err
 	if t.Role != "worker" || p.Action != "upgrade" {
 		return nil
 	}
-	endpoint, err := verifyUpgradeEngine(ctx, t, p.DockerEndpoint)
+	endpoint, err := verifyUpgradeEngine(ctx, t, p.DockerEndpoint, "", false)
 	if err != nil {
 		return err
 	}
@@ -202,7 +202,7 @@ func (p upgradePending) verifyEngine(ctx context.Context, t componentTarget) err
 	return nil
 }
 
-func (p upgradePending) precheck(ctx context.Context, rt upgradeRuntime, t componentTarget) error {
+func (p upgradePending) precheck(ctx context.Context, rt upgradeRuntime, t componentTarget, confirmLegacy bool) error {
 	if err := p.verifyFiles(t); err != nil {
 		return err
 	}
@@ -216,11 +216,19 @@ func (p upgradePending) precheck(ctx context.Context, rt upgradeRuntime, t compo
 	if !p.Registered && !errors.Is(err, ErrServiceTargetUnknown) || p.Registered && state.Stopped == p.Running {
 		return fmt.Errorf("%w: 服务注册或运行状态已变化", errRefused)
 	}
-	if err := p.verifyEngine(ctx, t); err != nil {
-		return err
-	}
 	if !p.Running {
-		return checkUpgradeWorkerStopped(t)
+		if err := checkUpgradeWorkerStopped(t); err != nil {
+			return err
+		}
+	}
+	if t.Role == "worker" && p.Action == "upgrade" {
+		endpoint, err := verifyUpgradeEngine(ctx, t, p.DockerEndpoint, "", confirmLegacy)
+		if err != nil {
+			return err
+		}
+		if endpoint != p.DockerEndpoint {
+			return errors.New("Docker 记录已变化，请重新预览")
+		}
 	}
 	return nil
 }

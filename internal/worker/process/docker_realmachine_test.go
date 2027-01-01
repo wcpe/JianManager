@@ -79,6 +79,9 @@ func TestDockerRealMachine_Lifecycle(t *testing.T) {
 
 	require.Equal(t, StateRunning, d.State())
 	require.NotEmpty(t, d.containerID)
+	proof, err := VerifyUpgradeEngine(t.Context(), mgr.pidDir, "")
+	require.NoError(t, err)
+	require.NotEmpty(t, proof)
 
 	// 容器主进程在宿主上应有真实 PID。
 	require.Greater(t, d.GetPID(), 0, "应能取到容器主进程宿主 PID")
@@ -103,6 +106,10 @@ func TestDockerRealMachine_Lifecycle(t *testing.T) {
 	// Kill 清理容器，确认同名容器不再存在（停/删干净）。
 	require.NoError(t, d.Kill())
 	requireContainerGone(t, "jianmanager-"+uuid)
+	require.NoError(t, mgr.WriteInstanceIndex(mgr.pidDir))
+	stopped, err := VerifyUpgradeEngine(t.Context(), mgr.pidDir, "")
+	require.NoError(t, err)
+	require.Equal(t, proof, stopped, "容器退出后重新预检仍能确认原引擎")
 }
 
 // TestDockerRealMachine_ResourceLimits 真机验证：CPU / 内存限额真实写入 Docker HostConfig，

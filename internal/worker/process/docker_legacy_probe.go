@@ -25,12 +25,21 @@ func CheckDockerUpgrade(ctx context.Context, dir string) error {
 	return err
 }
 
-// VerifyUpgradeEngine 返回已核对的本机端点摘要。停机后即使容器记录已清理，
-// 切换或续办仍须复核预览时的端点，不能临时借用另一台引擎的版本结果。
+// VerifyUpgradeEngine 在切换与续办时复核节点、连接地址及实际守护进程身份。
 func VerifyUpgradeEngine(ctx context.Context, dir, expected string) (string, error) {
-	endpoint := dockerEngineDigest()
-	if expected != "" && expected != endpoint {
-		return "", errors.New("Docker 引擎端点与升级预览不一致")
+	return CheckUpgradeBinding(ctx, dir, UpgradeEngineCheck{Expected: expected})
+}
+
+// UpgradeEngineCheck 的首次确认只适用于缺少绑定的历史节点，不能改写已有身份。
+type UpgradeEngineCheck struct {
+	Expected string
+	LegacyID string
+	Commit   bool
+}
+
+func CheckUpgradeBinding(ctx context.Context, dir string, check UpgradeEngineCheck) (string, error) {
+	if check.Expected != "" && len(check.Expected) != 64 {
+		return "", errDockerBinding
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -56,18 +65,51 @@ func VerifyUpgradeEngine(ctx context.Context, dir, expected string) (string, err
 			}
 		}
 	}
-	if len(known) == 0 && expected == "" {
+	if len(known) == 0 && check.Expected == "" {
+		if check.LegacyID != "" {
+			return "", errors.New("当前节点没有 Docker 实例记录，不能指定引擎身份")
+		}
 		return "", nil
 	}
 	if !localDockerEndpoint(os.Getenv(client.EnvOverrideHost)) {
 		return "", errors.New("不能通过非本机端点确认节点 Docker API 版本")
 	}
-	probe, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-	if _, err := CheckDockerAvailable(probe); err != nil {
+	saved, err := manager.readDockerBinding()
+	if err != nil {
 		return "", err
 	}
-	return endpoint, nil
+	if check.Expected != "" && (saved != "" || !check.Commit) && check.Expected != saved {
+		return "", errDockerBinding
+	}
+	probe, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	cli, err := dockerClientFromEnv()
+	if err != nil {
+		return "", err
+	}
+	defer cli.Close()
+	if _, err := checkedDockerVersion(probe, cli); err != nil {
+		return "", err
+	}
+	if saved == "" && check.LegacyID == "" && !(check.Commit && check.Expected != "") {
+		return "", errors.New("旧节点缺少 Docker 身份绑定，请从原 Worker 环境核对 docker info 的 ID，单独升级该节点并指定 --docker-engine-id")
+	}
+	proof, err := manager.dockerBinding(probe, cli, check.LegacyID)
+	if err != nil {
+		return "", err
+	}
+	if saved != "" && saved != proof || check.Expected != "" && check.Expected != proof {
+		return "", errDockerBinding
+	}
+	if check.Commit && saved == "" {
+		if check.Expected == "" {
+			return "", errDockerBinding
+		}
+		if err := manager.persistDockerBinding(proof); err != nil {
+			return "", err
+		}
+	}
+	return proof, nil
 }
 
 // legacyEngineUnrelated 只在本机旧引擎拒绝版本协商，且节点没有 Docker 记录时调用。

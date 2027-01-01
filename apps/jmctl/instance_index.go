@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"os"
 	"path/filepath"
 
@@ -18,22 +17,8 @@ import (
 // 一个可选的增强信息而不可用。
 
 // instanceIndex 是快照的本地视图（字段与 process.InstanceIndex 对齐）。
-type instanceIndex struct {
-	GeneratedAt string           `json:"generatedAt"`
-	Instances   []instanceRecord `json:"instances"`
-}
-
-// instanceRecord 对应快照里的单条记录。
-type instanceRecord struct {
-	UUID        string `json:"uuid"`
-	Name        string `json:"name,omitempty"`
-	State       string `json:"state"`
-	PID         int    `json:"pid,omitempty"`
-	WorkDir     string `json:"workDir,omitempty"`
-	ProcessType string `json:"processType,omitempty"`
-	ServerPort  int    `json:"serverPort,omitempty"`
-	QueryPort   int    `json:"queryPort,omitempty"`
-}
+type instanceIndex process.InstanceIndex
+type instanceRecord = process.InstanceEntry
 
 // byUUID 建索引，供 list 与 PID 记录按 UUID 关联。
 func (idx instanceIndex) byUUID() map[string]instanceRecord {
@@ -53,9 +38,9 @@ func loadInstanceIndex(pidDir string) instanceIndex {
 	if err != nil {
 		return instanceIndex{}
 	}
-	var idx instanceIndex
-	if err := json.Unmarshal(raw, &idx); err != nil {
+	idx, err := process.DecodeInstanceIndex(raw, false)
+	if err != nil {
 		return instanceIndex{}
 	}
-	return idx
+	return instanceIndex(idx)
 }

@@ -102,7 +102,7 @@ func (m *Manager) readDockerRun(entry os.DirEntry, owner string) (dockerRun, boo
 	const maxRecord = 4096
 	data, err := io.ReadAll(io.LimitReader(f, maxRecord+1))
 	var run dockerRun
-	ok := err == nil && len(data) <= maxRecord && json.Unmarshal(data, &run) == nil &&
+	ok := err == nil && len(data) <= maxRecord && uniqueJSON(data) && json.Unmarshal(data, &run) == nil &&
 		run.Instance != "" && run.Container != "" && entry.Name() == dockerRunName(run.Container) &&
 		run.Owner == owner && run.Engine == dockerEngineDigest()
 	return run, ok

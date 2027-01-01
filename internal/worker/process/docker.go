@@ -154,6 +154,12 @@ func (d *dockerStrategy) Start(ctx context.Context) error {
 		return fmt.Errorf("docker 模式缺少镜像名（image）")
 	}
 
+	// 核对本节点的实际引擎后才能清理、创建或启动容器。
+	if err := d.mgr.checkDockerBinding(ctx, d.cli, true); err != nil {
+		d.state = StateCrashed
+		return err
+	}
+
 	// 启动前确保镜像存在：本地缺失则拉取。
 	if err := ensureImage(ctx, d.cli, image); err != nil {
 		d.state = StateCrashed
