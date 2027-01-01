@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, it } from 'vitest'
-import { screen, waitFor, within } from '@testing-library/react'
+import { screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { renderWithProviders } from '@/test/render'
 import { loginMockUser } from '@/test/auth'
@@ -54,7 +54,7 @@ describe('全局 Bot 管理页重构', () => {
     renderWithProviders(<BotsPage />, { route: '/bots' })
 
     const survivalButton = await screen.findByRole('button', { name: '生存服' })
-    const survivalCard = survivalButton.closest('div.flex-col') as HTMLElement
+    const survivalCard = survivalButton.closest<HTMLElement>('[data-slot="card"]')!
     await userEvent.click(survivalButton)
     expect(await screen.findByText('GuardBot')).toBeInTheDocument()
     expect(screen.getByText('FollowBot')).toBeInTheDocument()
@@ -62,11 +62,17 @@ describe('全局 Bot 管理页重构', () => {
 
     await userEvent.click(within(survivalCard).getByRole('combobox'))
     await userEvent.click(await screen.findByRole('option', { name: '设为巡逻' }))
+    const dialog = within(await screen.findByRole('dialog', { name: '配置「巡逻」参数' }))
+    const save = dialog.getByRole('button', { name: '保存' })
+    expect(save).toBeDisabled()
+    await userEvent.type(dialog.getByRole('textbox', { name: '巡逻路径' }), '0,64,0;10,64,3')
+    expect(save).toBeEnabled()
+    await userEvent.click(save)
 
     // 分组维度是分段控件（role=tab）；聚合组卡本身仍是 button。
     await userEvent.click(screen.getByRole('tab', { name: '行为' }))
     const patrolButton = await screen.findByRole('button', { name: 'patrol' })
-    const patrolCard = patrolButton.closest('div.flex-col') as HTMLElement
-    await waitFor(() => expect(within(patrolCard).getByText('3')).toBeInTheDocument())
+    const patrolCard = patrolButton.closest<HTMLElement>('[data-slot="card"]')!
+    expect(await within(patrolCard).findByText('在线 1 / 共 3')).toBeInTheDocument()
   })
 })
