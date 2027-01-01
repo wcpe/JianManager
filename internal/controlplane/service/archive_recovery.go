@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"slices"
@@ -283,10 +284,7 @@ func (s *ReleaseDesk) ActArchive(ctx context.Context, actor, id uint, action str
 	run, cancel := context.WithTimeout(context.WithoutCancel(ctx), 25*time.Minute)
 	defer cancel()
 	e := s.executeArchive(run, &r, src)
-	r.State = "completed"
-	if e != nil {
-		r.State = "failed"
-	}
+	r.State = archiveResult(e)
 	result = s.db.Model(&model.ArchiveJob{}).Where("id=? AND state=? AND revision=?", r.ID, "running", r.Revision).Updates(map[string]any{"state": r.State, "files": r.Files, "revision": r.Revision + 1, "instance_id": r.InstanceID})
 	if result.Error != nil || result.RowsAffected != 1 {
 		return empty, gitops.ErrRevisionConflict
@@ -296,6 +294,39 @@ func (s *ReleaseDesk) ActArchive(ctx context.Context, actor, id uint, action str
 		return empty, ErrDeskBlocked
 	}
 	return jobView(r), nil
+}
+
+var errArchiveOutcomeUnknown = errors.New("archive mutation needs reconciliation")
+
+func archiveResult(e error) string {
+	if e == nil {
+		return "completed"
+	}
+	if errors.Is(e, errArchiveOutcomeUnknown) {
+		return "interrupted"
+	}
+	return "failed"
+}
+
+// A lost response cannot distinguish a failed write from a committed one.
+// The next human action must be verification, never a second mutation.
+func archiveMutationReceipt(kind string, receipt *workerpb.VerifyArchiveResponse, e error) error {
+	if e != nil || !receipt.GetVerified() || kind == "copy" && receipt.GetRestoredFiles() < 1 {
+		return errArchiveOutcomeUnknown
+	}
+	return nil
+}
+func reconcileReplica(kind string, proof *workerpb.VerifyArchiveResponse) (string, int64, error) {
+	if proof == nil || proof.Absent == proof.Verified || proof.Verified && proof.RestoredFiles <= 0 {
+		return "", 0, ErrDeskBlocked
+	}
+	if kind == "purge" && proof.Absent {
+		return "completed", 0, nil
+	}
+	if kind != "purge" && proof.Verified {
+		return "completed", proof.RestoredFiles, nil
+	}
+	return "failed", 0, nil
 }
 
 func relayArchive(ctx context.Context, src, dst workerpb.WorkerServiceClient, ref *workerpb.VerifyArchiveRequest) (*workerpb.VerifyArchiveResponse, error) {
@@ -343,14 +374,14 @@ func (s *ReleaseDesk) executeArchive(ctx context.Context, r *model.ArchiveJob, a
 	switch r.Kind {
 	case "copy":
 		receipt, e = relayArchive(ctx, from, to, a.ref)
+		if err := archiveMutationReceipt(r.Kind, receipt, e); err != nil {
+			return err
+		}
 	case "verify":
 		receipt, e = from.VerifyArchive(ctx, a.ref)
 	case "purge":
 		receipt, e = from.PurgeRetiredArchive(ctx, a.ref)
-		if e != nil || !receipt.GetVerified() {
-			return ErrDeskBlocked
-		}
-		return nil
+		return archiveMutationReceipt(r.Kind, receipt, e)
 	case "rebuild":
 		n, ok := s.node.(*deskWorker)
 		if !ok {
@@ -433,17 +464,9 @@ func (s *ReleaseDesk) reconcileArchive(ctx context.Context, r model.ArchiveJob) 
 		if e != nil || proof == nil {
 			return empty, ErrDeskBlocked
 		}
-		if proof.Verified && proof.RestoredFiles > 0 {
-			if r.Kind != "purge" {
-				next = "completed"
-				r.Files = proof.RestoredFiles
-			}
-		} else if proof.Absent {
-			if r.Kind == "purge" {
-				next = "completed"
-			}
-		} else {
-			return empty, ErrDeskBlocked
+		next, r.Files, e = reconcileReplica(r.Kind, proof)
+		if e != nil {
+			return empty, e
 		}
 	default:
 		return empty, gitops.ErrInvalidRequest

@@ -1,9 +1,11 @@
 package service
 
 import (
+	"context"
 	"encoding/json"
 	"github.com/stretchr/testify/require"
 	"github.com/wcpe/JianManager/internal/controlplane/model"
+	"github.com/wcpe/JianManager/proto/workerpb"
 	"testing"
 	"time"
 )
@@ -120,4 +122,29 @@ func TestMaintenanceHoldStopsAlternateWriters(t *testing.T) {
 	_, e := NewScheduleService(db).Create(CreateScheduleRequest{InstanceID: id, Action: "start"})
 	require.ErrorIs(t, e, ErrDeskBlocked)
 	require.ErrorIs(t, NewScheduleExecutorImpl(db, nil, nil, nil).ExecuteSchedule(&model.Schedule{InstanceID: id, Action: "command"}), ErrDeskBlocked)
+}
+
+func TestLostArchiveAcknowledgementReconcilesWithoutReplay(t *testing.T) {
+	for _, kind := range []string{"copy", "purge"} {
+		t.Run(kind, func(t *testing.T) {
+			require.Equal(t, "interrupted", archiveResult(archiveMutationReceipt(kind, nil, context.DeadlineExceeded)))
+			require.Equal(t, "interrupted", archiveResult(archiveMutationReceipt(kind, nil, nil)))
+			_, _, e := reconcileReplica(kind, &workerpb.VerifyArchiveResponse{})
+			require.ErrorIs(t, e, ErrDeskBlocked)
+			_, _, e = reconcileReplica(kind, &workerpb.VerifyArchiveResponse{Absent: true, Verified: true, RestoredFiles: 3})
+			require.ErrorIs(t, e, ErrDeskBlocked)
+			exists := &workerpb.VerifyArchiveResponse{Verified: true, RestoredFiles: 3}
+			missing := &workerpb.VerifyArchiveResponse{Absent: true}
+			committed, unchanged := exists, missing
+			if kind == "purge" {
+				committed, unchanged = missing, exists
+			}
+			state, _, e := reconcileReplica(kind, committed)
+			require.NoError(t, e)
+			require.Equal(t, "completed", state)
+			state, _, e = reconcileReplica(kind, unchanged)
+			require.NoError(t, e)
+			require.Equal(t, "failed", state)
+		})
+	}
 }
