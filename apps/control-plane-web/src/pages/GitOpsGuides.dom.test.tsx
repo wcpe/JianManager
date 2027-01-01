@@ -63,6 +63,23 @@ describe('接入向导和分批发布', () => {
     expect(screen.getByRole('button', { name: /继续 · 选择/ })).toBeDisabled()
     expect(localStorage.getItem('jm-guide-v1-' + useAuthStore.getState().claimsUserId + '-development-a')).not.toContain('Worker A')
   })
+  it('停服代理补齐平台时沿用当前环境，演练路由不显示正式接管', async () => {
+    const owner = useAuthStore.getState().claimsUserId
+    localStorage.setItem('jm-guide-v1-' + owner + '-development-start', JSON.stringify({ id: 22, node: 0, step: 0, batch: 0 }))
+    server.use(
+      http.get(API('/instances/22'), () => HttpResponse.json({ ...target, role: 'proxy', status: 'STOPPED', tags: ['environment:dev', 'namespace:dev'] })),
+      http.get(root('guide/22'), () => HttpResponse.json({ ...facts, environment: 'dev', configured: false })),
+    )
+    renderWithProviders(<GitOpsGuidePage />, { route: '/gitops/guide' })
+    const env = await screen.findByRole('combobox', { name: '环境' })
+    expect(env).toBeDisabled()
+    expect(env).toHaveTextContent('dev')
+    expect(screen.getByRole('button', { name: /确认绑定/ })).toBeDisabled()
+    server.use(http.get(root('guide/22'), () => HttpResponse.json({ ...facts, environment: 'prod', inScope: false, configured: false })))
+    await click(/^重新检查$/)
+    await waitFor(() => expect(screen.queryByRole('button', { name: /确认绑定/ })).not.toBeInTheDocument())
+  })
+
   it('恢复向导时按服务端重新核对，漂移阻断后续步骤', async () => {
     const owner = useAuthStore.getState().claimsUserId
     localStorage.setItem('jm-guide-v1-' + owner + '-development-start', JSON.stringify({ id: 22, node: 0, step: 6, batch: 0 }))

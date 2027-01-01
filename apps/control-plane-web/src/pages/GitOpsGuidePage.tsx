@@ -117,12 +117,14 @@ function CourseView({ mode, plane, storage }: { mode: string; plane: Deployment;
   const status = !live.isError && !instance.isError && live.data?.instanceId === id && instance.data?.id === id &&
     live.data.nodeId === instance.data.nodeId && (!external || node === instance.data.nodeId) ? live.data : undefined
   const bound = status?.inScope && status.configured
+  const completeProxy = status?.inScope && !!status.environment && !status.configured && instance.data?.role === 'proxy'
+  const bindingEnv = status?.environment || env
   const backup = useCreateSnapshot(id)
   const drift = useSampleDrift()
   const preview = useCreateImportPreview()
   const refresh = () => { if (external) void nodes.refetch(); if (id) { void instance.refetch(); void live.refetch() } }
   const bind = useMutation({ retry: false, mutationFn: () => api.post(deskRoot + 'guide/' + id + '/bind',
-    { nodeId: status?.nodeId, environment: env, name: confirm, platform: instance.data?.role === 'proxy' ? 'velocity' : platform }), onSuccess: refresh })
+    { nodeId: status?.nodeId, environment: bindingEnv, name: confirm, platform: instance.data?.role === 'proxy' ? 'velocity' : platform }), onSuccess: refresh })
   const consistent = status && status.managed > 0 && status.managed === status.checked
   const release = prod ? 'promote' : status?.environment === 'dev' ? 'dev' : 'test'
   const steps = [...(external ? ['worker'] : []), 'instance', 'backup', 'source', 'adopt', 'check', release, ...(release === 'test' ? ['restore'] : [])]
@@ -167,8 +169,8 @@ function CourseView({ mode, plane, storage }: { mode: string; plane: Deployment;
         {status && !bound && <div className="space-y-3">
           <p role="alert" className="text-warning-ink">{t('guide.binding')}</p>
           <Link className="underline" to={'/instances/' + id}>{t('guide.inspect')}</Link>
-          {!status.environment && instance.data?.status === 'STOPPED' && <fieldset disabled={pending} className="min-w-0 space-y-3">
-            <NativeSelect aria-label={t('guide.environment')} value={env} onChange={e => setEnv(e.target.value)}>
+          {(!status.environment || completeProxy) && instance.data?.status === 'STOPPED' && <fieldset disabled={pending} className="min-w-0 space-y-3">
+            <NativeSelect aria-label={t('guide.environment')} disabled={!!status.environment} value={bindingEnv} onChange={e => setEnv(e.target.value)}>
               {(prod ? ['prod'] : ['test','dev']).map(v => <NativeSelectOption value={v} key={v}>{v}</NativeSelectOption>)}
             </NativeSelect>
             {instance.data.role !== 'proxy' && <NativeSelect aria-label={t('guide.platform')} value={platform} onChange={e => setPlatform(e.target.value)}>
