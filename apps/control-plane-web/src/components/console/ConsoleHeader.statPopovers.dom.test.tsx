@@ -60,6 +60,7 @@ describe('ConsoleHeader 集群统计浮窗', () => {
     loginMockUser()
     const user = userEvent.setup()
     renderWithProviders(<ConsoleHeader />, { route: '/instances' })
+    await user.click(await screen.findByRole('button', { name: /集群状态/ }))
 
     await user.click(await screen.findByRole('button', { name: /在线节点/ }))
     const menu = await screen.findByRole('menu')
@@ -95,6 +96,7 @@ describe('ConsoleHeader 集群统计浮窗', () => {
     loginMockUser()
     const user = userEvent.setup()
     renderWithProviders(<ConsoleHeader />, { route: '/instances' })
+    await user.click(await screen.findByRole('button', { name: /集群状态/ }))
 
     await user.click(await screen.findByRole('button', { name: /运行服务器/ }))
     const menu = await screen.findByRole('menu')
@@ -113,6 +115,7 @@ describe('ConsoleHeader 集群统计浮窗', () => {
     loginMockUser()
     const user = userEvent.setup()
     renderWithProviders(<ConsoleHeader />, { route: '/instances' })
+    await user.click(await screen.findByRole('button', { name: /集群状态/ }))
 
     await user.click(await screen.findByRole('button', { name: /运行服务器/ }))
     const menu = await screen.findByRole('menu')
@@ -131,6 +134,7 @@ describe('ConsoleHeader 集群统计浮窗', () => {
     loginMockUser()
     const user = userEvent.setup()
     renderWithProviders(<ConsoleHeader />, { route: '/instances' })
+    await user.click(await screen.findByRole('button', { name: /集群状态/ }))
 
     await user.click(await screen.findByRole('button', { name: /崩溃服务器/ }))
     const menu = await screen.findByRole('menu')
@@ -149,6 +153,7 @@ describe('ConsoleHeader 集群统计浮窗', () => {
     removeCrashedInstances()
     const user = userEvent.setup()
     renderWithProviders(<ConsoleHeader />, { route: '/instances' })
+    await user.click(await screen.findByRole('button', { name: /集群状态/ }))
 
     await user.click(await screen.findByRole('button', { name: /崩溃服务器/ }))
     const menu = await screen.findByRole('menu')
@@ -166,22 +171,13 @@ describe('ConsoleHeader 集群统计浮窗', () => {
     const user = userEvent.setup()
     try {
       renderWithProviders(<ConsoleHeader />, { route: '/instances' })
+    await user.click(await screen.findByRole('button', { name: /集群状态/ }))
 
       // 等徽标计数数据源（既有聚合）就绪——这是徽标本身的数据，不属于浮窗。
       await screen.findByRole('button', { name: /运行服务器/ })
       await waitFor(() => expect(requests.urls.some((u) => u.startsWith('/api/v1/instances/aggregate'))).toBe(true))
 
-      /* 
-        【契约变更·本轮】崩溃实例（`status=CRASHED`）改为**常驻取数**：
-        它同时供集群徽标的崩溃浮窗与页眉「需要处理」使用，若仍绑定浮窗开合，
-        铃铛里永远看不到崩溃实例——而那是首屏最该报的一类。窗口仍是很小的 8 条。
-
-        其余按需取数的契约不变，仍是本用例真正守护的东西：
-        运行中搜索、单实例 metrics、RUNNING 聚合都必须等到浮窗打开才发。
-      */
-      expect(
-        requests.urls.some((u) => u.includes('/instances/search') && !u.includes('status=CRASHED')),
-      ).toBe(false)
+      expect(requests.urls.some(u => u.includes('/instances/search'))).toBe(false)
       expect(requests.urls.some((u) => /\/instances\/\d+\/metrics/.test(u))).toBe(false)
       expect(requests.urls.some((u) => u.includes('/aggregate') && u.includes('status=RUNNING'))).toBe(false)
 
@@ -207,6 +203,7 @@ describe('ConsoleHeader 集群统计浮窗', () => {
     loginMockUser()
     const user = userEvent.setup()
     renderWithProviders(<ConsoleHeader />, { route: '/instances' })
+    await user.click(await screen.findByRole('button', { name: /集群状态/ }))
 
     await user.click(await screen.findByRole('button', { name: /在线节点/ }))
     const menu = await screen.findByRole('menu')

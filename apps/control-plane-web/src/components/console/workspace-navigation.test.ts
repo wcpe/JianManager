@@ -63,6 +63,8 @@ const CARRIED_NAV_PATHS = OLD_ALL_PATHS.filter(remainsInNavigation)
  * 登记项需自带 perm 与 labelKey，供下方「不得凭空发明权限节点」与「i18n 键必须存在」两条断言消费。
  */
 const POST_FREEZE_NAV_ENTRIES: CollectedEntry[] = [
+  { to: '/inbox', labelKey: 'nav.inbox', perm: ['notification.read','task.read','alert.read','alert.manage','approval.read','approval.decide','release.read','release.rollback','instance.read'] },
+  { to: '/pipelines', labelKey: 'nav.pipelines', perm: ['task.read','approval.read','approval.decide','release.read','release.rollback','instance.read'] },
   // 探针托管：管的是探针进程自己的 config.yml（66 键定档表），
   // 与「配置文件在实例磁盘上的形态」是两套对象。
   //
@@ -226,6 +228,8 @@ function assertPermissionEquivalence(nodes: Set<string>, admin: boolean, label: 
   const oldPaths = oldFlatPaths(nodes, admin).filter(remainsInNavigation)
   const newPaths = flatWorkspaceItems(nodes, admin).map((i) => i.to)
   const oldSet = new Set(oldPaths)
+  if (nodes.has('alert.read') || nodes.has('alert.manage')) oldSet.add('/notifications')
+  if (nodes.has('approval.decide')) oldSet.add('/approvals')
   const newSet = new Set(newPaths)
 
   for (const to of oldPaths) expect(newSet.has(to), `${label}：新层丢了旧导航目的地 ${to}`).toBe(true)
@@ -306,7 +310,6 @@ describe('workspace-navigation：五工作区 × 组 × 页面（阶段 5）', (
             labelKey: 'nav.automationGovernance',
             // 配置源和探针托管与既有配置页同组。
             pages: [
-              '/tasks',
               '/schedules',
               '/backups',
               '/config-baselines',
@@ -316,7 +319,7 @@ describe('workspace-navigation：五工作区 × 组 × 页面（阶段 5）', (
               '/probe/managed',
             ],
           },
-          { key: 'obsMessages', labelKey: 'nav.messages', pages: ['/notifications'] },
+          { key: 'obsMessages', labelKey: 'nav.workItems', pages: ['/inbox', '/notifications', '/approvals', '/tasks', '/pipelines'] },
         ],
       },
       {
@@ -360,7 +363,7 @@ describe('workspace-navigation：五工作区 × 组 × 页面（阶段 5）', (
           {
             key: 'platformSystemMaintenance',
             labelKey: 'nav.systemMaintenance',
-            pages: ['/approvals', '/audit', '/settings', '/database', '/system-update', '/about'],
+            pages: ['/audit', '/settings', '/database', '/system-update', '/about'],
           },
         ],
       },
@@ -407,7 +410,7 @@ describe('workspace-navigation：五工作区 × 组 × 页面（阶段 5）', (
     expect(workspaceOfPath('/runtime-assets')).toBe('platform')
   })
 
-  it('63 个工作区入口和 3 个认证页，三层结构无 sections', () => {
+  it('65 个工作区入口和 3 个认证页，三层结构无 sections', () => {
     // 三层结构：工作区 → 组 → 页面；组是容器（无自身 to、无二级 sections）
     expect(WORKSPACE_GROUP_LIST.every((g) => g.to === undefined)).toBe(true)
     expect(WORKSPACE_GROUP_LIST.every((g) => g.sections === undefined)).toBe(true)
@@ -418,10 +421,10 @@ describe('workspace-navigation：五工作区 × 组 × 页面（阶段 5）', (
       WORKSPACES.map((w) => [w.key, w.groups.length, w.groups.reduce((n, g) => n + (g.children?.length ?? 0), 0)]),
     ).toEqual([
       ['ops', 3, 11],
-      ['observability', 3, 13],
+      ['observability', 3, 16],
       ['gitops', 3, 13],
       ['operation', 2, 6],
-      ['platform', 5, 20],
+      ['platform', 5, 19],
     ])
 
     const allPaths = NEW_ENTRIES.map((e) => e.to)
@@ -441,7 +444,7 @@ describe('workspace-navigation：五工作区 × 组 × 页面（阶段 5）', (
     ).toBe(allPaths.length)
 
     // 工作区入口与认证页不重复。
-    expect(allPaths.length + AUTH_ROUTE_PATHS.length).toBe(66)
+    expect(allPaths.length + AUTH_ROUTE_PATHS.length).toBe(68)
 
     // 组 key 全局唯一（折叠态 / 图标映射按 key 记账）
     const groupKeys = WORKSPACE_GROUP_LIST.map((g) => g.key)
@@ -468,7 +471,9 @@ describe('workspace-navigation：五工作区 × 组 × 页面（阶段 5）', (
       const oldEntry = OLD_ENTRY_BY_PATH.get(to)
       const newEntry = NEW_ENTRY_BY_PATH.get(to)
       expect(newEntry, `${to} 未在工作区层登记`).toBeDefined()
-      expect(permOf(newEntry), `${to} 的 perm 与旧六域不一致`).toEqual(permOf(oldEntry))
+      const expected = to === '/notifications' ? ['notification.read', 'alert.read', 'alert.manage']
+        : to === '/approvals' ? ['approval.read', 'approval.decide'] : permOf(oldEntry)
+      expect(permOf(newEntry), `${to} 仅允许扩展既有接口授权的入口`).toEqual(expected)
       expect(newEntry?.labelKey, `${to} 的 labelKey 与旧六域不一致`).toBe(oldEntry?.labelKey)
       expect(iconName(newEntry?.icon), `${to} 的 icon 与旧六域不一致`).toBe(iconName(oldEntry?.icon))
     }
@@ -482,8 +487,9 @@ describe('workspace-navigation：五工作区 × 组 × 页面（阶段 5）', (
     for (const e of NEW_ENTRIES) {
       if (e.perm === undefined) continue
       for (const p of Array.isArray(e.perm) ? e.perm : [e.perm]) {
+        if (e.to === '/approvals' && p === 'approval.decide') continue
         const declared = POST_FREEZE_NAV_ENTRIES.find(item => item.to === e.to)
-        expect(oldPerms.has(p) || declared?.perm === p, `凭空发明的权限节点 ${p}（${e.to}）`).toBe(true)
+        expect(oldPerms.has(p) || (Array.isArray(declared?.perm) ? declared.perm.includes(p) : declared?.perm === p), `凭空发明的权限节点 ${p}（${e.to}）`).toBe(true)
       }
     }
   })
@@ -582,6 +588,7 @@ describe('workspace-navigation：五工作区 × 组 × 页面（阶段 5）', (
       '/config-deliveries',
       // 冻结后新增：单页 3 Tab 的两级入口，只要求 instance.read，故可见。
       '/probe/managed',
+      '/inbox', '/pipelines',
       // 无 perm 的自助入口对所有登录用户可见，不受上面这组权限影响。
       // 顺序按工作区排列：operation 工作区在 platform 之前。
       '/my-tokens',
@@ -595,6 +602,7 @@ describe('workspace-navigation：五工作区 × 组 × 页面（阶段 5）', (
       { label: '空权限', nodes: new Set<string>() },
       { label: '仅 instance.read', nodes: new Set(['instance.read']) },
       { label: 'node.read + network.read', nodes: new Set(['node.read', 'network.read']) },
+      { label: '仅审核', nodes: new Set(['approval.decide']) },
       { label: 'any-of 单边 alert.manage', nodes: new Set(['alert.manage']) },
       { label: 'any-of 单边 file.read', nodes: new Set(['file.read']) },
       {
@@ -658,7 +666,7 @@ describe('workspace-navigation：五工作区 × 组 × 页面（阶段 5）', (
       ['/logs', 'observability', 'obsMonitoring'],
       ['/statistics', 'observability', 'obsMonitoring'],
       ['/alerts', 'observability', 'obsMonitoring'],
-      ['/tasks', 'observability', 'obsAutomation'],
+      ['/tasks', 'observability', 'obsMessages'],
       ['/schedules', 'observability', 'obsAutomation'],
       ['/backups', 'observability', 'obsAutomation'],
       ['/config-baselines', 'observability', 'obsAutomation'],
@@ -682,7 +690,7 @@ describe('workspace-navigation：五工作区 × 组 × 页面（阶段 5）', (
       ['/agent-tokens', 'platform', 'platformAgentAccess'],
       ['/mcp-activity', 'platform', 'platformAgentAccess'],
       ['/agent-call-logs', 'platform', 'platformAgentAccess'],
-      ['/approvals', 'platform', 'platformSystemMaintenance'],
+      ['/approvals', 'observability', 'obsMessages'],
       ['/audit', 'platform', 'platformSystemMaintenance'],
       ['/settings', 'platform', 'platformSystemMaintenance'],
       ['/database', 'platform', 'platformSystemMaintenance'],
@@ -700,10 +708,11 @@ describe('workspace-navigation：五工作区 × 组 × 页面（阶段 5）', (
 
     // 冻结后新增的页面同样必须归位（否则侧栏高亮与命令面板会指向别的工作区）。
     for (const entry of POST_FREEZE_NAV_ENTRIES) {
-      const group = entry.to === '/probe/managed' ? 'obsAutomation'
+      const group = ['/inbox', '/pipelines'].includes(entry.to) ? 'obsMessages'
+        : entry.to === '/probe/managed' ? 'obsAutomation'
         : ['/gitops/guide', '/gitops/source', '/gitops/workspaces', '/gitops/imports'].includes(entry.to) ? 'gitSources'
           : ['/gitops/managed', '/gitops/drift', '/gitops/plugins'].includes(entry.to) ? 'gitConfig' : 'gitRelease'
-      expect(workspaceOfPath(entry.to), `${entry.to} 的工作区`).toBe(group === 'obsAutomation' ? 'observability' : 'gitops')
+      expect(workspaceOfPath(entry.to), `${entry.to} 的工作区`).toBe(group.startsWith('obs') ? 'observability' : 'gitops')
       expect(resolveWorkspacePath(entry.to)?.groupKey, `${entry.to} 的分组`).toBe(group)
       expect(resolveWorkspacePath(entry.to)?.pattern, `${entry.to} 命中自身`).toBe(entry.to)
     }
@@ -782,6 +791,9 @@ describe('workspace-navigation：五工作区 × 组 × 页面（阶段 5）', (
       const oldPaths = oldFlatPaths(role).filter(remainsInNavigation)
       const newPaths = flatWorkspaceItems(role).map((i) => i.to)
       const oldSet = new Set(oldPaths)
+      const nodes = new Set(DEFAULT_ROLE_NODES[role ?? -1] ?? [])
+      if (nodes.has('alert.read') || nodes.has('alert.manage')) oldSet.add('/notifications')
+      if (nodes.has('approval.decide')) oldSet.add('/approvals')
       const newSet = new Set(newPaths)
 
       for (const to of oldPaths) expect(newSet.has(to), `role=${role}：新层丢了 ${to}`).toBe(true)

@@ -57,7 +57,7 @@ import { isDeepLink } from '@/lib/hooks/use-workspace-navigation'
  * 一旦需要 `WorkspaceDef` / `NavEntry` / 实例数这类业务类型，就必须留在这一侧。
  *
  * 【四段结构】`SideNavShortcuts` 固定入口（服务器运维：平台首页 / 全部实例 / 节点）——
- * 顶部不重复工作区名，GitOps 按任务显示分组小标题。常用区置回的工具
+ * 顶部不重复工作区名，GitOps 和观测与自动化按任务显示分组小标题。常用区置回的工具
  * （`SidebarPinnedTools`）；`SideNavResource` 资源区（唯一可伸缩段）；`SideNavBottom`
  * 底部常驻（工具行 + 偏好块）。折叠仍由 `useConsoleStore.sidebarCollapsed` 驱动。
  */
@@ -527,8 +527,8 @@ function WorkspaceEntrySections({
           const entries = navigableEntries(group)
           if (entries.length === 0) return null
           return (
-            <div key={group.key} data-slot="console-sidebar-group" className={workspace.key === 'gitops' ? 'mt-3 border-t pt-3 first:mt-0 first:border-0 first:pt-1' : 'pt-[2px]'}>
-              {workspace.key === 'gitops' && <h2 className="mb-1 px-3 py-1 text-xs font-medium text-muted-foreground">{t(group.labelKey)}</h2>}
+            <div key={group.key} data-slot="console-sidebar-group" className={(workspace.key === 'gitops' || workspace.key === 'observability') ? 'mt-3 border-t pt-3 first:mt-0 first:border-0 first:pt-1' : 'pt-[2px]'}>
+              {(workspace.key === 'gitops' || workspace.key === 'observability') && <h2 className="mb-1 px-3 py-1 text-xs font-medium text-muted-foreground">{t(group.labelKey)}</h2>}
               {entries.map((entry) => (
                 <WorkspaceNavRow
                   key={entry.to}

@@ -189,3 +189,20 @@ describe('模拟服务首批请求', () => {
     expect(states).toEqual([undefined, undefined, false, undefined, true])
   })
 })
+
+it('换账号时拒绝旧页的消息读写，避免把偏好提交到新账号', async () => {
+  const viewerToken = (userId: number) => `mock.${btoa(JSON.stringify({ userId }))}.sig`
+  useAuthStore.getState().login(viewerToken(1), 'example')
+  localStorage.setItem('accessToken', viewerToken(2))
+  const received = vi.fn()
+  server.use(http.all(API('/inbox/*'), () => {
+    received()
+    return new HttpResponse(null, { status: 204 })
+  }))
+  try {
+    await expect(api.post('/inbox/preferences', {})).rejects.toThrow('VIEWER_CHANGED')
+    expect(received).not.toHaveBeenCalled()
+  } finally {
+    useAuthStore.getState().logout()
+  }
+})

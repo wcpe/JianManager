@@ -1,6 +1,7 @@
 // 视图已回迁应用侧（迁包已撤销）；本层只做取数、两处受控状态（时间窗 / 归因 Tooltip）与两处接线（健康墙、链接）。
-// 「异常优先」重排（2026-12）：首屏新增「需处理」点名清单卡，本层重新承担崩溃实例 / 失败任务 / 告警三路取数。
-// 与页眉消息中心共享 `buildAttentionEntries` 组装逻辑与同键查询缓存（TanStack Query 按查询键去重，不产生双份请求）。
+import { useInbox } from '@/api/inbox'
+import { isAxiosError } from 'axios'
+import type { AttentionEntry } from '@/lib/console/attention'
 import { useDeferredValue, useState } from 'react'
 import { Link, useNavigate } from 'react-router'
 import { useQueryClient } from '@tanstack/react-query'
@@ -86,27 +87,19 @@ export default function OverviewPage() {
   const slo = useSLO({ scope: 'platform', range })
   // 玩家 Top 服务器（第二行右侧）：与「服务器」页的实例列表不同，这里只回答「哪几台服在承载玩家」。
 
-  /*
-    【「需处理」三路取数】「异常优先」重排的核心数据。
-
-    与页眉消息中心的关系：同一信息、两处呈现。为避免双份请求，这里刻意用**与页眉完全相同**的
-    查询参数——TanStack Query 按查询键去重，首页与页眉同时挂载时只有一份网络请求、一份缓存：
-    - 崩溃实例：`useSearchInstances({status:'CRASHED', pageSize: 8})`（页眉同款常驻查询）；
-    - 失败任务：`useTasks()` 无参 + 前端过滤 `state==='failed'`（页眉同款；若用 `{state:'failed'}`
-      服务端过滤，查询键就不同、失去去重）；
-    - 告警：唯一净增查询 `useAlertEvents({resolved:false, pageSize: 8})`——它比页眉惯用的
-      「feed 过滤法」更全（不受 feed 8 条窗口限制、带 instanceName/targetId，能直达实例详情）。
-  */
-  const { data: crashedPage, isLoading: crashedLoading, isError: crashedError, refetch: refetchCrashed } = useSearchInstances({ status: 'CRASHED', pageSize: STAT_POPOVER_MAX_ROWS })
-  const { data: taskPage, isLoading: tasksLoading, isError: tasksError, refetch: refetchTasks } = useTasks()
-  const { data: alertPage, isLoading: alertsLoading, isError: alertsError, refetch: refetchAlerts } = useAlertEvents({ resolved: false, pageSize: STAT_POPOVER_MAX_ROWS })
+  // Only older control planes without an inbox fall back to the independent sources.
+  const todo = useInbox('todo', { size: 5 })
+  const legacy = isAxiosError(todo.error) && todo.error.response?.status === 404
+  const { data: crashedPage, isLoading: crashedLoading, isError: crashedError, refetch: refetchCrashed } = useSearchInstances({ status: 'CRASHED', pageSize: STAT_POPOVER_MAX_ROWS }, legacy)
+  const { data: taskPage, isLoading: tasksLoading, isError: tasksError, refetch: refetchTasks } = useTasks({}, legacy)
+  const { data: alertPage, isLoading: alertsLoading, isError: alertsError, refetch: refetchAlerts } = useAlertEvents({ resolved: false, pageSize: STAT_POPOVER_MAX_ROWS }, { enabled: legacy })
   /*
     【崩溃时刻匹配的专项查询】展示窗口（上方 8 条混合事件）几乎永远装不下某个崩溃实例
     对应的 instance_crash 事件——它们散布在完整事件流里。若只用展示窗口做匹配，「持续 X」
     在生产上恒不显示。故额外发一条 triggerType 过滤的专项查询：崩溃告警与崩溃实例一一对应，
     200 条足以覆盖；代价是每次首页加载多一个轻量查询，换来「持续 X」真的工作。
   */
-  const { data: crashEventPage, refetch: refetchEvents } = useAlertEvents({ resolved: false, triggerType: 'instance_crash', pageSize: 200 })
+  const { data: crashEventPage, refetch: refetchEvents } = useAlertEvents({ resolved: false, triggerType: 'instance_crash', pageSize: 200 }, { enabled: legacy })
   const { t } = useTranslation()
 
   const crashedItems = crashedPage?.items ?? []
@@ -116,9 +109,16 @@ export default function OverviewPage() {
 
   // 「需处理」未处理总数：用服务端 total 而非已加载条数（加载窗口只有 8，真实未处理可能更多）。
   // 任务用前端过滤后的长度近似（tasks 信封的 total 是全状态总数，无法直接当失败数）。
-  const attentionEntries = buildAttentionEntries({ crashedItems, failedTasks, alertEvents, crashEvents: crashEventPage?.items, nodeNames, t })
-  const attentionTotal = (crashedPage?.total ?? crashedItems.length) + failedTasks.length + (alertPage?.total ?? alertEvents.length)
-  const attentionLoading = crashedLoading || tasksLoading || alertsLoading
+  const unified: AttentionEntry[] = (todo.data?.items ?? []).map(item => ({
+    key: item.key, rank: item.priority, at: item.at, href: item.href,
+    kind: item.label === 'instance_crash' ? 'instance' : item.kind === 'alert' ? 'alert' : 'task',
+    title: t(['inbox.names.' + item.label, 'inbox.names.task']),
+    detail: [item.environment, item.targets?.map(id => '#' + id).join(', ')].filter(Boolean).join(' · '),
+    statusLabel: t('inbox.states.' + item.state), statusLevel: item.priority === 0 ? 'danger' : 'warning',
+  }))
+  const attentionEntries = !legacy ? unified : buildAttentionEntries({ crashedItems, failedTasks, alertEvents, crashEvents: crashEventPage?.items, nodeNames, t })
+  const attentionTotal = !legacy ? todo.data?.pending ?? 0 : (crashedPage?.total ?? crashedItems.length) + failedTasks.length + (alertPage?.total ?? alertEvents.length)
+  const attentionLoading = !legacy ? todo.isPending : crashedLoading || tasksLoading || alertsLoading
   /*
     「需处理」的失败要区分「全败」与「部分失败」：
     - 三路全败 → 整卡错误态（`attentionError`），因为没有可信数据可展示；
@@ -130,7 +130,7 @@ export default function OverviewPage() {
   if (crashedError) attentionFailedSources.push('instance')
   if (tasksError) attentionFailedSources.push('task')
   if (alertsError) attentionFailedSources.push('alert')
-  const attentionError = attentionFailedSources.length === 3
+  const attentionError = legacy ? attentionFailedSources.length === 3 : todo.isError
 
   // 只刷新当前首页使用的查询，不唤起隐藏或无权限的区块。
   async function refreshDashboard() {
@@ -138,8 +138,8 @@ export default function OverviewPage() {
     setRefreshing(true)
     try {
       const reads: Promise<{ isError: boolean }>[] = [
-        refetchOverview(), refetchNodes(), refetchCrashed(), refetchTasks(), refetchAlerts(),
-        refetchEvents(), playerTrend.refetch(), slo.refetch(),
+        refetchOverview(), refetchNodes(), playerTrend.refetch(), slo.refetch(),
+        ...(legacy ? [refetchCrashed(), refetchTasks(), refetchAlerts(), refetchEvents()] : [todo.refetch()]),
       ]
       if (canSeePlatformObs) reads.push(platformObservability.refetch())
       if (activeGauge) reads.push(attribution.refetch())
@@ -187,7 +187,7 @@ export default function OverviewPage() {
       attentionTotal={attentionTotal}
       attentionLoading={attentionLoading}
       attentionError={attentionError}
-      attentionFailedSources={attentionFailedSources}
+      attentionFailedSources={legacy ? attentionFailedSources : []}
       onOpenAttention={(entry) => {
         if (entry.href) navigate(entry.href)
       }}

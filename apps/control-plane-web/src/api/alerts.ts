@@ -1,3 +1,4 @@
+import { useAuthStore } from '@/stores/auth'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import api from '@/api/client'
@@ -88,8 +89,9 @@ export interface AlertEventPage {
  * 因此只有在事件 Tab 才发起请求；视图受控化后 hook 归容器，改由该开关保住同一时机。
  */
 export function useAlertEvents(params?: EventQuery, options?: { enabled?: boolean; refetchInterval?: number | false }) {
+  const viewer = useAuthStore(s => s.claimsUserId)
   return useQuery({
-    queryKey: ['alertEvents', params],
+    queryKey: ['alertEvents', params, viewer],
     queryFn: async () => {
       const { data } = await api.get<AlertEventPage>('/alerts/events', { params })
       return data
@@ -102,8 +104,9 @@ export function useAlertEvents(params?: EventQuery, options?: { enabled?: boolea
 }
 
 export function useUnreadAlertCount() {
+  const viewer = useAuthStore(s => s.claimsUserId)
   return useQuery({
-    queryKey: ['alertUnread'],
+    queryKey: ['alertUnread', viewer],
     queryFn: async () => {
       const { data } = await api.get<{ unread: number }>('/alerts/events/unread-count')
       return data.unread
@@ -120,6 +123,7 @@ export function useAcknowledgeEvent() {
       toast.success('告警已确认')
       qc.invalidateQueries({ queryKey: ['alertEvents'] })
       qc.invalidateQueries({ queryKey: ['alertUnread'] })
+      qc.invalidateQueries({ queryKey: ['inbox'] })
       qc.invalidateQueries({ queryKey: ['notificationFeed'] })
       qc.invalidateQueries({ queryKey: ['notifications'] })
     },
@@ -133,6 +137,7 @@ export function useMarkAllRead() {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['alertEvents'] })
       qc.invalidateQueries({ queryKey: ['alertUnread'] })
+      qc.invalidateQueries({ queryKey: ['inbox'] })
       qc.invalidateQueries({ queryKey: ['notificationFeed'] })
       qc.invalidateQueries({ queryKey: ['notifications'] })
     },

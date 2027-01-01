@@ -1,4 +1,5 @@
-import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useAuthStore } from '@/stores/auth'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import api from '@/api/client'
 import type { JarLock } from './gitOpsJars'
 import { newUUID } from '@/lib/shared/uuid'
@@ -107,19 +108,20 @@ const ROOT = '/gitops/deliveries'
 const KEY = ['gitops-deliveries'] as const
 
 export function useGitOpsDeliveries(params: { state?: string; manifestId?: string; page?: number; pageSize?: number } = {}) {
+  const viewer = useAuthStore(s => s.claimsUserId)
   return useQuery({
-    queryKey: [...KEY, 'list', params],
+    queryKey: [...KEY, 'list', params, viewer],
     queryFn: async () => {
       const { data } = await api.get<Items<GitOpsDeliveryBatch>>(ROOT, { params })
       return { items: data.items ?? [], total: data.total ?? 0 }
     },
-    placeholderData: keepPreviousData,
   })
 }
 
 export function useGitOpsDelivery(id: number | null) {
+  const viewer = useAuthStore(s => s.claimsUserId)
   return useQuery({
-    queryKey: [...KEY, id],
+    queryKey: [...KEY, id, viewer],
     enabled: id != null,
     queryFn: async () => (await api.get<GitOpsDeliveryBatch>(`${ROOT}/${id}`)).data,
     refetchInterval: (query) => {
@@ -130,20 +132,21 @@ export function useGitOpsDelivery(id: number | null) {
 }
 
 export function useGitOpsDeliveryTargets(id: number | null, params: { state?: string; page?: number; pageSize?: number } = {}) {
+  const viewer = useAuthStore(s => s.claimsUserId)
   return useQuery({
-    queryKey: [...KEY, id, 'targets', params],
+    queryKey: [...KEY, id, 'targets', params, viewer],
     enabled: id != null,
     queryFn: async () => {
       const { data } = await api.get<Items<GitOpsDeliveryTarget>>(`${ROOT}/${id}/targets`, { params })
       return { items: data.items ?? [], total: data.total ?? 0 }
     },
-    placeholderData: keepPreviousData,
   })
 }
 
 export function useGitOpsDeliverySteps(id: number | null, targetId?: number) {
+  const viewer = useAuthStore(s => s.claimsUserId)
   return useQuery({
-    queryKey: [...KEY, id, 'steps', targetId],
+    queryKey: [...KEY, id, 'steps', targetId, viewer],
     enabled: id != null,
     queryFn: async () => {
       const { data } = await api.get<Items<GitOpsDeliveryStep>>(`${ROOT}/${id}/steps`, {
@@ -155,8 +158,9 @@ export function useGitOpsDeliverySteps(id: number | null, targetId?: number) {
 }
 
 export function useGitOpsDeliveryEvents(id: number | null, cursor?: string | null) {
+  const viewer = useAuthStore(s => s.claimsUserId)
   return useQuery({
-    queryKey: [...KEY, id, 'events', cursor],
+    queryKey: [...KEY, id, 'events', cursor, viewer],
     enabled: id != null,
     queryFn: async () => {
       const { data } = await api.get<Items<GitOpsDeliveryEvent>>(`${ROOT}/${id}/events`, {
@@ -173,6 +177,7 @@ function useDeliveryMutation<TInput, TOutput>(mutationFn: (input: TInput) => Pro
     mutationFn,
     onSettled: (_data, _error, input) => {
       void qc.invalidateQueries({ queryKey: KEY })
+      void qc.invalidateQueries({ queryKey: ['inbox'] })
       const id = typeof input === 'object' && input !== null && 'id' in input ? Number((input as { id: number }).id) : undefined
       if (id) void qc.invalidateQueries({ queryKey: [...KEY, id] })
     },
@@ -221,7 +226,10 @@ export function useConfirmReclaim() {
   return useMutation({
     mutationFn: async (input: { previewId: string }) =>
       (await api.post<ReclaimRun>('/gitops/reclaims', { ...input, confirm: 'confirm', idempotencyKey: newUUID() })).data,
-    onSettled: () => { void qc.invalidateQueries({ queryKey: KEY }) },
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: KEY })
+      void qc.invalidateQueries({ queryKey: ['inbox'] })
+    },
   })
 }
 

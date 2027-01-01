@@ -1,5 +1,5 @@
 import { useTranslation } from 'react-i18next'
-import { LogOut, UserRound } from 'lucide-react'
+import { LogOut, UserRound, Bell, RefreshCw } from 'lucide-react'
 
 import { Avatar, AvatarFallback } from '@jianmanager/ui/components/avatar'
 import { Button } from '@jianmanager/ui/components/button'
@@ -18,6 +18,8 @@ export interface AccountMenuProps {
   /** 当前角色值（null 表示未知，不显示角色行）。 */
   role: number | null
   /** 退出登录。 */
+  onRefresh?: () => void
+  onPreferences?: () => void
   onLogout: () => void
 }
 
@@ -27,7 +29,7 @@ export interface AccountMenuProps {
  * 受控视图：账户态与退出动作由外壳从 auth store 读出后注入。
  * 角色文案复用包内 `roles` 的 `ROLE_LABEL_KEY`（与用户管理页同源，避免重复维护）。
  */
-export function AccountMenu({ username, role, onLogout }: AccountMenuProps) {
+export function AccountMenu({ username, role, onLogout, onRefresh, onPreferences }: AccountMenuProps) {
   const { t } = useTranslation()
   const roleKey = role != null ? ROLE_LABEL_KEY[role] : undefined
 
@@ -68,6 +70,8 @@ export function AccountMenu({ username, role, onLogout }: AccountMenuProps) {
           {roleKey && <p className="text-xs text-muted-foreground">{t(roleKey)}</p>}
         </div>
         <DropdownMenuSeparator />
+        {onPreferences && <DropdownMenuItem onClick={onPreferences}><Bell />{t('inbox.prefs')}</DropdownMenuItem>}
+        {onRefresh && <DropdownMenuItem onClick={onRefresh}><RefreshCw />{t('common.refresh')}</DropdownMenuItem>}
         <DropdownMenuItem variant="destructive" onClick={onLogout}>
           <LogOut className="size-4" />
           {t('common.logout')}

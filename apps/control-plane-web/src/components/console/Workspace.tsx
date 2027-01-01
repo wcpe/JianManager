@@ -294,6 +294,8 @@ export default function Workspace() {
             <Route path="audit" element={<AuditPage />} />
             <Route path="tasks" element={<TasksPage />} />
             {/* 通知中心：站内信 + 告警合并的统一通知流页。 */}
+            <Route path="inbox" element={<NotificationCenterPage />} />
+            <Route path="pipelines" element={<NotificationCenterPage />} />
             <Route path="notifications" element={<NotificationCenterPage />} />
             {/*页面 A「客户端分发」按 channel.read / channel.write / dist.publish 任一放行（R29：委派角色可进）。 */}
             <Route path="client-channels" element={<RequirePermissions nodes={['channel.read', 'channel.write', 'dist.publish']}><ClientChannelsPage /></RequirePermissions>} />

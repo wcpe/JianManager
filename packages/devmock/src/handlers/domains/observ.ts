@@ -1,6 +1,6 @@
 import { HttpResponse, type DefaultBodyType } from 'msw'
 import { domainRoute } from '@jianmanager/devmock/inject'
-import { requireAuth } from '@jianmanager/devmock/auth-middleware'
+import { requireAuth, requireSession } from '@jianmanager/devmock/auth-middleware'
 import { db } from '@jianmanager/devmock/db'
 import type {
   AttributionInfo,
@@ -302,6 +302,50 @@ const qqBindTaskId = (id: number) => `qq-bind-demo-${id}`
 const qqBindTasks = db<QQBindTask>('qqBindTasks', () => [])
 
 const notifications = db<Notification>('notifications', seedNotifications)
+type MockInboxMark = { key: string; version: string; archived: boolean }
+const inboxMarks = db<MockInboxMark & { id: string }>('inboxMarks')
+const inboxPreferences = db<{ id: number; value: Record<string, unknown> }>('inboxPreferences')
+
+// 模拟环境复用任务种子。阅读和归档只影响当前登录人看到的当前版本。
+function inboxTasks(user: number) {
+  const now = Date.now()
+  const admin = db<{id: number; role: number}>('users').get(user)?.role === 10
+  return tasks.list(row => admin || row.createdBy === user).map(task => {
+    const state = advanceTaskState(task, now)
+    const tags = task.instanceId ? db<{id: number; tags: string}>('instances').get(task.instanceId)?.tags : undefined
+    const environment = tags?.match(/"(?:environment|env):(test|dev|prod|gateway)"/)?.[1]
+    const key = 'task-' + task.id
+    const version = [task.taskId, task.updatedAt, state, task.progress].join('-')
+    const mark = inboxMarks.get(user + '/' + key)
+    const read = mark?.version === version
+    return {
+      key, version, kind: 'task', label: task.kind, at: task.updatedAt, started: task.createdAt,
+      priority: state === 'failed' ? 2 : 3, state, environment, running: ['running', 'pending'].includes(state),
+      read, archived: read && !!mark.archived, mine: task.createdBy === user,
+      progress: state === 'succeeded' ? 100 : task.progress, href: '/tasks?task=' + encodeURIComponent(task.taskId),
+      targets: task.instanceId ? [task.instanceId] : [],
+    }
+  })
+}
+
+async function markInbox(info: { request: Request }) {
+  const session = requireSession(info)
+  if (session instanceof Response) return session
+  const body = await info.request.json() as MockInboxMark | MockInboxMark[]
+  const batch = Array.isArray(body) ? body : [body]
+  const rows = inboxTasks(session.userId)
+  if (!batch.length || batch.length > 100 || new Set(batch.map(m => m.key)).size !== batch.length ||
+    batch.some(m => !rows.some(r => r.key === m.key && r.version === m.version && !(m.archived && r.running)))) {
+    return HttpResponse.json({ error: 'ITEM_CHANGED' }, { status: 409 })
+  }
+  for (const item of batch) {
+    const id = session.userId + '/' + item.key
+    if (inboxMarks.get(id)) inboxMarks.update(id, item)
+    else inboxMarks.insert({ ...item, id })
+  }
+  return new HttpResponse(null, { status: 204 })
+}
+
 const tasks = db<Task>('tasks', seedTasks)
 /** 制品迁移域自持任务集合；任务中心合并读取，避免跨域重复声明 tasks 种子。 */
 const artifactMigrationTasks = db<Task>('artifactMigrationTasks')
@@ -2526,6 +2570,44 @@ export const handlers = [
     if (denied) return denied
     notifications.list().forEach((n) => notifications.update(n.id, { readAt: new Date().toISOString() }))
     return HttpResponse.json({ ok: true })
+  }),
+
+  domainRoute('get', '/inbox', (info) => {
+    const session = requireSession(info)
+    if (session instanceof Response) return session
+    const params = new URL(info.request.url).searchParams
+    const view = params.get('view') ?? 'summary'
+    const size = Math.min(100, Math.max(1, Number(params.get('size') ?? 30)))
+    const start = Math.max(0, Number(params.get('page') ?? 1) - 1) * size
+    const preferences = inboxPreferences.get(session.userId)?.value ??
+      { quietUntil: null, muteTasks: false, muteSuccess: false, muteAlerts: false }
+    const list = inboxTasks(session.userId)
+    const items = list.filter(item => {
+      if (params.has('kind') && params.get('kind') !== item.kind) return false
+      if (params.has('key') && params.get('key') !== item.key) return false
+      if (params.has('priority') && Number(params.get('priority')) !== item.priority) return false
+      if ((params.has('environment') && params.get('environment') !== item.environment) || (params.has('instance') && !item.targets.includes(Number(params.get('instance'))))) return false
+      if (view === 'archive') return item.archived
+      if (view === 'pipelines') return true
+      if (item.archived) return false
+      if (view === 'active') return item.running
+      if (view === 'unread') return !item.read
+      if (view === 'updates') return !item.running && !preferences.muteTasks &&
+        !(preferences.muteSuccess && item.priority === 3) && !(Date.parse(String(preferences.quietUntil)) > Date.now())
+      return view === 'all'
+    })
+    return HttpResponse.json({ active: list.filter(i => i.running).length, urgent: 0, pending: 0,
+      incidents: 0, healthKnown: false, items: items.slice(start, start + size), total: items.length, preferences })
+  }),
+  domainRoute('post', '/inbox/mark', markInbox),
+  domainRoute('post', '/inbox/batch', markInbox),
+  domainRoute('post', '/inbox/preferences', async (info) => {
+    const session = requireSession(info)
+    if (session instanceof Response) return session
+    const value = await info.request.json() as Record<string, unknown>
+    if (inboxPreferences.get(session.userId)) inboxPreferences.update(session.userId, { value })
+    else inboxPreferences.insert({ id: session.userId, value })
+    return new HttpResponse(null, { status: 204 })
   }),
 
   // ===== 统一通知中心 feed（聚合 notifications + alertEvents） =====

@@ -3,24 +3,24 @@ import { useTranslation } from 'react-i18next'
 import { useNavigate } from 'react-router'
 import { useQueryClient } from '@tanstack/react-query'
 
+import { usePermissionsStore } from '@/stores/permissions'
 import { useAuthStore } from '@/stores/auth'
 import { useConsoleStore } from '@/stores/console'
 import { useInstanceAggregate, useSearchInstances } from '@/api/instances'
 import { useNodes } from '@/api/nodes'
 import { useInstanceMetrics, useMetricOverview } from '@/api/metrics'
 import { useSystemInfo } from '@/api/systemInfo'
-import { useTasks } from '@/api/tasks'
-import { useAlertEvents } from '@/api/alerts'
-import { useNotificationFeed, useFeedUnreadCount } from '@/api/notification-feed'
-import { buildAttentionEntries } from '@/lib/console/attention'
+import { useInbox, type InboxPage } from '@/api/inbox'
+import { InboxTools } from '@/components/views/notifications/Inbox'
+import { Popover, PopoverContent, PopoverTrigger } from '@jianmanager/ui/components/popover'
+import { Button } from '@jianmanager/ui/components/button'
+import { Activity } from 'lucide-react'
 import { TopNav } from '@jianmanager/ui/components/nav'
 import { Badge } from '@jianmanager/ui/components/badge'
-import { TasksMenu } from '@/components/views/console/TasksMenu'
-import { NotificationBell, type AttentionEntry } from '@/components/views/console/NotificationBell'
 import { ClusterBadges, STAT_POPOVER_MAX_ROWS } from '@/components/views/console/ClusterBadges'
 import type { ClusterSlot } from '@/components/views/console/ClusterBadges'
 import { AccountMenu } from '@/components/views/console/AccountMenu'
-import { ConsoleBrandSegment, ConsoleRefreshButton, ConsoleSearchBox } from '@/components/views/console/console-header-parts'
+import { ConsoleBrandSegment, ConsoleSearchBox } from '@/components/views/console/console-header-parts'
 import { AssistantDockTrigger } from '@/components/views/assistant/AssistantDock'
 import { useWorkspaceNavigation } from './use-workspace-navigation'
 
@@ -34,29 +34,7 @@ function useInstancePlayers(instanceId: number, enabled: boolean) {
 }
 
 
-/** 
- * 全局顶栏（阶段 6 补丁：**全局唯一一条**；承接通知合并）。
- *
- * 【为什么删掉面包屑】原型《资源优先工作区》第 1 节：「全局顶栏只做两件事」——切四个工作区、
- * 承载全局查找/任务/通知/账户，并明确「这里没有页面大标题」。此前顶栏左端还挂着
- * `PageBreadcrumb`，于是同一页的页名在顶栏（面包屑末级）与内容页（`PageHeader` 大标题）
- * 各出现一次，顶栏实际只做了一件事（导航）却占了两行。补丁把面包屑整段移除：
- * **页名只由内容页承担**（`packages/ui` 的 `PageHeader`，阶段 3 起的标准做法），
- * 顶栏回归「工作区切换 + 全局工具」两件事。
- * 对象详情页要的「紧凑面包屑 → 对象名」是对象头（object head）内部的事，属阶段 7，
- * 因此 `PageBreadcrumb` 组件与 `lib/breadcrumb` 保留在仓库里不删，等对象头接住它。
- *
- * 【为什么只剩一行】阶段 6 把工作区切换接成了独立成行的 `ConsoleWorkspaceBar`，是为了
- * 「不动 ConsoleHeader」的渐进替换约定；代价是顶部出现两条横栏（48px 顶栏 + 53px 工作区行），
- * 与原型「一条 53px 通栏顶栏」不符。本补丁既然已经要动顶栏，就顺手把工作区切换并回顶栏
- * （原型 `.topbar` 内即含 `.space-nav`），顶栏高度对齐原型实测 53px，其下才是
- * 「侧栏 + 内容」的 `app-body`。工作区按钮复用 ui 包 `TopNav`（`.space-nav` 下划线强调样式
- * 的唯一真源），本文件不复制它的 class。
- *
- * 槽位顺序：品牌区 → 工作区切换 → 靠右操作区（搜索 / 集群概览 / 任务 / 统一通知铃铛
- * 账户菜单）。原节点作用域下拉已下线：其作用域仅少数页面消费、
- * 全部服务器页自带节点筛选。槽位顺序 / 响应式可见性逻辑仍下沉纯函数 `header-layout.ts`。
- */
+/** The header holds one summary query. Detailed resources load on demand. */
 export default function ConsoleHeader() {
   const { t } = useTranslation()
   const { workspaces, activeKey, goToWorkspace } = useWorkspaceNavigation()
@@ -86,67 +64,90 @@ export default function ConsoleHeader() {
   )
 }
 
-/** 
- * 顶栏靠右操作区（原型 `.global-tools`）：搜索入口 + 刷新 + 集群徽标 + 任务 + 通知 + 账户。
- * 容器（右对齐 / 14px 内边距 / 5px 间距）由 ui 包 `TopNav` 的 actions 槽位提供，本组件只排内容。
- */
-function HeaderTools() {
-  const { t } = useTranslation()
+function ClusterDetails() {
   const navigate = useNavigate()
-  const setAssistantDockOpen = useConsoleStore((s) => s.setAssistantDockOpen)
-  // 常驻弹层的数据在这里取（弹层无 enabled 开关，与改前挂载即取一致）；视图侧只渲染与上报意图。
-  const { data: taskPage } = useTasks()
-  const { data: unread = 0 } = useFeedUnreadCount()
-  const { data: feed } = useNotificationFeed({ pageSize: 8 })
-
-  // 集群三个浮窗：视图内各自持有 open 态并上报，这里只记「当前开着哪个」，
-  // 把对应查询的 enabled 绑到它——数据仍只在浮窗打开时拉取（原语义）。
   const [clusterSlot, setClusterSlot] = useState<ClusterSlot | null>(null)
-  const { data: nodes } = useNodes()
-  const { data: runningAgg } = useInstanceAggregate({ status: 'RUNNING' }, clusterSlot === 'nodes')
+  const canNodes = usePermissionsStore(s => s.hasPerm('node.read') || s.hasPerm('node.manage'))
+  const canMetrics = usePermissionsStore(s => s.hasPerm('monitor.read') || s.hasPerm('stats.read'))
+  const canInstances = usePermissionsStore(s => s.hasPerm('instance.read'))
+  const { data: nodes, isError: nodesError } = useNodes({ enabled: canNodes })
+  const { data: runningAgg } = useInstanceAggregate({ status: 'RUNNING' }, canInstances && canNodes && clusterSlot === 'nodes')
   const { data: runningPage } = useSearchInstances(
     { status: 'RUNNING', pageSize: STAT_POPOVER_MAX_ROWS },
-    clusterSlot === 'running',
+    canInstances && clusterSlot === 'running',
   )
-  /* 
-    崩溃实例**常驻取数**（不再只在浮窗打开时取）：它同时供集群徽标的崩溃浮窗与页眉
-    「需要处理」使用。窗口仍是很小的 `STAT_POPOVER_MAX_ROWS`，代价可忽略；
-    若继续绑定 `clusterSlot`，铃铛里的「需要处理」会永远看不到崩溃实例——那正是最该报的一类。
-  */
-  const { data: crashedPage } = useSearchInstances({ status: 'CRASHED', pageSize: STAT_POPOVER_MAX_ROWS })
-  /*
-    「需要处理」的告警路改用独立的 `useAlertEvents`（与首页同款同键、TanStack Query 去重），
-    替代原先「从统一通知 feed 里过滤 alert」的做法——后者受 feed pageSize=8 窗口限制，
-    告警一多就漏（窗口被站内信占满时连一条告警都进不来），且只能跳 `/alerts` 无法直达实例。
-    独立查询带 instanceName/targetId，能做出实例维度告警直达详情的跳转。
-    「最近通知」区仍用 feed（那里要的是消息+告警混合流，语义不同、互不干扰）。
-  */
-  const { data: alertPage } = useAlertEvents({ resolved: false, pageSize: STAT_POPOVER_MAX_ROWS })
-  const { data: overview } = useMetricOverview('24h')
-  const { data: aggregate } = useInstanceAggregate()
+  const { data: crashedPage } = useSearchInstances({ status: 'CRASHED', pageSize: STAT_POPOVER_MAX_ROWS }, canInstances && clusterSlot === 'crashed')
+  const { data: overview, isError: metricsError } = useMetricOverview('24h', undefined, canMetrics && canInstances)
+  const { data: aggregate, isError: instanceError } = useInstanceAggregate({}, canInstances)
 
   const runningByNode = new Map((runningAgg?.byNode ?? []).map((n) => [n.nodeId, n.count]))
   const nodeNames = new Map((nodes ?? []).map((n) => [n.id, n.name]))
   const runningItems = runningPage?.items ?? []
   const crashedItems = crashedPage?.items ?? []
-  /* 
-    「需要处理」条目：组装逻辑已提取为共享纯函数 `buildAttentionEntries`（`@/lib/console/attention`），
-    与首页「需处理」点名清单共用同一算法（rank 排序、href、文案），两处呈现不致产生不同的紧急度判断。
+  return (
+    <div className="space-y-3">
+        <ClusterBadges
+          online={canNodes && !nodesError ? nodes?.filter(node => node.status === 1).length : undefined}
+          running={canMetrics && canInstances && !metricsError ? overview?.totals.runningInstances : undefined}
+          crashed={canInstances && aggregate && !instanceError ? aggregate.byStatus.CRASHED ?? 0 : undefined}
+          nodeRows={(nodes ?? []).map((n) => ({
+            id: n.id,
+            name: n.name,
+            status: n.status,
+            runningCount: canInstances && runningAgg ? (runningByNode.get(n.id) ?? 0) : undefined,
+          }))}
+          runningRows={runningItems.map((i) => ({ id: i.id, name: i.name, nodeId: i.nodeId, nodeName: nodeNames.get(i.nodeId) }))}
+          crashedRows={crashedItems.map((i) => ({
+            id: i.id,
+            name: i.name,
+            nodeId: i.nodeId,
+            nodeName: nodeNames.get(i.nodeId),
+            statusReason: i.statusReason,
+          }))}
+          remaining={{
+            nodes: (nodes?.length ?? 0) - STAT_POPOVER_MAX_ROWS,
+            running: Math.max(0, (runningPage?.total ?? 0) - runningItems.length),
+            crashed: Math.max(0, (crashedPage?.total ?? 0) - crashedItems.length),
+          }}
+          useInstancePlayers={useInstancePlayers}
+          onSlotToggle={(slot, open) => setClusterSlot(open ? slot : null)}
+          onOpenNode={(nodeId) => navigate(`/nodes?node=${nodeId}`)}
+          onOpenInstance={(instanceId) => navigate(`/instances/${instanceId}`)}
+          onViewAll={(slot) => {
+            if (slot === 'nodes') navigate('/nodes')
+            else if (slot === 'running') navigate('/instances?status=RUNNING')
+            else navigate('/instances?status=CRASHED')
+          }}
+        />
+    </div>
+  )
+}
 
-    三类来源各自都有明确的「要去修」指向，因此每条都带跳转：
-    - 崩溃实例：最紧迫（已在损失可用性），跳实例详情；
-    - 失败任务：跳任务中心并定位该任务；
-    - 严重/警告告警：实例维度直达实例详情，其余跳告警页。
-  */
-  const failedTasks = (taskPage?.items ?? []).filter((tk) => tk.state === 'failed')
-  const attentionEntries: AttentionEntry[] = buildAttentionEntries({
-    crashedItems,
-    failedTasks,
-    alertEvents: alertPage?.items ?? [],
-    nodeNames,
-    t,
-  })
+function Health({ summary }: { summary?: InboxPage }) {
+  const { t } = useTranslation()
+  const label = summary?.incidents ? t('inbox.incidents', { count: summary.incidents })
+    : summary?.healthKnown ? t('inbox.normal') : t('inbox.unknown')
+  return <Popover>
+    <PopoverTrigger asChild>
+      <Button size="sm" variant="ghost" className="gap-1.5 px-2 text-xs font-normal" aria-label={t('inbox.health') + ' · ' + label}>
+        <Activity className={!summary?.healthKnown ? 'text-muted-foreground' : summary.incidents ? 'text-warning-ink' : 'text-success-ink'} />
+        <span className="hidden xl:inline">{label}</span>
+      </Button>
+    </PopoverTrigger>
+    <PopoverContent align="end" className="w-64 space-y-3">
+      <div className="flex items-center justify-between text-sm"><strong>{t('inbox.health')}</strong><span className="text-xs text-muted-foreground">{label}</span></div>
+      <ClusterDetails />
+    </PopoverContent>
+  </Popover>
+}
 
+function HeaderTools() {
+  const { t } = useTranslation()
+  const navigate = useNavigate()
+  const client = useQueryClient()
+  const setAssistantDockOpen = useConsoleStore((s) => s.setAssistantDockOpen)
+  const inbox = useInbox('summary')
+  const summary = inbox.isError ? undefined : inbox.data
   const username = useAuthStore((s) => s.username)
   const role = useAuthStore((s) => s.role)
   const logout = useAuthStore((s) => s.logout)
@@ -180,57 +181,9 @@ function HeaderTools() {
         {/* 助手入口（§5.4「点击顶栏入口打开/聚焦浮窗」）：
             只切 store 里的开关，浮窗本体挂在壳层，故此处不持有开合状态。 */}
         <AssistantDockTrigger onOpen={() => setAssistantDockOpen(true)} />
-        <RefreshButton />
-        <ClusterBadges
-          online={overview?.totals.onlineNodeCount ?? 0}
-          running={overview?.totals.runningInstances ?? 0}
-          crashed={aggregate?.byStatus.CRASHED ?? 0}
-          nodeRows={(nodes ?? []).map((n) => ({
-            id: n.id,
-            name: n.name,
-            status: n.status,
-            runningCount: runningByNode.get(n.id) ?? 0,
-          }))}
-          runningRows={runningItems.map((i) => ({ id: i.id, name: i.name, nodeId: i.nodeId, nodeName: nodeNames.get(i.nodeId) }))}
-          crashedRows={crashedItems.map((i) => ({
-            id: i.id,
-            name: i.name,
-            nodeId: i.nodeId,
-            nodeName: nodeNames.get(i.nodeId),
-            statusReason: i.statusReason,
-          }))}
-          remaining={{
-            nodes: (nodes?.length ?? 0) - STAT_POPOVER_MAX_ROWS,
-            running: Math.max(0, (runningPage?.total ?? 0) - runningItems.length),
-            crashed: Math.max(0, (crashedPage?.total ?? 0) - crashedItems.length),
-          }}
-          useInstancePlayers={useInstancePlayers}
-          onSlotToggle={(slot, open) => setClusterSlot(open ? slot : null)}
-          onOpenNode={(nodeId) => navigate(`/nodes?node=${nodeId}`)}
-          onOpenInstance={(instanceId) => navigate(`/instances/${instanceId}`)}
-          onViewAll={(slot) => {
-            if (slot === 'nodes') navigate('/nodes')
-            else if (slot === 'running') navigate('/instances?status=RUNNING')
-            else navigate('/instances?status=CRASHED')
-          }}
-        />
-        <TasksMenu tasks={taskPage?.items} onOpenTask={(taskId) => navigate(taskId ? `/tasks?task=${taskId}` : '/tasks')} />
-        <NotificationBell
-          unread={unread}
-          items={feed?.items}
-          attention={attentionEntries}
-          onOpenAttention={(entry) => {
-            if (entry.href) navigate(entry.href)
-          }}
-          onOpenItem={(item) => {
-            // 快捷跳转：任务类站内信→任务中心定位该任务；告警→告警页；其余→通知中心。
-            if (item.source === 'message' && item.taskId) navigate(`/tasks?task=${item.taskId}`)
-            else if (item.source === 'alert') navigate('/alerts')
-            else navigate('/notifications')
-          }}
-          onViewAll={() => navigate('/notifications')}
-        />
-        <AccountMenu username={username} role={role} onLogout={logout} />
+        <Health summary={summary} />
+        <InboxTools summary={summary} />
+        <AccountMenu username={username} role={role} onLogout={logout} onRefresh={() => void client.invalidateQueries()} onPreferences={() => navigate('/notifications?settings=1')} />
       </div>
     </>
   )
@@ -254,10 +207,3 @@ function SearchBox() {
   const openPalette = useConsoleStore((s) => s.setCommandPaletteOpen)
   return <ConsoleSearchBox onOpenPalette={() => openPalette(true)} />
 }
-
-/** 全局刷新：重取动作注入包内展示件，此处只提供 queryClient。 */
-function RefreshButton() {
-  const queryClient = useQueryClient()
-  return <ConsoleRefreshButton onRefresh={() => queryClient.invalidateQueries()} />
-}
-
