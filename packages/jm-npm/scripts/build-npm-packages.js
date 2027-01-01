@@ -127,21 +127,24 @@ function buildPackages({ dist, output, version }) {
   return [...native, ...mains]
 }
 
-// Windows 下直接调用 Node 附带的 npm-cli，避免 shell 二次解析路径或参数。
+// 优先调用 Node 工具链附带的 npm-cli，避免 runner 没有 npm shim 时失败。
 function npm(args, cwd, env) {
-  const windows = process.platform === "win32"
-  const argv = windows
-    ? [path.join(path.dirname(process.execPath), "node_modules/npm/bin/npm-cli.js"), ...args]
-    : args
-  return execFileSync(windows ? process.execPath : "npm", argv,
+  const npmCli = path.join(path.dirname(process.execPath), "node_modules/npm/bin/npm-cli.js")
+  const bundled = fs.existsSync(npmCli)
+  const command = bundled ? process.execPath : "npm"
+  const argv = bundled ? [npmCli, ...args] : args
+  return execFileSync(command, argv,
     { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] })
 }
 
 function packPackages(packages, output, env) {
   const tarDir = path.join(output, "packs")
   fs.mkdirSync(tarDir, { recursive: true })
-  const offline = Object.fromEntries(Object.entries(env).filter(([key]) =>
-    !/^(?:ACTIONS_ID_TOKEN_|NPM_(CONFIG_|ID_TOKEN$|TOKEN$)|GH_TOKEN$|GITHUB_TOKEN$|NODE_AUTH_TOKEN$)/i.test(key)))
+  const offline = {
+    ...Object.fromEntries(Object.entries(env).filter(([key]) =>
+      !/^(?:ACTIONS_ID_TOKEN_|NPM_(CONFIG_|ID_TOKEN$|TOKEN$)|GH_TOKEN$|GITHUB_TOKEN$|NODE_AUTH_TOKEN$)/i.test(key))),
+    PATH: env.PATH || process.env.PATH || "",
+  }
   const packed = packages.map(({ dir, manifest }) => {
     const [info] = JSON.parse(npm(["pack", "--offline", "--json", "--ignore-scripts", "--pack-destination", tarDir], dir, offline))
     const bin = fs.readdirSync(path.join(dir, "bin"))
