@@ -46,17 +46,21 @@ func persistInstallRootOnUserPath(root string) error {
 		return fmt.Errorf("%s: %w", userPathErrorPrefix, err)
 	}
 
-	config, err := os.UserConfigDir()
-	if err != nil {
-		return fmt.Errorf("%s: 取得当前用户配置目录: %w", userPathErrorPrefix, err)
+	// 与独立 PowerShell 安装器共享本机用户锁。APPDATA 是漫游目录。
+	local := os.Getenv("LOCALAPPDATA")
+	if !filepath.IsAbs(local) {
+		return fmt.Errorf("%s: LOCALAPPDATA 必须是绝对路径", userPathErrorPrefix)
 	}
-	lockDir := filepath.Join(config, "JianManager")
+	lockDir := filepath.Join(local, "JianManager")
 	if err := os.MkdirAll(lockDir, 0o700); err != nil {
 		return fmt.Errorf("%s: 创建用户 PATH 锁目录: %w", userPathErrorPrefix, err)
 	}
 	pathLock := filepath.Join(lockDir, ".jianmanager.path.lock")
 	if err := os.Mkdir(pathLock, 0o700); err != nil {
-		return fmt.Errorf("%s: 用户 PATH 正在被其他 JianManager 操作修改，请稍后重试: %w", userPathErrorPrefix, err)
+		if os.IsExist(err) {
+			return fmt.Errorf("%s: 用户 PATH 正在被其他 JianManager 操作修改，请稍后重试: %w", userPathErrorPrefix, err)
+		}
+		return fmt.Errorf("%s: 无法取得用户 PATH 锁: %w", userPathErrorPrefix, err)
 	}
 	defer os.Remove(pathLock)
 

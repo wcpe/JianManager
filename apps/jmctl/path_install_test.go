@@ -50,7 +50,10 @@ func TestRunJmctlInstallRetriesPathWithoutReplacingFiles(t *testing.T) {
 		}
 		return nil
 	}
-	require.ErrorIs(t, runJmctlInstall(args), errPartial)
+	err := runJmctlInstall(args)
+	require.ErrorIs(t, err, errPartial)
+	require.ErrorContains(t, err, "未请求服务登记")
+	require.ErrorContains(t, err, "PATH 未更新")
 	manifest := jmctlManifestPath(req.Destination)
 	before := readInstalledFile(t, manifest)
 	require.FileExists(t, filepath.Join(req.Destination, installBinaryName("jmctl")))

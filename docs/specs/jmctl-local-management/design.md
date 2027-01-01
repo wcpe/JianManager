@@ -328,6 +328,8 @@ direct 在更新启动规格后仍需保留旧进程组，核实退出后才能�
 
 安装根工具用于整套管理，节点版本目录的 `bin/jmctl` 用于本机救援。保留未受管节点的[原同步路径](../../../internal/worker/grpc/selfupdate_ops.go)，不得指向安装根。安装成功后只把安装根幂等加入当前用户 PATH，不修改系统 PATH，也不加入节点版本目录。Windows 写入 HKCU 环境变量，Linux 写入当前用户 `~/.profile` 受管理区块。
 
+独立 CLI 安装器与部署程序在读改写 PATH 前独占创建同一用户锁目录。Windows 固定使用 `%LOCALAPPDATA%\JianManager\.jianmanager.path.lock`，Linux 使用 `$HOME/.jianmanager.path.lock`。其他进程持锁时保留已有条目，提示稍后重试。只有成功获取锁的进程负责在完成或出错后释放锁。
+
 ### 8.2 自动识别旧部署
 
 启动菜单、`jmctl status` 和 `jmctl doctor` 共用只读发现流程。先查本机部署索引与安装记录，再检查当前权限可见的服务注册路径、运行进程的可执行文件与工作目录、启动目录及约定安装位置的组件文件。`--dir` 可补查自定义目录。无需存在 `install.json` 即可提示候选，不遍历整盘，不读取凭据、节点私钥或业务数据库。

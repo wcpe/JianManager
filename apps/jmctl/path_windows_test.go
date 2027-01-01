@@ -5,6 +5,7 @@ package main
 import (
 	"crypto/rand"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -33,6 +34,79 @@ func TestNormalizeUserPathEntryRejectsPathSeparators(t *testing.T) {
 	for _, root := range []string{"C:\\JianManager;evil", "C:\\JianManager:evil"} {
 		if _, err := normalizeUserPathEntry(root); err == nil {
 			t.Fatalf("PATH separator path unexpectedly accepted: %q", root)
+		}
+	}
+}
+
+func TestWindowsPathLockRejectsConcurrentWriterAndAllowsRetry(t *testing.T) {
+	local := filepath.Join(t.TempDir(), "Local AppData")
+	t.Setenv("LOCALAPPDATA", local)
+	t.Setenv("APPDATA", t.TempDir())
+	original := filepath.Join(local, "standalone")
+	key, restore := newTestUserEnvironmentKey(t, original)
+	defer restore()
+	lock := filepath.Join(local, "JianManager", ".jianmanager.path.lock")
+	if err := os.MkdirAll(lock, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	managed := filepath.Join(t.TempDir(), "managed")
+	if err := persistInstallRootOnUserPath(managed); !errors.Is(err, os.ErrExist) {
+		t.Fatalf("独立安装器持锁时应拒绝写入，实际为 %v", err)
+	}
+	if value, _, err := key.GetStringValue(userPathValueName); err != nil || value != original {
+		t.Fatalf("冲突后原 PATH 发生变化: %q %v", value, err)
+	}
+	if err := os.Remove(lock); err != nil {
+		t.Fatalf("竞争者删除了持有方的锁: %v", err)
+	}
+	if err := persistInstallRootOnUserPath(managed); err != nil {
+		t.Fatal(err)
+	}
+	if value, _, err := key.GetStringValue(userPathValueName); err != nil || value != managed+";"+original {
+		t.Fatalf("重试后应保留两个入口: %q %v", value, err)
+	}
+	if _, err := os.Lstat(lock); !os.IsNotExist(err) {
+		t.Fatalf("重试成功后锁未释放: %v", err)
+	}
+}
+
+func TestWindowsPathLockCoversRegistryAccessAndError(t *testing.T) {
+	local := t.TempDir()
+	t.Setenv("LOCALAPPDATA", local)
+	t.Setenv("APPDATA", t.TempDir())
+	_, restore := newTestUserEnvironmentKey(t, "")
+	defer restore()
+	lock := filepath.Join(local, "JianManager", ".jianmanager.path.lock")
+	open := openUserEnvironmentKey
+	failure := errors.New("injected registry failure")
+	openUserEnvironmentKey = func(uint32) (registry.Key, error) {
+		// 在写入进程打开注册表时让第二个写入者竞争同一目录，避免依赖调度时间。
+		if err := os.Mkdir(lock, 0o700); !os.IsExist(err) {
+			t.Fatalf("打开注册表时锁未被占用: %v", err)
+		}
+		return 0, failure
+	}
+	root := filepath.Join(local, "managed")
+	if err := persistInstallRootOnUserPath(root); !errors.Is(err, failure) {
+		t.Fatalf("未保留注册表错误: %v", err)
+	}
+	openUserEnvironmentKey = open
+	if err := persistInstallRootOnUserPath(root); err != nil {
+		t.Fatalf("出错后未能重新获得锁: %v", err)
+	}
+}
+
+func TestWindowsPathLockRequiresLocalAppData(t *testing.T) {
+	t.Setenv("APPDATA", t.TempDir())
+	key, restore := newTestUserEnvironmentKey(t, "")
+	defer restore()
+	for _, value := range []string{"", "relative"} {
+		t.Setenv("LOCALAPPDATA", value)
+		if err := persistInstallRootOnUserPath(t.TempDir()); err == nil || !strings.Contains(err.Error(), "LOCALAPPDATA") {
+			t.Fatalf("LOCALAPPDATA=%q: %v", value, err)
+		}
+		if _, _, err := key.GetStringValue(userPathValueName); !errors.Is(err, registry.ErrNotExist) {
+			t.Fatalf("用户目录无效时不应写入 PATH: %v", err)
 		}
 	}
 }

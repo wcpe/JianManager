@@ -221,7 +221,11 @@ func runJmctlInstall(args []string) error {
 		}
 	}
 	if pathErr != nil {
-		return fmt.Errorf("%w: 文件已安装，服务已完成但当前用户 PATH 未更新: %v。请修复权限后重新执行 PATH 配置，或手动将安装目录加入 PATH", errPartial, pathErr)
+		serviceStatus := "未请求服务登记"
+		if o.apply {
+			serviceStatus = "服务已完成"
+		}
+		return fmt.Errorf("%w: 文件已安装，%s，但当前用户 PATH 未更新: %v。请在其他安装操作结束后重试，或手动将安装目录加入 PATH", errPartial, serviceStatus, pathErr)
 	}
 	if o.json {
 		return printJSONValue(struct {
