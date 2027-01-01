@@ -1,9 +1,13 @@
 """镜像分发的离线契约测试。运行时不访问镜像仓库或启动服务。"""
+import hashlib
+import io
+import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import tarfile
 import unittest
 
 import yaml
@@ -86,6 +90,22 @@ class ContainerDistribution(unittest.TestCase):
         self.assertIn("ENV JIANMANAGER_CONTAINER_MODE=true", cp)
         self.assertIn("go run ./scripts/embed-worker-manifest.go", cp)
 
+    def test_reject_missing_or_mismatched_image_config(self):
+        import sys
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "preview.tar"
+            tag = "jianmanager-control-plane:" + "1" * 40 + "-amd64"
+            for records in ([], [{"RepoTags": [tag], "Config": "wrong.json"}]):
+                with tarfile.open(path, "w") as archive:
+                    for name, data in (("manifest.json", json.dumps(records).encode()), ("wrong.json", b"{}")):
+                        header = tarfile.TarInfo(name)
+                        header.size = len(data)
+                        archive.addfile(header, io.BytesIO(data))
+                result = subprocess.run([sys.executable, "-B", "scripts/container/image-config.py",
+                                         str(path), "1" * 40, "amd64"], cwd=ROOT, capture_output=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(b"ValueError", result.stderr)
+
     @unittest.skipUnless(os.name == "posix" and shutil.which("bash"), "需要 Bash")
     def test_guards_reject_nonrelease_events_before_registry_access(self):
         with tempfile.TemporaryDirectory() as d:
@@ -117,7 +137,19 @@ class ContainerDistribution(unittest.TestCase):
             for exe in ("gh", "docker", "git"):
                 (base / exe).symlink_to(tool)
             for arch in ("amd64", "arm64"):
-                (base / f"images-{arch}.tar").write_bytes(b"fixture")
+                with tarfile.open(base / f"images-{arch}.tar", "w") as archive:
+                    def add(name, data):
+                        entry = tarfile.TarInfo(name)
+                        entry.size = len(data)
+                        archive.addfile(entry, io.BytesIO(data))
+                    records = []
+                    for role in TOOLS:
+                        config = f"{role}-{arch}".encode()
+                        digest = hashlib.sha256(config).hexdigest()
+                        path = f"blobs/sha256/{digest}" if arch == "amd64" else digest + ".json"
+                        add(path, config)
+                        records.append({"Config": path, "RepoTags": [f"jianmanager-{role}:{'1' * 40}-{arch}"]})
+                    add("manifest.json", json.dumps(records).encode())
             env = dict(GITHUB_ACTIONS="true", GITHUB_REPOSITORY="wcpe/JianManager", GITHUB_EVENT_NAME="push",
                        GITHUB_REF="refs/tags/v1.2.3", GITHUB_SHA="1" * 40, GH_TOKEN="test", GITHUB_ACTOR="example",
                        TMPDIR=d, PATH=d + os.pathsep + os.environ["PATH"])
@@ -141,6 +173,7 @@ class ContainerDistribution(unittest.TestCase):
 
 
 MOCK_REGISTRY = r"""#!/usr/bin/env python3
+import hashlib
 import json
 import os
 import sys
@@ -188,7 +221,9 @@ else:
         print(json.dumps(dict(os="linux", architecture=arch, config=dict(Labels=label))))
     elif args[-1] == "--raw":
         if "@" in ref:
-            config_digest = "sha256:" + ("z" if case == "different_config" else "c") * 64
+            config_digest = "sha256:" + hashlib.sha256(f"{role}-{arch}".encode()).hexdigest()
+            if case == "different_config":
+                config_digest = "sha256:" + "f" * 64
             print(json.dumps(dict(config=dict(digest=config_digest))))
         else:
             print(json.dumps(dict(manifests=entries)))

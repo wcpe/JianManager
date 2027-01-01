@@ -97,13 +97,13 @@ jobs:
           unset JIANMANAGER_JWT_SECRET
           bash scripts/container/smoke.sh "$ARCH" "$VERSION" "$GITHUB_SHA"
 
-      # 只有正式构建才保存镜像。后续发布不重建，两个原生作业必须全部成功。
-      - name: 保存已验收的本地镜像
-        if: inputs.reuse_release
+      # 普通 CI 也验证 Docker 归档，只有正式构建跨作业传递镜像。
+      - name: 保存镜像并验证三个镜像配置摘要
         run: |
           set -euo pipefail
           docker image save -o "$RUNNER_TEMP/images-$ARCH.tar" \
             jianmanager-{control-plane,worker,jm}:"$GITHUB_SHA-$ARCH"
+          python3 scripts/container/image-config.py "$RUNNER_TEMP/images-$ARCH.tar" "$GITHUB_SHA" "$ARCH"
       - if: inputs.reuse_release
         uses: actions/upload-artifact@v7
         with:

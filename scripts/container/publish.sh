@@ -15,8 +15,14 @@ test "$(gh api "repos/$repo/commits/v$version" --jq .sha)" = "$GITHUB_SHA"
 
 roles=(control-plane worker jm)
 platforms=(amd64 arm64)
+declare -A configs
 for arch in "${platforms[@]}"; do
     test -s "$dir/images-$arch.tar"
+    # containerd 的 .Id 可能指向清单，不能将其当作 config.digest。
+    verified=$(python3 scripts/container/image-config.py "$dir/images-$arch.tar" "$GITHUB_SHA" "$arch")
+    for role in "${roles[@]}"; do
+        configs[$role-$arch]=$(jq -er --arg role "$role" '.[$role]' <<<"$verified")
+    done
     docker image load --input "$dir/images-$arch.tar"
 done
 for role in "${roles[@]}"; do
@@ -72,8 +78,7 @@ retain() {
     local payload
     payload=$(docker image inspect "jianmanager-$role:$GITHUB_SHA-$arch" --format '{{index .Config.Labels "io.jianmanager.payload.sha256"}}')
     [[ $payload =~ ^[0-9a-f]{64}$ ]]
-    local expected_config
-    expected_config=$(docker image inspect "jianmanager-$role:$GITHUB_SHA-$arch" --format '{{.Id}}')
+    local expected_config=${configs[$role-$arch]}
     [[ $expected_config =~ ^sha256:[0-9a-f]{64}$ ]]
     docker buildx imagetools inspect "$image@$digest" --format '{{json .Image}}' |
         jq -e --arg arch "$arch" --arg version "$version" --arg sha "$GITHUB_SHA" --arg role "$role" --arg payload "$payload" '
@@ -116,8 +121,6 @@ for role in "${roles[@]}"; do
         docker push "$tag" | tee "$dir/$role-$arch.log"
         digest=$(sed -nE 's/.*digest: (sha256:[0-9a-f]{64}).*/\1/p' "$dir/$role-$arch.log")
         [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]]
-        expected=$(docker image inspect "$tag" --format '{{.Id}}')
-        docker buildx imagetools inspect "$image@$digest" --raw | jq -e --arg id "$expected" '.config.digest == $id' >/dev/null
         retain "$role" "$arch" "$digest"
     done
     amd64=${digests[$role-amd64]}
