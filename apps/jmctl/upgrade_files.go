@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	workerprocess "github.com/wcpe/JianManager/internal/worker/process"
 )
 
 // 回退记录只保存不可变制品信息，切换时从当前清单继承节点身份、绑定和启动策略。
@@ -162,6 +163,15 @@ func (rt upgradeRuntime) plan(ctx context.Context, t componentTarget, tool jmctl
 	}
 	if c.Role == "jmctl" {
 		return change, nil
+	}
+	if change.Changed && c.Role == "worker" && artifacts != nil {
+		dir := filepath.Join(componentDataRoot(t), "var", "servers")
+		if err := rejectInstallLinks(dir); err != nil {
+			return change, err
+		}
+		if err := workerprocess.CheckDockerUpgrade(ctx, dir); err != nil {
+			return change, err
+		}
 	}
 	if change.Changed {
 		if _, err := existingUpgradeDirectory(t, next); err != nil {

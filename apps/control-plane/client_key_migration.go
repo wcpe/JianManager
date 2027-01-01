@@ -1,9 +1,15 @@
 package main
 
 import (
+	"crypto/hkdf"
+	"crypto/hmac"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/base64"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 
@@ -56,12 +62,15 @@ func checkCredentials(db *gorm.DB, target, legacy *service.KeyEncryptor, apply b
 	if target == nil {
 		return 0, errors.New("缺少目标加密密钥")
 	}
-	return checkCredentialColumns(db, target, legacy, apply, credentialColumns)
+	return checkCredentialColumns(db, target, legacy, apply, credentialColumns, nil)
 }
 
-func checkCredentialColumns(db *gorm.DB, target, legacy *service.KeyEncryptor, apply bool, columns []credentialColumn) (int, error) {
+func checkCredentialColumns(db *gorm.DB, target, legacy *service.KeyEncryptor, apply bool, columns []credentialColumn, snapshot io.Writer) (int, error) {
 	count := 0
 	for _, col := range columns {
+		if snapshot != nil {
+			fmt.Fprintf(snapshot, "column:%s\n", col.name)
+		}
 		var last uint
 		for {
 			var rows []struct {
@@ -77,6 +86,9 @@ func checkCredentialColumns(db *gorm.DB, target, legacy *service.KeyEncryptor, a
 			}
 			for _, row := range rows {
 				last = row.ID
+				if snapshot != nil {
+					fmt.Fprintf(snapshot, "row:%d:%d:%s\n", row.ID, len(row.Ciphertext), row.Ciphertext)
+				}
 				if _, err := target.Decrypt(row.Ciphertext); err == nil {
 					continue
 				}
@@ -158,57 +170,97 @@ func preflightCredentials(db *gorm.DB, secret string, dev bool, keyFile string) 
 		return nil, "", nil
 	}
 	if has {
-		if _, err := checkCredentialColumns(db, enc, nil, false, cols); err != nil {
+		if _, err := checkCredentialColumns(db, enc, nil, false, cols, nil); err != nil {
 			return nil, "", fmt.Errorf("存量凭据无法解密，请恢复原密钥或停机备份后执行 migrate-dev-credentials: %w", err)
 		}
 	}
 	return enc, source, nil
 }
 
-func migrateDevCredentials(db *gorm.DB, secret string, apply bool) (int, error) {
-	return migrateCredentialsAt(db, secret, apply, database.MigrationTarget{})
+type migrationKeys struct {
+	target, legacy *service.KeyEncryptor
+	confirmation   []byte
 }
 
-func migrateCredentialsAt(db *gorm.DB, secret string, apply bool, dbTarget database.MigrationTarget) (int, error) {
+func prepareMigrationKeys(secret string) (migrationKeys, error) {
+	var keys migrationKeys
 	if strings.TrimSpace(secret) == "" || strings.TrimSpace(secret) == service.DevKeyEncSecretBase64 {
-		return 0, errors.New("迁移前必须显式配置独立的生产密钥 JIANMANAGER_CLIENT_KEY_ENC_SECRET")
+		return keys, errors.New("迁移前必须显式配置独立的生产密钥 JIANMANAGER_CLIENT_KEY_ENC_SECRET")
 	}
 	target, _, err := service.ResolveKeyEncryptor(secret, false, "")
 	if err != nil {
-		return 0, err
+		return keys, err
 	}
 	legacy, _, err := service.ResolveKeyEncryptor("", true, "")
 	if err != nil {
-		return 0, err
+		return keys, err
 	}
+	raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(secret))
+	if err != nil {
+		return keys, err
+	}
+	// 与读写凭据使用的密钥分离。终端只显示绑定本次快照的确认值。
+	confirm, err := hkdf.Key(sha256.New, raw, nil, "jianmanager/migrate-dev-credentials/v1", 32)
+	if err != nil {
+		return keys, err
+	}
+	return migrationKeys{target, legacy, confirm}, nil
+}
+
+func (keys migrationKeys) migrate(db *gorm.DB, dbTarget database.MigrationTarget, apply bool, expected string) (int, string, error) {
 	var count int
-	err = db.Session(&gorm.Session{Logger: logger.Discard}).Transaction(func(tx *gorm.DB) error {
-		if err := dbTarget.Verify(tx); err != nil {
+	var token string
+	opts := &sql.TxOptions{ReadOnly: !apply}
+	if dbTarget.Config.Driver == "mysql" && apply {
+		opts.Isolation = sql.LevelSerializable
+	}
+	err := db.Session(&gorm.Session{Logger: logger.Discard}).Transaction(func(tx *gorm.DB) error {
+		identity, err := dbTarget.Identity(tx)
+		if err != nil {
 			return err
 		}
 		cols, err := existingCredentialColumns(tx)
 		if err != nil || len(cols) == 0 {
 			return errors.New("无法确认旧库凭据表")
 		}
-		n, err := checkCredentialColumns(tx, target, legacy, apply, cols)
+		mac := hmac.New(sha256.New, keys.confirmation)
+		fmt.Fprintf(mac, "%s:%d:%s\n", tx.Dialector.Name(), len(identity), identity)
+		// 写事务先复核完整、有序的快照，匹配之前不更新任何一行。
+		n, err := checkCredentialColumns(tx, keys.target, keys.legacy, false, cols, mac)
 		if err != nil {
 			return err
 		}
-		if apply {
-			if _, err := checkCredentialColumns(tx, target, nil, false, cols); err != nil {
+		token = fmt.Sprintf("%s-%x", tx.Dialector.Name(), mac.Sum(nil))
+		if (apply || expected != "") && !hmac.Equal([]byte(token), []byte(expected)) {
+			return errors.New("迁移目标、凭据或密钥已变化，请重新预检并用 --target 确认")
+		}
+		if apply && n > 0 {
+			written, err := checkCredentialColumns(tx, keys.target, keys.legacy, true, cols, nil)
+			if err != nil {
+				return err
+			}
+			if written != n {
+				return errors.New("迁移期间待处理记录已变化")
+			}
+			if _, err := checkCredentialColumns(tx, keys.target, nil, false, cols, nil); err != nil {
+				return err
+			}
+			if err := dbTarget.Verify(tx); err != nil {
 				return err
 			}
 		}
 		count = n
 		return nil
-	})
+	}, opts)
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
-	return count, nil
+	return count, token, nil
 }
 
-func runCredentialMigration(args []string) error {
+func runCredentialMigration(args []string) error { return runCredentialMigrationTo(args, os.Stdout) }
+
+func runCredentialMigrationTo(args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("migrate-dev-credentials", flag.ContinueOnError)
 	configPath := fs.String("config", "", "现有生产配置文件")
 	workDir := fs.String("work-dir", "", "原服务绝对工作目录")
@@ -228,24 +280,28 @@ func runCredentialMigration(args []string) error {
 	if err != nil {
 		return err
 	}
-	if (*apply || *expected != "") && *expected != target.ID {
-		return errors.New("迁移目标不匹配，请先预检并用 --target 指定同一数据库标识")
+	if *apply && *expected == "" {
+		return errors.New("请先预检迁移目标，再用 --target 确认")
 	}
-	db, err := database.New(target.Config)
+	keys, err := prepareMigrationKeys(cfg.ClientDist.KeyEncSecret)
+	if err != nil {
+		return err
+	}
+	db, err := target.Open(*apply)
 	if err != nil {
 		return errors.New("无法连接原数据库")
 	}
 	if conn, err := db.DB(); err == nil {
 		defer conn.Close()
 	}
-	count, err := migrateCredentialsAt(db, cfg.ClientDist.KeyEncSecret, *apply, target)
+	count, token, err := keys.migrate(db, target, *apply, *expected)
 	if err != nil {
 		return err
 	}
 	if *apply {
-		fmt.Printf("已迁移并复核 %d 个凭据字段。请保留生产密钥。\n", count)
+		fmt.Fprintf(out, "已迁移并复核 %d 个凭据字段。请保留生产密钥。\n", count)
 	} else {
-		fmt.Printf("预检通过，%d 个字段待迁移。停机备份后加 --apply --target %s 执行。\n", count, target.ID)
+		fmt.Fprintf(out, "预检通过，%d 个字段待迁移。停机备份后加 --apply --target %s 执行。\n", count, token)
 	}
 	return nil
 }

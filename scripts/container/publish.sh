@@ -67,7 +67,26 @@ lookup() {
     fi
 }
 
-declare -A digests aliases
+declare -A digests aliases indexes
+written=()
+verify_tag() {
+    if ! bash scripts/verify-release-tag.sh; then
+        echo "无法继续确认远端标签，停止写入。已提交标签：${written[*]:-无}" >&2
+        exit 1
+    fi
+}
+
+# 版本的第一个索引固定后，其他别名必须直接复制这个索引，不能重新组合子清单。
+verify_alias() {
+    local ref=$1 role=$2 data
+    data=$(lookup "$ref")
+    jq -e --arg expected "${indexes[$role]}" '.digest == $expected' <<<"$data" >/dev/null || {
+        echo "镜像顶层索引与该版本不一致：$ref" >&2
+        exit 1
+    }
+    verify_manifest "$ref" "${digests[$role-amd64]}" "${digests[$role-arm64]}"
+}
+
 retain() {
     local role=$1 arch=$2 digest=$3 image="ghcr.io/wcpe/jianmanager-$1"
     [[ $digest =~ ^sha256:[a-f0-9]{64}$ ]]
@@ -103,6 +122,12 @@ for role in "${roles[@]}"; do
             digest=$(jq -er --arg arch "$arch" '.manifests[] | select(.platform.os == "linux" and .platform.architecture == $arch) | .digest' <<<"$data")
             retain "$role" "$arch" "$digest"
         done
+        index=$(jq -er '.digest' <<<"$data")
+        if [[ -n ${indexes[$role]:-} && ${indexes[$role]} != "$index" ]]; then
+            echo "不可覆盖的版本标签指向不同索引：$image" >&2
+            exit 1
+        fi
+        indexes[$role]=$index
         aliases[$role-$tag]=done
     done
     for arch in "${platforms[@]}"; do
@@ -118,7 +143,10 @@ for role in "${roles[@]}"; do
         if [[ -n ${digests[$role-$arch]:-} ]]; then continue; fi
         tag="$image:v$version-$arch"
         docker tag "jianmanager-$role:$GITHUB_SHA-$arch" "$tag"
+        verify_tag
         docker push "$tag" | tee "$dir/$role-$arch.log"
+        written+=("$tag")
+        verify_tag
         digest=$(sed -nE 's/.*digest: (sha256:[0-9a-f]{64}).*/\1/p' "$dir/$role-$arch.log")
         [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]]
         retain "$role" "$arch" "$digest"
@@ -127,9 +155,19 @@ for role in "${roles[@]}"; do
     arm64=${digests[$role-arm64]}
     for tag in "v$version" "$version"; do
         if [[ -z ${aliases[$role-$tag]:-} ]]; then
-            docker buildx imagetools create --tag "$image:$tag" "$image@$amd64" "$image@$arm64"
+            verify_tag
+            if [[ -z ${indexes[$role]:-} ]]; then
+                docker buildx imagetools create --tag "$image:$tag" "$image@$amd64" "$image@$arm64"
+                written+=("$image:$tag")
+                data=$(lookup "$image:$tag")
+                indexes[$role]=$(jq -er '.digest' <<<"$data")
+            else
+                docker buildx imagetools create --tag "$image:$tag" "$image@${indexes[$role]}"
+                written+=("$image:$tag")
+            fi
+            verify_tag
         fi
-        verify_manifest "$image:$tag" "$amd64" "$arm64"
+        verify_alias "$image:$tag" "$role"
     done
 done
 
@@ -149,21 +187,22 @@ check_latest() {
 for role in "${roles[@]}"; do
     check_latest
     image="ghcr.io/wcpe/jianmanager-$role"
-    amd64=${digests[$role-amd64]}
-    arm64=${digests[$role-arm64]}
     data=$(lookup "$image:latest")
-    if jq -e --arg a "$amd64" --arg b "$arm64" '
-        [.manifests[]?.digest] | sort == ([$a, $b] | sort)' <<<"$data" >/dev/null; then
-        verify_manifest "$image:latest" "$amd64" "$arm64"
-        updated+=("$role")
-        continue
+    if ! jq -e --arg expected "${indexes[$role]}" '.digest == $expected' <<<"$data" >/dev/null; then
+        verify_tag
+        check_latest
+        docker buildx imagetools create --tag "$image:latest" "$image@${indexes[$role]}"
+        written+=("$image:latest")
+        verify_tag
     fi
-    docker buildx imagetools create --tag "$image:latest" "$image@$amd64" "$image@$arm64"
-    verify_manifest "$image:latest" "$amd64" "$arm64"
+    verify_alias "$image:latest" "$role"
     updated+=("$role")
 done
 check_latest
 for role in "${roles[@]}"; do
-    verify_manifest "ghcr.io/wcpe/jianmanager-$role:latest" "${digests[$role-amd64]}" "${digests[$role-arm64]}"
+    for tag in "v$version" "$version" latest; do
+        verify_alias "ghcr.io/wcpe/jianmanager-$role:$tag" "$role"
+    done
 done
+verify_tag
 check_latest

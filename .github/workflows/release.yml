@@ -730,11 +730,13 @@ jobs:
             done < <(find dist -maxdepth 1 -type f -print | sort)
             echo "正式 Release 已存在且资产摘要一致，跳过覆盖。"
           else
+            bash scripts/verify-release-tag.sh
             gh release create "${TAG_NAME}" dist/* --verify-tag \
               --title "${TAG_NAME}" \
               --generate-notes \
               --repo "${GITHUB_REPOSITORY}"
           fi
+          bash scripts/verify-release-tag.sh
 
   # 发布身份相互隔离。两个 npm 作业只消费同次发行已经 smoke 通过的二进制。
   npmjs:
@@ -765,6 +767,7 @@ jobs:
         run: bash scripts/verify-release-tag.sh
       - name: 用 GitHub Actions OIDC 发布到 npmjs.org
         env:
+          GH_TOKEN: ${{ github.token }}
           JM_VERSION: ${{ needs.metadata.outputs.version }}
           JM_NPM_BOOTSTRAP: ${{ vars.NPM_TRUSTED_PUBLISHER_BOOTSTRAP || '0' }}
         run: node packages/jm-npm/scripts/build-npm-packages.js --publish --registry npmjs --packs-dir npm-packs
@@ -797,6 +800,7 @@ jobs:
         run: bash scripts/verify-release-tag.sh
       - name: 用仓库授权发布到 GitHub Packages
         env:
+          GH_TOKEN: ${{ github.token }}
           JM_VERSION: ${{ needs.metadata.outputs.version }}
           NODE_AUTH_TOKEN: ${{ github.token }}
         run: node packages/jm-npm/scripts/build-npm-packages.js --publish --registry github --packs-dir npm-packs

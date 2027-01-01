@@ -43,6 +43,20 @@ func testProductionKey(t *testing.T) (string, *service.KeyEncryptor) {
 	return key, enc
 }
 
+func migrateDevCredentials(db *gorm.DB, secret string, apply bool) (int, error) {
+	keys, err := prepareMigrationKeys(secret)
+	if err != nil {
+		return 0, err
+	}
+	target := database.MigrationTarget{}
+	n, token, err := keys.migrate(db, target, false, "")
+	if err != nil || !apply {
+		return n, err
+	}
+	n, _, err = keys.migrate(db, target, true, token)
+	return n, err
+}
+
 func TestCredentialUpgradeFromDev(t *testing.T) {
 	for _, col := range credentialColumns {
 		t.Run(col.name, func(t *testing.T) {

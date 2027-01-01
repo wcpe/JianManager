@@ -134,6 +134,7 @@ func (m *Manager) checkDockerStop(ctx context.Context, entries []os.DirEntry, e 
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
+	hintsComplete := true
 	known := make(map[string]bool)
 	verified := make(map[string]StopTargetEvidence)
 	runs := make(map[string]dockerRun)
@@ -158,9 +159,12 @@ func (m *Manager) checkDockerStop(ctx context.Context, entries []os.DirEntry, e 
 			runs[run.Container] = run
 		case entry.Name() == InstanceIndexFilename:
 			// 运行中的管理器仍有本代实例表和启动记录。离线时不能忽略损坏的旧版线索。
-			if (!entry.Type().IsRegular() || m.legacyDockerHints(known) != nil) && offline {
-				e.blockDocker("")
-				return
+			if !entry.Type().IsRegular() || m.legacyDockerHints(known) != nil {
+				hintsComplete = false
+				if offline {
+					e.blockDocker("")
+					return
+				}
 			}
 		}
 	}
@@ -182,6 +186,11 @@ func (m *Manager) checkDockerStop(ctx context.Context, entries []os.DirEntry, e 
 	list, err := listDockerStopContainers(ctx, cli)
 	if err != nil {
 		// 该节点从未登记过 Docker，且宿主未安装或当前账户无权使用引擎。
+		if !offline && hintsComplete && len(known) == 0 && localDockerEndpoint(host) && errdefs.IsInvalidArgument(err) {
+			if engine, ok := cli.(engineClient); ok && m.legacyEngineUnrelated(ctx, engine) {
+				return
+			}
+		}
 		if len(known) == 0 && (client.IsErrConnectionFailed(err) || errors.Is(err, os.ErrPermission) || errors.Is(err, os.ErrNotExist)) {
 			return
 		}

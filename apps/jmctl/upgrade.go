@@ -256,6 +256,12 @@ func (o upgradeOptions) run(ctx context.Context, rt upgradeRuntime) (upgradeResu
 	if last := m.LastOperation; last != nil && last.Phase == "partial" {
 		result.Warning += " " + upgradeGapNotice(last.ID, last.AffectedWorker, last.DaemonGaps)
 	}
+	for _, t := range targets {
+		if t.Role == "worker" {
+			result.Warning += " 若节点管理 Docker 实例，升级前请确认宿主 Engine API 不低于 1.40。旧引擎只允许核对无关容器，发现管理记录或无法确认归属时仍会阻止停机。"
+			break
+		}
+	}
 	var changes []upgradeChange
 	for _, t := range targets {
 		change, err := rt.plan(ctx, t, tool.Component, artifacts, kind)

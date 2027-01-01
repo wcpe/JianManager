@@ -576,7 +576,9 @@ docker compose logs --tail 50 worker-01
 
 ### 升级与独立 CLI
 
-管理 Docker 实例的 Worker 需要宿主 Docker Engine API 1.40 或更高版本。升级前在该节点使用服务账户运行 `docker version --format '{{.Server.APIVersion}}'`，检查服务端 API 和套接字权限。版本过低时先升级宿主引擎，再核对节点的 Docker 可用性和受管容器。独立进程和 daemon 实例不依赖 Docker。
+管理 Docker 实例的 Worker 需要宿主 Docker Engine API 1.40 或更高版本。升级前在该节点使用服务账户运行 `docker version --format '{{.Server.APIVersion}}'`，检查服务端 API 和套接字权限。版本过低时先升级宿主引擎，再核对节点的 Docker 可用性和受管容器。有受管容器记录时，`jmctl upgrade --dry-run` 会从原工作目录检查本机引擎。若无法核实或版本过低，先处理引擎再切换程序。不要用远程端点代替本机预检。
+
+只运行普通进程或 daemon 的节点无需另装 Docker。本机旧引擎的 API 在 1.24 至 1.39 之间、节点没有受管记录时，Worker 只读核对容器清单。确认无关后可继续停机。发现旧名称、管理标签、关联挂载或不完整清单时仍会阻止停机，请先核对容器归属。
 
 先安排维护窗口并备份数据，确认游戏已保存退出。预构建部署改为目标 `JM_IMAGE_TAG` 后运行 `docker compose pull`，本机构建部署切到目标源码后运行 `docker compose build`。再执行 `docker compose up -d` 和 `docker compose ps`，核对登录、节点身份、隧道和日志。切换镜像不会撤销已执行的数据库迁移。
 
@@ -588,14 +590,14 @@ docker compose logs --tail 50 worker-01
 
 1. 停止旧服务并完整备份数据库、数据卷、密钥及原有配置，准备可恢复的隔离副本。先用隔离副本确认恢复流程。旧开发密钥公开过，迁移后应轮换相关外部凭据。
 2. 通过密钥管理器生成并保存独立的 32 字节随机密钥，用 Base64 形式经 `JIANMANAGER_CLIENT_KEY_ENC_SECRET` 注入新配置，此后每次启动都需提供同一值。不要在命令行、日志或提交中写入实际密钥。
-3. 选定新版本的 Compose 文件和镜像，沿用旧项目名与数据卷并确认服务均已停止。先运行第一条预检，核对需要迁移的字段数量。确认备份有效后才执行第二条。原生程序可运行 `control-plane migrate-dev-credentials --config FILE`，同样需要生产模式和原数据库。SQLite 路径为相对路径时，两次命令都必须增加 `--work-dir DIR`，DIR 是原服务工作目录的绝对路径。支持现有磁盘库的普通路径、`file:` URI 和查询参数。确认配置、环境覆盖和卷映射都指向原库，记录预检输出中的目标标识，用它替换下方的 `TARGET_ID`。目标标识只用于复核地址，无法判断同一路径的数据库是否已被替换。
+3. 选定新版本的 Compose 文件和镜像，沿用旧项目名与数据卷并确认服务均已停止。先运行第一条预检，核对需要迁移的字段数量。确认备份有效后才执行第二条。原生程序可运行 `control-plane migrate-dev-credentials --config FILE`，同样需要生产模式和原数据库。SQLite 路径为相对路径时，两次命令都必须增加 `--work-dir DIR`，DIR 是原服务工作目录的绝对路径。支持现有磁盘库的普通路径、`file:` URI 和查询参数。确认配置、环境覆盖和卷映射都指向原库，记录预检输出中的目标标识，用它替换下方的 `TARGET_ID`。标识同时绑定数据库身份、当前凭据记录和目标密钥。SQLite 核对文件身份，MySQL 核对服务端身份和库名。预检和写入必须使用同一数据卷、同一组凭据和同一密钥。换卷、恢复备份、增删或改动凭据、改变密钥后，请重新预检再决定是否写入。
 
 ```sh
 docker compose run --rm --no-deps control-plane migrate-dev-credentials --config configs/control-plane.yml
 docker compose run --rm --no-deps control-plane migrate-dev-credentials --config configs/control-plane.yml --apply --target TARGET_ID
 ```
 
-预检不会修改凭据。执行时仅重新加密使用旧开发密钥的字段，已使用目标密钥的字段保持不变。无法解密或写入时整个事务回滚。再次预检应显示零个待迁移字段。启动面板并核对对象存储、客户端密钥、助手及 MCP，再启动节点并确认连接。回退时一起恢复备份中的库、配置与原密钥。
+预检以只读方式打开 SQLite，不切换日志模式。写入时在同一事务内重新计算确认标识，有变化会在首条更新之前拒绝。成功改写后旧标识失效。执行时仅重新加密使用旧开发密钥的字段，已使用目标密钥的字段保持不变。无法解密或写入时整个事务回滚。再次预检应显示零个待迁移字段。启动面板并核对对象存储、客户端密钥、助手及 MCP，再启动节点并确认连接。回退时一起恢复备份中的库、配置与原密钥。
 
 ### 独立 CLI 镜像
 

@@ -134,7 +134,11 @@ class DistributionContract(unittest.TestCase):
             write = "gh release create" if job == "release" else "--publish"
             self.assertIn("scripts/verify-release-tag", runs)
             self.assertLess(runs.index("scripts/verify-release-tag"), runs.index(write))
-        self.assertIn("--verify-tag", str(self.jobs["release"]))
+        release = self.jobs["release"]["steps"][-1]["run"]
+        self.assertIn("--verify-tag", release)
+        self.assertGreaterEqual(release.count("bash scripts/verify-release-tag.sh"), 3)
+        for job in ("npmjs", "github-npm"):
+            self.assertIn("GH_TOKEN", self.jobs[job]["steps"][-1]["env"])
 
     def test_release_reuses_matching_assets_and_rejects_mutation(self):
         commands = "\n".join(step.get("run", "") for step in self.jobs["release"]["steps"])

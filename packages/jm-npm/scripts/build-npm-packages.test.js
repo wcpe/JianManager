@@ -102,6 +102,32 @@ test("两个入口从同一个发行目录制包，分包名称与实际制品�
   assert.deepEqual(loaded.map(item => item.name), packed.map(item => item.name))
   const manifestPath = path.join(opts.output, "packs", "manifest.json")
   const manifest = JSON.parse(fs.readFileSync(manifestPath))
+  // 模拟恢复后重算了外部清单，不能让新摘要掩盖错包、错误平台或混入的候选版。
+  const { gunzipSync, gzipSync } = require("node:zlib")
+  const mutate = (index, oldText, newText) => {
+    const file = packed[index].file
+    const original = fs.readFileSync(file)
+    const content = gunzipSync(original)
+    const pos = content.indexOf(oldText)
+    assert.ok(pos >= 0)
+    assert.equal(oldText.length, newText.length)
+    content.write(newText, pos)
+    const archive = gzipSync(content)
+    const row = { ...manifest[index], size: archive.length,
+      integrity: "sha512-" + createHash("sha512").update(archive).digest("base64") }
+    const changed = manifest.slice()
+    changed[index] = row
+    fs.writeFileSync(file, archive)
+    fs.writeFileSync(manifestPath, JSON.stringify(changed))
+    try { assert.throws(() => loadPackedPackages(path.dirname(file), version)) }
+    finally { fs.writeFileSync(file, original) }
+  }
+  mutate(0, '"version": "1.2.3"', '"version": "1.2.4"')
+  mutate(0, '"linux"', '"win32"')
+  mutate(0, 'jm-cli[1.2.3]', 'jm-cli[1.2.4]')
+  mutate(0, '@wcpe/jm-linux-x64', '@wcpe/jm-linux-x86')
+  mutate(7, '"@wcpe/jm-linux-x64": "1.2.3"', '"@wcpe/jm-linux-x64": "1.2.4"')
+  mutate(7, '#!/usr/bin/env node', '#!/usr/bin/env ruby')
   manifest[0].file = "wrong.tgz"
   fs.writeFileSync(manifestPath, JSON.stringify(manifest))
   assert.throws(() => loadPackedPackages(path.join(opts.output, "packs"), version), /格式无效/)
@@ -399,4 +425,23 @@ test("首个平台包缺少可信回执时停止所有后续写入", async () =>
     return pkg.integrity
   }, async pkg => uploaded.add(pkg), async () => {}), /missing provenance/)
   assert.deepEqual([...uploaded], [packs[0]])
+})
+
+test("远端标签在首个分包上传后改指，终止其余写入", async () => {
+  const list = ["jm-linux-x64", "jm-linux-arm64", "jm"].map(n => ({ name: "@wcpe/" + n, version, integrity: n }))
+  const written = new Set()
+  const checkTag = () => { if (written.size) throw Error("标签已变化") }
+  await assert.rejects(publishAll(list, async pkg => written.has(pkg) ? pkg.integrity : null,
+    async pkg => written.add(pkg), async () => {}, checkTag), /标签已变化/)
+  assert.deepEqual([...written], [list[0]])
+})
+
+test("平台程序必须与正式发行文件一一对应", () => {
+  const { verifyReleasePrograms } = require("./build-npm-packages.js")
+  const packs = [{ name: "@wcpe/jm" }, { name: "@wcpe/jm-win32-x64", programSHA256: "a".repeat(64) }]
+  const asset = { name: "jm-windows-amd64.exe", digest: "sha256:" + "a".repeat(64) }
+  verifyReleasePrograms(packs, [asset])
+  for (const assets of [[], [asset, asset], [{ ...asset, digest: "sha256:" + "b".repeat(64) }]]) {
+    assert.throws(() => verifyReleasePrograms(packs, assets), /正式 Release/)
+  }
 })

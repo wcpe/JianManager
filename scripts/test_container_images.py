@@ -155,7 +155,10 @@ class ContainerDistribution(unittest.TestCase):
             env = dict(GITHUB_ACTIONS="true", GITHUB_REPOSITORY="wcpe/JianManager", GITHUB_EVENT_NAME="push",
                        GITHUB_REF="refs/tags/v1.2.3", GITHUB_SHA="1" * 40, GH_TOKEN="test", GITHUB_ACTOR="example",
                        TMPDIR=d, PATH=d + os.pathsep + os.environ["PATH"])
-            for case, ok, pushes, tags in (("switch", False, 6, 7), ("new", True, 6, 9), ("buildx_new", True, 6, 9),
+            for case, ok, pushes, tags in (("retag", False, 1, 0),
+                                           ("split", False, 0, 0), ("stale_index", True, 0, 3),
+                                           ("bad_copy", False, 0, 1),
+                                           ("switch", False, 6, 7), ("new", True, 6, 9), ("buildx_new", True, 6, 9),
                                            ("buildx_partial", True, 0, 3), ("rerun", True, 0, 0),
                                            ("wrong_ref", False, 0, 0), ("ambiguous", False, 0, 0),
                                            ("conflict", False, 0, 0), ("stale", True, 0, 0),
@@ -187,16 +190,26 @@ tool = Path(exe).name
 if tool == "git" or tool == "gh" and "commits" in args[1]:
     print(sha)
 elif tool == "gh":
-    if "releases/latest" in args[1]:
+    if "git/ref/tags/" in args[1]:
+        moved = case == "retag" and "push" in (Path(os.environ["TMPDIR"]) / "calls").read_text()
+        print("commit", "2"*40 if moved else sha)
+    elif "releases/latest" in args[1]:
         switched = case == "switch" and (Path(os.environ["TMPDIR"]) / "calls").read_text().count("create") >= 7
         print("v1.2.4" if case == "stale" or switched else "v1.2.3")
     else:
         print(json.dumps(dict(tag_name="v1.2.3", draft=False, prerelease=False)))
 else:
     assert tool == "docker"
+    def copied(ref):
+        return Path(os.environ["TMPDIR"]) / (case + "-" + ref.split("/")[-1])
     if args[0] in ("login", "tag") or args[:2] == ["image", "load"]:
         sys.exit(0)
     if args[:3] == ["buildx", "imagetools", "create"] or args[0] == "push":
+        if args[0] != "push":
+            target = args[4]
+            if target.endswith((":latest", ":1.2.3")):
+                assert len(args) == 6 and args[5].endswith("@sha256:" + "f"*64), "必须复用顶层索引"
+            copied(target).write_text("ok")
         with (Path(os.environ["TMPDIR"]) / "calls").open("a") as f:
             print("push" if args[0] == "push" else "create", file=f)
         if args[0] == "push":
@@ -231,6 +244,13 @@ else:
         else:
             print(json.dumps(dict(manifests=entries)))
     elif args[-1] == "{{json .Manifest}}":
+        if copied(ref).exists():
+            index = "e" if case=="bad_copy" else "f"
+            print(json.dumps(dict(digest="sha256:"+index*64, manifests=entries)))
+            sys.exit(0)
+        if case=="split" and ref.endswith(":1.2.3") or case in ("stale_index","bad_copy") and ref.endswith(":latest"):
+            print(json.dumps(dict(digest="sha256:"+"e"*64, manifests=entries)))
+            sys.exit(0)
         if case == "inaccessible":
             sys.exit("permission denied")
         if case == "buildx_new" or case == "buildx_partial" and ref.endswith(":1.2.3"):
@@ -239,7 +259,7 @@ else:
             sys.exit("ERROR: " + ref + "-other: not found")
         if case == "ambiguous":
             sys.exit("ERROR: failed to authorize\nERROR: " + ref + ": not found")
-        if case in ("new", "switch") or case == "partial" and ref.endswith(":1.2.3"):
+        if case in ("new", "switch", "retag") or case == "partial" and ref.endswith(":1.2.3"):
             sys.exit("manifest unknown")
         if case == "blob_404" and ref.endswith(":1.2.3"):
             sys.exit("config blob sha256:missing: 404 Not Found")

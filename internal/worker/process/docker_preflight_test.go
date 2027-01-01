@@ -301,3 +301,65 @@ func TestDockerRunWriteFailurePreventsLaunch(t *testing.T) {
 	require.NoError(t, d.Close())
 	require.NoError(t, fake.attachConn.Close())
 }
+
+func TestOldEngineStopPreflight(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		known, ok  bool
+	}{
+		{"empty", "[]", false, true},
+		{"unrelated", "[{\"Id\":\"abc\",\"Names\":[\"/other\"],\"Labels\":{},\"Mounts\":[]}]", false, true},
+		{"legacy name", "[{\"Id\":\"abc\",\"Names\":[\"/" + containerNamePrefix + "old\"],\"Labels\":{},\"Mounts\":[]}]", false, false},
+		{"managed label", "[{\"Id\":\"abc\",\"Names\":[\"/unknown\"],\"Labels\":{\"" + containerManagedLabelKey + "\":\"" + containerManagedLabelValue + "\"},\"Mounts\":[]}]", false, false},
+		{"unreadable", "[{", false, false},
+		{"incomplete", "[{}]", false, false},
+		{"unknown", "null", false, false},
+		{"registered", "[]", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "direct.log"), []byte("test"), 0600))
+			manager := NewManager(dir)
+			if tc.known {
+				require.NoError(t, manager.saveDockerRun("server-a", "prior"))
+			}
+			engine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet && r.Method != http.MethodHead {
+					t.Error("预检不能写容器")
+				}
+				if r.URL.Path == "/_ping" {
+					w.Header().Set("API-Version", "1.39")
+					return
+				}
+				if strings.HasSuffix(r.URL.Path, "/version") {
+					_, _ = w.Write([]byte("{\"ApiVersion\":\"1.39\"}"))
+					return
+				}
+				if r.URL.Path != "/v1.39/containers/json" {
+					http.Error(w, "client too new", 400)
+					return
+				}
+				if r.URL.Query().Get("all") != "1" {
+					t.Error("必须包含已停止容器")
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer engine.Close()
+			t.Setenv("DOCKER_HOST", "tcp://"+engine.Listener.Addr().String())
+			for _, k := range []string{"DOCKER_CERT_PATH", "DOCKER_TLS_VERIFY", "DOCKER_API_VERSION"} {
+				t.Setenv(k, "")
+			}
+			if tc.known {
+				require.ErrorContains(t, CheckDockerUpgrade(t.Context(), dir), "1.40")
+			} else {
+				require.NoError(t, CheckDockerUpgrade(t.Context(), dir))
+			}
+			e := manager.SnapshotStop(t.Context())
+			require.Equal(t, tc.ok, e.LoadKnown)
+			if tc.ok {
+				require.Empty(t, EvaluateStopPreflight(e).Blockers)
+			}
+		})
+	}
+}
