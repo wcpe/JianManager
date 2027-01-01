@@ -367,6 +367,10 @@ func (v *inboxView) releases() error {
 					state = "not_started"
 				}
 				at := s.UpdatedAt
+				// 暂停或失败的旧批次也可能保留成功的磁盘步骤，不能据此推断运行状态。
+				if s.Name == "activate" && s.State == model.DeliveryStepSucceeded && b.State != model.DeliveryBatchSucceeded && b.JarLockID == "" {
+					state = "unconfirmed"
+				}
 				if s.Name == "activate" && (it.State == historicalReadback || it.State == deliverySuperseded) {
 					state = "skipped"
 				}

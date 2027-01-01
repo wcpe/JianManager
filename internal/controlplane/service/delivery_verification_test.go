@@ -206,3 +206,26 @@ func TestVerifiedPipelineDoesNotExposeTask(t *testing.T) {
 	require.NoError(t, e)
 	require.Empty(t, out.Items)
 }
+
+func TestPausedActivationRequiresEvidence(t *testing.T) {
+	db := testdb.New(t)
+	scope := InboxScope{Access: &UserAccess{UserID: 5, IsPlatformAdmin: true}, Auth: NewAuthzService(db)}
+	feed := NewNotificationFeedService(db, NewNotificationService(db), NewAlertService(db))
+	i := model.Instance{Name: "sample", UUID: uuid.NewString(), Tags: `["environment:test"]`}
+	require.NoError(t, db.Create(&i).Error)
+	b := model.DeliveryBatch{UUID: uuid.NewString(), CreatedBy: 5, State: model.DeliveryBatchPaused}
+	require.NoError(t, db.Create(&b).Error)
+	target := model.DeliveryTarget{BatchID: b.ID, TargetID: i.ID, State: model.DeliveryTargetStateActivated}
+	require.NoError(t, db.Create(&target).Error)
+	step := model.DeliveryStep{TargetID: target.ID, Name: "activate", State: model.DeliveryStepSucceeded, Receipt: "disk_written_pending_restart:1"}
+	require.NoError(t, db.Create(&step).Error)
+	for _, want := range []string{"unconfirmed", "failed"} {
+		r, e := feed.Inbox(t.Context(), scope, InboxFilter{View: "pipelines"})
+		require.NoError(t, e)
+		require.Len(t, r.Items, 1)
+		require.Equal(t, "paused", r.Items[0].State)
+		require.Len(t, r.Items[0].Steps, 1)
+		require.Equal(t, want, r.Items[0].Steps[0].State)
+		require.NoError(t, db.Model(&step).Update("state", model.DeliveryStepFailed).Error)
+	}
+}
