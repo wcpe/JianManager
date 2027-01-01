@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/moby/moby/client"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -13,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/moby/moby/client"
 	psproc "github.com/shirou/gopsutil/v4/process"
 
 	"github.com/wcpe/JianManager/internal/worker/daemon"
@@ -75,10 +75,11 @@ type OrphanFinding struct {
 	InstanceUUID string
 	// WorkDir 孤儿的工作目录（direct 孤儿的主标识）。
 	WorkDir string
-	// PIDs 相关进程 PID（docker 残留为空，改用 ContainerName）。
+	// PIDs 相关进程 PID（Docker 残留为空，操作时使用完整容器 ID）。
 	PIDs []int
 	// ContainerName docker 残留的容器名（其余为空）。
 	ContainerName string
+	containerID   string
 	// ContainerRunning docker 残留容器是否仍处于 running（F13：running 容器 auto 档更保守）。
 	ContainerRunning bool
 	// ManagedLabel docker 残留容器是否带本平台受管标签（归属复核证据N5）。
@@ -104,6 +105,7 @@ type ScannedProcess struct {
 
 // ManagedContainer 本平台受管容器快照（供 docker 残留扫描；可由测试注入）。
 type ManagedContainer struct {
+	ID      string
 	UUID    string
 	Name    string // jianmanager-<uuid>
 	Running bool
@@ -161,7 +163,7 @@ type OrphanScanner struct {
 	// 以下为可注入桩：nil=真实现，测试注入以免真枚举进程/真连 Docker。
 	listProcesses   func() ([]ScannedProcess, error)
 	listContainers  func(ctx context.Context) ([]ManagedContainer, error)
-	removeContainer func(ctx context.Context, name string) error
+	removeContainer func(ctx context.Context, id string) error
 	pidAlive        func(pid int) bool
 
 	// unmatchedSeen 是「不像运行时的目录内进程」审计去重集合（key="<uuid>/<pid>"）：
@@ -186,7 +188,7 @@ func NewOrphanScanner(mgr *Manager, interval time.Duration, policy OrphanDispose
 		autoAdopt:       DefaultOrphanAutoAdopt,
 		listProcesses:   defaultListProcesses,
 		listContainers:  listManagedContainers,
-		removeContainer: removeManagedContainer,
+		removeContainer: mgr.removeManagedContainer,
 		pidAlive:        daemon.IsPIDAlive,
 	}
 }
@@ -671,6 +673,7 @@ func (s *OrphanScanner) scanDockerLeftovers(ctx context.Context) []OrphanFinding
 			Kind:              OrphanKindDockerLeftover,
 			InstanceUUID:      c.UUID,
 			ContainerName:     c.Name,
+			containerID:       c.ID,
 			ContainerRunning:  c.Running,
 			ManagedLabel:      c.ManagedLabel,
 			LabelInstanceUUID: c.LabelInstanceUUID,
@@ -727,7 +730,7 @@ func (s *OrphanScanner) handleDockerLeftover(ctx context.Context, finding *Orpha
 				false, "docker 残留归属复核不通过，拒绝删除")
 			return
 		}
-		if err := s.removeContainer(ctx, finding.ContainerName); err != nil {
+		if err := s.removeContainer(ctx, finding.containerID); err != nil {
 			slog.Warn("运行期扫描处置 docker 残留失败", "container", finding.ContainerName, "error", err)
 		} else {
 			finding.Disposed = true
@@ -1079,14 +1082,9 @@ func listManagedContainers(ctx context.Context) ([]ManagedContainer, error) {
 		return nil, err
 	}
 	defer cli.Close()
-	containers, err := cli.ContainerList(ctx, client.ContainerListOptions{All: true})
+	containers, err := dockerInventory(ctx, cli)
 	if err != nil {
 		return nil, err
-	}
-	if len(containers) > maxScannedContainers {
-		slog.Warn("docker 残留扫描：容器数超过单轮上限，仅枚举前 N 个（降级）",
-			"total", len(containers), "limit", maxScannedContainers)
-		containers = containers[:maxScannedContainers]
 	}
 	out := make([]ManagedContainer, 0, len(containers))
 	for _, c := range containers {
@@ -1097,6 +1095,7 @@ func listManagedContainers(ctx context.Context) ([]ManagedContainer, error) {
 				continue
 			}
 			out = append(out, ManagedContainer{
+				ID:      c.ID,
 				UUID:    uuid,
 				Name:    trimmed,
 				Running: strings.EqualFold(string(c.State), "running"),
@@ -1109,25 +1108,54 @@ func listManagedContainers(ctx context.Context) ([]ManagedContainer, error) {
 	return out, nil
 }
 
-// removeManagedContainer 强制删除指定容器。
-func removeManagedContainer(ctx context.Context, name string) error {
+// 清理时只接受扫描到的完整 ID，再次检查引擎、标签、退出状态和实例登记。
+// 同名替代容器不属于这轮扫描，检查后若并发重启，由引擎拒绝非强制删除。
+func (m *Manager) removeManagedContainer(ctx context.Context, id string) error {
+	if id == "" {
+		return errDockerBinding
+	}
 	cli, err := dockerClientFromEnv()
 	if err != nil {
 		return err
 	}
 	defer cli.Close()
-	containers, err := cli.ContainerList(ctx, client.ContainerListOptions{All: true})
+	disk, list, proof, err := m.verifiedInventory(ctx, cli, "")
 	if err != nil {
 		return err
 	}
-	for _, c := range containers {
-		for _, n := range c.Names {
-			if strings.TrimPrefix(n, "/") == name {
-				return cli.ContainerRemove(ctx, c.ID, client.ContainerRemoveOptions{Force: true})
-			}
-		}
+	if disk.saved == "" {
+		return errDockerUnbound
 	}
-	return nil
+	for _, c := range list {
+		if c.ID != id {
+			continue
+		}
+		uuid := c.Labels[containerInstanceLabelKey]
+		if uuid == "" || !dockerTargetName(c, uuid) || c.Labels[containerWorkerLabelKey] != disk.owner ||
+			c.Labels[containerManagedLabelKey] != containerManagedLabelValue || (c.State != "created" && c.State != "exited") {
+			return errDockerBinding
+		}
+		info, err := cli.ContainerInspect(ctx, id)
+		run := dockerRun{Instance: uuid, Container: id, Owner: disk.owner}
+		if err != nil || !run.stopped(info) {
+			return errDockerBinding
+		}
+		if err := m.recheckDockerEngine(ctx, cli, proof); err != nil {
+			return err
+		}
+		if m.instanceKnown(uuid) {
+			return errDockerBinding
+		}
+		if err := cli.ContainerRemove(ctx, id, client.ContainerRemoveOptions{}); err != nil {
+			return err
+		}
+		if err := m.recheckDockerEngine(ctx, cli, proof); err != nil {
+			return err
+		}
+		m.forgetExitedDockerRun(id, proof)
+		return nil
+	}
+	return errDockerBinding
 }
 
 // containerUUID 从容器名解析实例 UUID；非本平台容器返回 false。

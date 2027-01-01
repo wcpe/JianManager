@@ -46,37 +46,12 @@ func CheckUpgradeBinding(ctx context.Context, dir string, check UpgradeEngineChe
 		return "", err
 	}
 	manager := NewManager(dir)
-	owner, err := manager.dockerOwner()
+	evidence, err := manager.dockerEvidence(entries, false)
 	if err != nil {
 		return "", err
 	}
-	known := make(map[string]bool)
-	var runProof string
-	for _, entry := range entries {
-		if strings.HasSuffix(entry.Name(), dockerRunSuffix) {
-			run, ok := manager.readDockerRun(entry, owner)
-			if !ok {
-				return "", errors.New("Docker 容器记录、节点归属或引擎端点不一致")
-			}
-			if run.Proof != "" {
-				if runProof != "" && runProof != run.Proof {
-					return "", errDockerBinding
-				}
-				runProof = run.Proof
-			}
-			known[run.Instance] = true
-		}
-		if entry.Name() == InstanceIndexFilename {
-			if !entry.Type().IsRegular() || manager.legacyDockerHints(known, false) != nil {
-				return "", errors.New("无法核对节点 Docker 实例清单")
-			}
-		}
-	}
-	saved, err := manager.readDockerBinding()
-	if err != nil {
-		return "", err
-	}
-	if len(known) == 0 && check.Expected == "" && saved == "" {
+	saved := evidence.saved
+	if !evidence.present() && check.Expected == "" {
 		if check.LegacyID != "" {
 			return "", errors.New("当前节点没有 Docker 实例记录，不能指定引擎身份")
 		}
@@ -101,11 +76,12 @@ func CheckUpgradeBinding(ctx context.Context, dir string, check UpgradeEngineChe
 	if saved == "" && check.LegacyID == "" && !(check.Commit && check.Expected != "") {
 		return "", errDockerUnbound
 	}
-	proof, err := manager.dockerBinding(probe, cli, check.LegacyID)
+	id, err := evidence.verify(probe, cli, check.LegacyID)
 	if err != nil {
 		return "", err
 	}
-	if saved != "" && saved != proof || check.Expected != "" && check.Expected != proof || runProof != "" && runProof != proof {
+	proof := dockerProof(evidence.owner, id)
+	if check.Expected != "" && check.Expected != proof {
 		return "", errDockerBinding
 	}
 	if check.Commit && saved == "" {

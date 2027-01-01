@@ -2096,7 +2096,7 @@ proxy:
 
 **开发**: `go run ./apps/control-plane --dev` + `pnpm --filter control-plane-web dev`（FR-283 pnpm workspace）
 **生产**: 多节点部署，Control Plane 一个 + Worker Node 多个
-面板、离线迁移与旧部署导入共用 SQLite 位置解析。普通文件名沿用已有驱动参数语义，SQLite 原生打开模式只对显式 `file:` URI 生效。Docker 节点身份同时关联实例目录、本机端点和守护进程 ID。容器启动记录与长期绑定独立保存。旧部署导入时先核验源身份并按正式目标目录计算绑定，备份保留原始记录。
+面板、离线迁移与旧部署导入共用 SQLite 位置解析。普通文件名沿用已有驱动参数语义，SQLite 原生打开模式只对显式 `file:` URI 生效。Docker 节点身份同时关联实例目录、本机端点和守护进程 ID。容器启动记录与长期绑定独立保存。启动、停机、目录删除、世界备份、心跳取证及残留清理共用原引擎和运行记录的核验逻辑，容器改名不能作为已退出的证明。Worker 重启后通过实例快照区分首次启动前失败的实例和需要人工确认的旧部署。旧部署导入时先核验源身份并按正式目标目录计算绑定，备份保留原始记录。
 
 **Docker**: `Dockerfile.control-plane` + `Dockerfile.worker` + `docker-compose.yml`
 

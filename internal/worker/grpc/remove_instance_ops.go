@@ -73,6 +73,9 @@ func (s *Server) RemoveInstance(ctx context.Context, req *workerpb.RemoveInstanc
 		resp.WorkDirSkipped = true
 		resp.SkipReason = fmt.Sprintf("工作目录 %s 不在托管区 (%s) 内，未删除", workDir, s.root.ServersDir())
 	default:
+		if err := s.manager.VerifyDockerWorkDir(ctx, req.InstanceUuid, workDir); err != nil {
+			return &workerpb.RemoveInstanceResponse{Success: false, Error: fmt.Sprintf("无法核对 Docker 工作目录占用，已保留文件: %v", err)}, nil
+		}
 		if err := removeInstanceWorkDir(workDir); err != nil {
 			return &workerpb.RemoveInstanceResponse{Success: false, Error: fmt.Sprintf("删除工作目录失败: %v", err)}, nil
 		}

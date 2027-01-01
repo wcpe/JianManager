@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -47,6 +48,8 @@ type InstanceEntry struct {
 	WorkDir string `json:"workDir,omitempty"`
 	// ProcessType 说明启动方式（direct/daemon/docker/rcon），排查时先看这个。
 	ProcessType string `json:"processType,omitempty"`
+	// 仅新节点无引擎绑定且无运行回执时写入。缺省值不能解除历史节点的身份核实要求。
+	DockerNeverStarted bool `json:"dockerNeverStarted,omitempty"`
 	// ServerPort / QueryPort 非零时一并带上，方便直接连服或做端口冲突排查。
 	ServerPort int `json:"serverPort,omitempty"`
 	QueryPort  int `json:"queryPort,omitempty"`
@@ -163,6 +166,31 @@ func (m *Manager) WriteInstanceIndex(dir string) error {
 	idx := m.buildInstanceIndexLocked()
 	m.mu.RUnlock()
 
+	m.indexFileMu.Lock()
+	defer m.indexFileMu.Unlock()
+	if dir == m.pidDir {
+		saved, err := m.readDockerBinding()
+		if err != nil {
+			return err
+		}
+		if saved == "" {
+			if err := m.checkUnboundIndex(); err != nil {
+				return err
+			}
+			entries, err := os.ReadDir(dir)
+			if err != nil && !os.IsNotExist(err) {
+				return err
+			}
+			if !slices.ContainsFunc(entries, func(entry os.DirEntry) bool { return strings.HasSuffix(entry.Name(), dockerRunSuffix) }) {
+				for i, r := range idx.Instances {
+					if r.ProcessType == string(ProcessTypeDocker) && r.PID == 0 && (r.State == string(StateStopped) || r.State == string(StateCrashed)) {
+						idx.Instances[i].DockerNeverStarted = true
+					}
+				}
+			}
+		}
+	}
+
 	data, err := json.MarshalIndent(idx, "", "  ")
 	if err != nil {
 		return fmt.Errorf("序列化实例清单失败: %w", err)
@@ -198,19 +226,6 @@ func (m *Manager) WriteInstanceIndex(dir string) error {
 	}
 
 	target := filepath.Join(dir, InstanceIndexFilename)
-	m.indexFileMu.Lock()
-	defer m.indexFileMu.Unlock()
-	if dir == m.pidDir {
-		saved, err := m.readDockerBinding()
-		if err != nil {
-			return err
-		}
-		if saved == "" {
-			if err := m.checkUnboundIndex(); err != nil {
-				return err
-			}
-		}
-	}
 	if err := os.Rename(tmpName, target); err != nil {
 		return fmt.Errorf("替换清单失败: %w", err)
 	}

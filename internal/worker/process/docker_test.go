@@ -31,6 +31,7 @@ type fakeDockerClient struct {
 
 	images []imagetypes.Summary
 
+	onCreate     func()
 	createName   string
 	createConfig *containertypes.Config
 	createHost   *containertypes.HostConfig
@@ -76,13 +77,16 @@ func (f *fakeDockerClient) ImagePull(_ context.Context, ref string, _ client.Ima
 }
 
 func (f *fakeDockerClient) ContainerList(_ context.Context, _ client.ContainerListOptions) ([]containertypes.Summary, error) {
-	return nil, nil
+	return []containertypes.Summary{}, nil
 }
 
 func (f *fakeDockerClient) ContainerCreate(_ context.Context, opts client.ContainerCreateOptions) (client.ContainerCreateResult, error) {
 	name, config, hostConfig := opts.Name, opts.Config, opts.HostConfig
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.onCreate != nil {
+		f.onCreate()
+	}
 	f.createName = name
 	f.createConfig = config
 	f.createHost = hostConfig
@@ -530,6 +534,14 @@ func (f *dockerReceiptClient) ContainerInspect(ctx context.Context, id string) (
 		f.failedReads--
 		return containertypes.InspectResponse{}, errors.New("first check unavailable")
 	}
+	if id == "old-container" && len(f.items) > 0 {
+		c := f.items[0]
+		return containertypes.InspectResponse{ID: c.ID, Name: c.Names[0],
+			Config:     &containertypes.Config{Labels: c.Labels},
+			State:      &containertypes.State{Status: c.State},
+			HostConfig: &containertypes.HostConfig{RestartPolicy: containertypes.RestartPolicy{Name: containertypes.RestartPolicyDisabled}},
+		}, nil
+	}
 	if f.uncertain || id != "fakecontainerid0001" {
 		return containertypes.InspectResponse{}, errors.New("no reply")
 	}
@@ -537,7 +549,7 @@ func (f *dockerReceiptClient) ContainerInspect(ctx context.Context, id string) (
 }
 
 func (f *dockerReceiptClient) ContainerList(context.Context, client.ContainerListOptions) ([]containertypes.Summary, error) {
-	return f.items, nil
+	return append([]containertypes.Summary{}, f.items...), nil
 }
 
 func (f *dockerReceiptClient) ContainerRemove(ctx context.Context, id string, opts client.ContainerRemoveOptions) error {

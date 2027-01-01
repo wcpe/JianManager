@@ -207,7 +207,14 @@ jmctl upgrade worker --dir DIR --name NAME --docker-engine-id ENGINE_ID --dry-ru
 jmctl upgrade worker --dir DIR --name NAME --docker-engine-id ENGINE_ID --expected-plan HASH
 ```
 
-若有停机影响，仍需按预览结果确认。首次核对仅适用于指定的单个旧节点，不能覆盖现有绑定或改变中断待办的引擎。登记后常规升级不再填写该参数。普通节点无需提供 Docker ID。遇到清单重复字段、未知状态或引擎不一致时，应先核对原服务与实例记录，不能将异常清单视为空载。
+如果已是当前版本，或者在线停机预览因历史节点缺少绑定而受阻，可以先只确认引擎。此操作不会下载制品、切换程序或启停服务。仍须从原 Worker 的连接环境核实 ID，并在相同环境中执行以下命令。用第一条返回的 `fingerprint` 替换第二条的 `HASH`。
+
+```text
+jmctl upgrade worker --dir DIR --name NAME --bind-only --docker-engine-id ENGINE_ID --dry-run
+jmctl upgrade worker --dir DIR --name NAME --bind-only --docker-engine-id ENGINE_ID --expected-plan HASH
+```
+
+确认完成后重新预览原操作。普通同版升级若传入 `--docker-engine-id` 也会核实并登记，不会重装程序。若有停机影响，仍需按预览结果确认。首次核对仅适用于指定的单个旧节点，不能覆盖现有绑定或改变中断待办的引擎。登记后常规升级不再填写该参数。普通节点无需提供 Docker ID。遇到清单重复字段、未知状态或引擎不一致时，应先核对原服务与实例记录，不能将异常清单视为空载。
 
 面板停机命令失去应答时，先检查服务状态。若原代仍在运行，请等待系统服务管理器完成操作。工具提示需确认时，执行 `jmctl rollback --dir DIR --dry-run` 查看当前计划，核实系统不再有待执行的停机请求，再按提示使用 `--expected-plan`。不要反复发送停止命令。
 
@@ -249,7 +256,9 @@ jmctl restore --dir DIR --from SNAPSHOT
 3. 确认后执行 `jmctl import --dir OLD --destination NEW --yes --apply`，保留预览所用的来源参数。这里的 `--apply` 只注册手动启动的服务。省略它时需另行注册。
 4. 核对新目录中的私有备份及 `jmctl status --dir NEW`，再启动并验证账号、身份和连接。旧工作目录保留防重复导入标记。失败时按回执核对两边服务，切勿同时运行新旧两套。
 
-旧节点有 Docker 记录时，请在原 Worker 的本机连接环境中核对引擎，确认相关容器已停止并完成清理。仅当旧节点缺少绑定时，按[升级与回退](#升级与回退)核实原守护进程 ID，在预览、执行和续办时都加 `--docker-engine-id ENGINE_ID`。已绑定的节点即使清单为空，也需要原引擎可用。换用其他守护进程、遗留运行记录或容器归属不明都会阻止导入。离线解除托管遇到未绑定的旧节点时，请先按单节点升级步骤核实身份。
+旧节点有 Docker 记录时，请在原 Worker 的本机连接环境中核对引擎，确认相关容器已停止并完成清理。仅当旧节点缺少绑定时，按[升级与回退](#升级与回退)核实原守护进程 ID，在预览、执行和续办时都加 `--docker-engine-id ENGINE_ID`。已绑定的节点即使清单为空，也需要原引擎可用。换用其他守护进程、遗留运行记录或容器归属不明都会阻止导入。在线停机或离线解除托管遇到未绑定的旧节点时，请先按单节点确认步骤核实身份。
+
+容器改名后，原容器可能仍在读写存档。操作受阻时请先在原引擎按完整容器 ID、实例标签及挂载目录核对运行状态，确认容器已安全退出后再重试。不要手工删除节点绑定、运行记录或清单来解除阻断。
 
 导入保留原目录和备份中的引擎绑定与实例清单。在新目录按正式路径重新计算引擎绑定，仅移除已核实结束、没有实例 ID 和启动类型的历史条目。普通 SQLite 路径如 `demo.db?mode=memory` 按旧版磁盘库导入。文件 URI 和带自定义驱动选项的数据库需单独迁移。
 

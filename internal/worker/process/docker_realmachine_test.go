@@ -83,6 +83,24 @@ func TestDockerRealMachine_Lifecycle(t *testing.T) {
 	require.NoError(t, err)
 	require.NotEmpty(t, proof)
 
+	// 临时改名，模拟旧 Worker 已退出、业务容器仍在运行。整个过程只操作刚创建的容器 ID。
+	engine := d.cli.(engineClient)
+	_, err = engine.ContainerRename(t.Context(), d.containerID, client.ContainerRenameOptions{NewName: uuid + "-moved"})
+	require.NoError(t, err)
+	reloaded := NewManager(mgr.pidDir)
+	require.Error(t, reloaded.VerifyDockerWorkDir(t.Context(), uuid, workDir))
+	require.Error(t, VerifyOfflineDocker(t.Context(), mgr.pidDir))
+	reloaded.instances[uuid] = &Instance{UUID: uuid, State: StateStopped, WorkDir: workDir, processType: ProcessTypeDocker}
+	_, release, err := reloaded.BeginWorldBackup(t.Context(), uuid)
+	if release != nil {
+		release()
+	}
+	require.ErrorIs(t, err, ErrWorldBackupNotStopped)
+	require.Error(t, reloaded.Remove(uuid))
+	require.Error(t, reloaded.checkDockerTarget(t.Context(), engine, uuid, workDir, proof, true))
+	_, err = engine.ContainerRename(t.Context(), d.containerID, client.ContainerRenameOptions{NewName: d.containerName()})
+	require.NoError(t, err)
+
 	// 容器主进程在宿主上应有真实 PID。
 	require.Greater(t, d.GetPID(), 0, "应能取到容器主进程宿主 PID")
 
@@ -110,6 +128,8 @@ func TestDockerRealMachine_Lifecycle(t *testing.T) {
 	stopped, err := VerifyUpgradeEngine(t.Context(), mgr.pidDir, "")
 	require.NoError(t, err)
 	require.Equal(t, proof, stopped, "容器退出后重新预检仍能确认原引擎")
+	require.NoError(t, reloaded.VerifyDockerWorkDir(t.Context(), uuid, workDir))
+	require.NoError(t, VerifyOfflineDocker(t.Context(), mgr.pidDir))
 }
 
 // TestDockerRealMachine_ResourceLimits 真机验证：CPU / 内存限额真实写入 Docker HostConfig，

@@ -1,7 +1,6 @@
 package process
 
 import (
-	"context"
 	"fmt"
 	"path/filepath"
 	"time"
@@ -29,7 +28,8 @@ type InstanceEvidence struct {
 	// ContainerRunning docker 容器在跑（docker 模式）。
 	ContainerRunning bool
 	// Detail 证据摘要（供 CP statusReason）。
-	Detail string
+	Detail       string
+	inconclusive bool
 }
 
 // ProbeInstanceEvidence 返回一批实例的进程侧证据（③）。
@@ -40,7 +40,9 @@ func (m *Manager) ProbeInstanceEvidence(uuids []string) []InstanceEvidence {
 		if uuid == "" {
 			continue
 		}
-		out = append(out, m.probeOneEvidence(uuid))
+		if ev := m.probeOneEvidence(uuid); !ev.inconclusive {
+			out = append(out, ev)
+		}
 	}
 	return out
 }
@@ -90,7 +92,17 @@ func (m *Manager) probeOneEvidence(uuid string) InstanceEvidence {
 		if ev2, ok := m.probeDaemonEvidence(uuid, pidDir); ok {
 			return ev2
 		}
-		running, _ := dockerContainerRunning(context.Background(), containerNamePrefix+uuid)
+		running, err := m.dockerContainerRunning(uuid)
+		if err != nil {
+			// 没有登记、PID 或任何 Docker 痕迹时沿用缺失实例的应答。
+			// 若还有绑定、运行记录或清单损坏，则保留未知状态给面板宽限处理。
+			if disk, readErr := m.operationEvidence(); readErr == nil && !disk.present() {
+				return ev
+			}
+			ev.inconclusive = true
+			ev.Detail = dockerStopUnknown
+			return ev
+		}
 		ev.ContainerRunning = running
 		ev.Running = running
 		if running {
@@ -128,7 +140,12 @@ func (m *Manager) probeOneEvidence(uuid string) InstanceEvidence {
 		base.Detail = evidenceDetail(base)
 		return base
 	case ProcessTypeDocker:
-		running, _ := dockerContainerRunning(context.Background(), containerNamePrefix+uuid)
+		running, err := m.dockerContainerRunning(uuid)
+		if err != nil {
+			ev.inconclusive = true
+			ev.Detail = dockerStopUnknown
+			return ev
+		}
 		ev.ContainerRunning = running
 		ev.Running = running
 		if running {

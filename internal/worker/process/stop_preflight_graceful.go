@@ -73,7 +73,7 @@ func inspectManagedProcess(ctx context.Context, strategy IProcessCommand, target
 
 func inspectManagedDocker(ctx context.Context, d *dockerStrategy, target *StopTargetEvidence) bool {
 	d.mu.Lock()
-	cli, id, state := d.cli, d.containerID, d.state
+	cli, id, state, proof := d.cli, d.containerID, d.state, d.engineProof
 	attached := d.attach != nil && d.attach.Conn != nil && !d.closed
 	d.mu.Unlock()
 	if target.Active && (state != StateRunning || !attached || id == "" || cli == nil) {
@@ -94,6 +94,9 @@ func inspectManagedDocker(ctx context.Context, d *dockerStrategy, target *StopTa
 	ref := id
 	if ref == "" {
 		ref = d.containerName()
+	}
+	if proof != "" && d.mgr.recheckDockerEngine(ctx, cli, proof) != nil {
+		return false
 	}
 	info, err := cli.ContainerInspect(ctx, ref)
 	if id == "" && errdefs.IsNotFound(err) && ctx.Err() == nil {

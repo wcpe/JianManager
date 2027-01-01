@@ -83,6 +83,9 @@ func DecodeInstanceIndex(raw []byte, legacyImport bool) (InstanceIndex, error) {
 		default:
 			return InstanceIndex{}, errInvalidInstanceIndex
 		}
+		if inst.DockerNeverStarted && (inst.ProcessType != string(ProcessTypeDocker) || inst.PID != 0 || state != StateStopped && state != StateCrashed) {
+			return InstanceIndex{}, errInvalidInstanceIndex
+		}
 		if legacyImport && inst.UUID == "" && inst.ProcessType == "" && (state == StateStopped || state == StateCrashed) {
 			continue
 		}

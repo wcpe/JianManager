@@ -41,7 +41,7 @@ func usage() {
   jmctl self-update [--check] [--version vX.Y.Z] [--source DIR] [--json]
     仅更新一键安装的独立轻量版，受管部署请用 upgrade。
   jmctl upgrade|update|rollback [cp|worker] [--dir DIR] [--name NAME] [--dry-run]
-  jmctl upgrade worker --name NAME --docker-engine-id ID  首次核实旧节点的实际引擎
+  jmctl upgrade worker --name NAME --docker-engine-id ID [--bind-only]  核实旧节点的引擎，可仅登记身份
     升级可指定 --source DIR 或 --version VERSION，回滚使用本地保留版本。
   jmctl import --dir OLD [--destination DIR] [--source DIR] [--docker-engine-id ID] [--yes] [--apply]
   jmctl backup [list] [--dir DIR] [--output DIR]    含敏感数据，仅限本机保管

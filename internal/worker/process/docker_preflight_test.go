@@ -150,8 +150,8 @@ func TestDockerPreflightRechecksOriginalID(t *testing.T) {
 		case strings.HasSuffix(r.URL.Path, "/containers/json"):
 			// 改名后不在名称过滤结果里，仍须按完整 ID 查证。
 			query := r.URL.Query()
-			if query.Get("all") != "1" || query.Get("limit") == "" || query.Get("filters") == "" {
-				t.Errorf("未限定容器扫描范围: %s", r.URL)
+			if query.Get("all") != "1" || query.Get("limit") == "" || query.Get("filters") != "" {
+				t.Errorf("容器清单缺少上限或忽略了改名与挂载: %s", r.URL)
 			}
 			_, _ = w.Write([]byte("[]"))
 		case strings.HasSuffix(r.URL.Path, "/containers/"+id+"/json"):
@@ -201,7 +201,7 @@ func TestDockerPreflightRenamedLegacyContainer(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(root, InstanceIndexFilename), raw, 0600))
 	fakePreflightDocker(t, func(w http.ResponseWriter, r *http.Request) {
 		list := []containertypes.Summary{}
-		if strings.Contains(r.URL.Query().Get("filters"), containerManagedLabelKey) {
+		if r.URL.Query().Get("filters") == "" {
 			list = append(list, containertypes.Summary{
 				ID: "renamed", Names: []string{"/renamed"}, State: "running",
 				Labels: map[string]string{containerManagedLabelKey: containerManagedLabelValue, containerInstanceLabelKey: "one"},
@@ -316,9 +316,9 @@ func TestDockerRunWriteFailurePreventsLaunch(t *testing.T) {
 	require.Error(t, NewManager(root).saveDockerRun("", "", ""))
 	// 先完成身份登记，单独模拟容器创建后的记录落盘失败。
 	seedDockerBinding(t, NewManager(root), newFakeDockerClient())
-	// 以同名目录模拟落盘被拒。
-	require.NoError(t, os.Mkdir(filepath.Join(root, dockerRunName("fakecontainerid0001")), 0700))
+	// 预检通过后再以同名目录模拟落盘被拒，避免只测到历史记录检查。
 	fake := newFakeDockerClient()
+	fake.onCreate = func() { require.NoError(t, os.Mkdir(filepath.Join(root, dockerRunName("fakecontainerid0001")), 0700)) }
 	d := newDockerStrategyWithFake(NewManager(root), CommandSpec{UUID: "server-a", Image: "example"}, fake)
 	require.ErrorContains(t, d.Start(t.Context()), "记录容器启动信息失败")
 	require.False(t, fake.started)

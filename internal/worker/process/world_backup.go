@@ -7,8 +7,6 @@ import (
 	"path/filepath"
 	"sync"
 
-	"github.com/containerd/errdefs"
-	containertypes "github.com/moby/moby/api/types/container"
 	psproc "github.com/shirou/gopsutil/v4/process"
 
 	"github.com/wcpe/JianManager/internal/worker/daemon"
@@ -97,16 +95,7 @@ func (m *Manager) CheckWorldBackupStopped(ctx context.Context, uuid string) erro
 			return ErrWorldBackupNotStopped
 		}
 		defer cli.Close()
-		info, err := cli.ContainerInspect(ctx, containerNamePrefix+uuid)
-		if errdefs.IsNotFound(err) {
-			return nil
-		}
-		// 空策略也可能来自不完整的检查结果，只有明确禁用自动重启才可采集。
-		if err != nil || info.HostConfig == nil || info.HostConfig.RestartPolicy.Name != containertypes.RestartPolicyDisabled {
-			return ErrWorldBackupNotStopped
-		}
-		state := info.State
-		if state == nil || state.Running || state.Restarting || state.Paused || state.Dead || state.Pid != 0 || (state.Status != "exited" && state.Status != "created") {
+		if err := m.checkDockerTarget(ctx, cli, uuid, dir, "", false); err != nil {
 			return ErrWorldBackupNotStopped
 		}
 		return nil

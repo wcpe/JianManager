@@ -144,7 +144,7 @@ func (rt upgradeRuntime) plan(ctx context.Context, t componentTarget, tool jmctl
 		if cmp, ok := compareReleaseVersions(c.Version, change.next.Version); ok && cmp > 0 {
 			return change, errors.New("目标版本低于已安装版本，请核对 rollback 备份")
 		}
-	} else if c.PreviousVersion != nil {
+	} else if kind != "binding" && c.PreviousVersion != nil {
 		change.next = *c.PreviousVersion
 		if err := change.next.validate(c.Role); err != nil {
 			return change, err
@@ -173,13 +173,16 @@ func (rt upgradeRuntime) plan(ctx context.Context, t componentTarget, tool jmctl
 	if c.Role == "jmctl" {
 		return change, nil
 	}
-	if change.Changed && c.Role == "worker" && artifacts != nil {
+	if c.Role == "worker" && (change.Changed && artifacts != nil || legacyID != "") {
 		endpoint, err := verifyUpgradeEngine(ctx, t, "", legacyID, false)
 		if err != nil {
 			return change, err
 		}
 		change.DockerEndpoint = endpoint
 		change.confirmLegacyEngine = legacyID != ""
+		if !change.Changed && legacyID != "" {
+			change.ResumeStep = "核实并登记原 Docker 引擎，保留当前版本和运行状态"
+		}
 	}
 	if change.Changed {
 		if _, err := existingUpgradeDirectory(t, next); err != nil {

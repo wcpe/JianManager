@@ -83,9 +83,9 @@ func (m *Manager) saveDockerRun(uuid, id, proof string) error {
 }
 
 // 成功运行或可能已经运行过的容器，只有持久绑定可用后才能移除最后一份身份凭据。
-func (m *Manager) forgetExitedDockerRun(id string) {
+func (m *Manager) forgetExitedDockerRun(id, proof string) {
 	saved, err := m.readDockerBinding()
-	if err != nil || saved == "" {
+	if err != nil || saved == "" || saved != proof {
 		return
 	}
 	m.forgetDockerRun(id)
