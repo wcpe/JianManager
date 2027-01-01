@@ -85,11 +85,6 @@ func ResolveKeyEncryptor(secretB64 string, devMode bool, keyFilePath string) (en
 // 旧的 dev_mode 数据使用源码内置密钥，切到生产后若直接生成新密钥，存量凭据会永久无法解密。
 // existingEncryptedData 由装配层根据业务表只读探测得到，探测失败应阻止启动。
 func ResolveKeyEncryptorWithExistingData(secretB64 string, devMode bool, keyFilePath string, existingEncryptedData bool) (enc *KeyEncryptor, source string, err error) {
-	if existingEncryptedData && !devMode {
-		if _, statErr := os.Lstat(keyFilePath); errors.Is(statErr, os.ErrNotExist) {
-			return nil, "", fmt.Errorf("%w: %s", ErrExistingEncryptedDataWithoutKey, keyFilePath)
-		}
-	}
 	if strings.TrimSpace(secretB64) != "" {
 		e, perr := newKeyEncryptor(secretB64)
 		if perr != nil {
@@ -105,7 +100,19 @@ func ResolveKeyEncryptorWithExistingData(secretB64 string, devMode bool, keyFile
 		}
 		return e, KeyEncSourceDev, nil
 	}
-	// 生产态：自动生成或读取持久化密钥。失败时返回错误给装配层记录原因，但仍由装配层降级不崩。
+	// 已有数据时只允许读取原密钥，不能因为文件缺失或并发删除而重新生成。
+	if existingEncryptedData {
+		data, err := os.ReadFile(keyFilePath)
+		if err != nil {
+			return nil, "", fmt.Errorf("%w: %w", ErrExistingEncryptedDataWithoutKey, err)
+		}
+		e, err := newKeyEncryptor(strings.TrimSpace(string(data)))
+		if err != nil {
+			return nil, "", err
+		}
+		return e, KeyEncSourceGenerated, nil
+	}
+	// 无存量凭据的生产环境允许自动生成密钥。
 	e, gerr := loadOrGenerateKeyEncryptor(keyFilePath)
 	if gerr != nil {
 		return nil, "", gerr

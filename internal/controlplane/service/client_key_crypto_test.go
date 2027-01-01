@@ -134,10 +134,19 @@ func TestResolveKeyEncryptor_ExistingDataRequiresPersistedKey(t *testing.T) {
 	require.ErrorIs(t, statErr, os.ErrNotExist)
 }
 
-func TestResolveKeyEncryptor_ExistingDataDoesNotAcceptNewEnvKey(t *testing.T) {
+func TestResolveKeyEncryptor_ExistingDataUsesOriginalEnvironmentKey(t *testing.T) {
 	path := keyEncFilePath(t)
-	_, _, err := ResolveKeyEncryptorWithExistingData("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=", false, path, true)
-	require.ErrorIs(t, err, ErrExistingEncryptedDataWithoutKey)
+	key := randSecretB64(t)
+	first, _, err := ResolveKeyEncryptor(key, false, path)
+	require.NoError(t, err)
+	encrypted, err := first.Encrypt("fixture")
+	require.NoError(t, err)
+	restart, source, err := ResolveKeyEncryptorWithExistingData(key, false, path, true)
+	require.NoError(t, err)
+	require.Equal(t, KeyEncSourceEnv, source)
+	value, err := restart.Decrypt(encrypted)
+	require.NoError(t, err)
+	require.Equal(t, "fixture", value)
 	require.NoFileExists(t, path)
 }
 
