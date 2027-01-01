@@ -13,11 +13,12 @@
 | GET `/gitops/conflicts` | 必填 `batchId`、可选 `state`（`open` 或 `resolved`） | 200 `{items:Conflict[],total:number}` |
 | POST `/gitops/conflicts/:id/resolve` | `{revision:number,decision:'git'\|'legacy'\|'instance'\|'target'\|'manual',content?:string}` | 200 `Conflict` |
 | GET `/gitops/drift` | 可选 `instanceId,state,environment,cursor` | 200 `{items:DriftItem[],nextCursor:string\|null}` |
+| POST `/gitops/managed-files/:instanceId/adopt` | `batchId`、`entryId`、`sourceCommit`，变更基准时另附四项原值 | 200 `ManagedFile` |
 | POST `/gitops/drift/:instanceId/sample` | 无 | 200 `{instanceId:number}` |
 
 `instance_git` 必须指定当前提交、环境和有权限的实例。根据 JM 实例名和仓库中的实例声明校验配置目录。预览、确认和接管分别重新核对身份。原始仓库路径保留在 `repoPath`，运行目录下的相对路径保留在 `targetPath`。后端和代理分开核对可采样路径。代理仅在显式请求时读取 `velocity.toml`。
 
-同一仓库绑定下，仅当 `instance_git` 的环境、实例、目标路径、仓库路径及正文摘要均与已接管记录一致时，才可用新提交的确认批次原位更新版本。接管记录保留原编号。旧采样随版本切换失效。手动采样、漂移列表与发布校验均优先使用同一条共享受管记录。
+同一仓库绑定下，`instance_git` 的环境、实例、目标路径与仓库路径须与原记录一致。相同摘要可用已确认的新批次续接。摘要改变时仅允许 test、dev 逐项显式更新。单文件接管接口须额外提交原记录编号 `previousId`、条目 `previousEntryId`、提交 `previousCommit` 和摘要 `previousHash`，且现场原始摘要仍与旧期望一致。缺项或过期时拒绝更新。接管记录保留原编号。旧采样随版本切换失效。手动采样、漂移列表与发布校验均优先使用同一条共享受管记录。
 
 `topology_git` 要求显式指定环境，只读取该环境的拓扑文件。禁止指定实例、旧层、类型或采集批次，保留敏感检查和确认时的提交复核。确认只更新工作区，不发布。
 

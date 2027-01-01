@@ -12,8 +12,8 @@ import { Panel } from '@jianmanager/ui/components/panel'
 import { StatusBadge } from '@jianmanager/ui/components/status-badge'
 import DangerConfirm from '@/components/views/common/DangerConfirm'
 import { usePermissionsStore } from '@/stores/permissions'
-import { managedFileErrorCode, useAdoptManagedFile, useManagedFiles, useReleaseManagedFile, type ManagedFile } from '@/api/gitOpsManagedFiles'
-import { useImportPreview } from '@/api/gitOpsImport'
+import { managedFileErrorCode, managedUpdateUncertain, useAdoptManagedFile, useManagedFiles, useReleaseManagedFile, type ManagedFile } from '@/api/gitOpsManagedFiles'
+import { useImportPreview, type ImportEntry } from '@/api/gitOpsImport'
 import { ImportAlert, ImportHash, ImportTime } from './ImportDetails'
 
 interface ManagedFilesPanelProps {
@@ -43,7 +43,10 @@ export default function ManagedFilesPanel({ batchId, instanceId }: ManagedFilesP
     setBuilding(false)
     update(query, { replace: true })
   }
-  const [confirming, setConfirming] = useState<ManagedFile | null>(null)
+  const [confirming, setConfirming] = useState<{
+    instanceId: number; path: string; batchId: number; entryId: number
+    sourceCommit: string; expectedHash: string; previous?: ManagedFile
+  } | null>(null)
   const [releasing, setReleasing] = useState<ManagedFile | null>(null)
   const id = Number(draftInstance)
   const validId = /^[1-9]\d{0,9}$/.test(draftInstance) && id <= 0xffffffff
@@ -60,6 +63,21 @@ export default function ManagedFilesPanel({ batchId, instanceId }: ManagedFilesP
   const candidates = batch?.sourceType === 'plugin_git' ? [] : batch?.entries.filter(entry => entry.instanceId === id && entry.selected && entry.state === 'confirmed' && batch.sourceCommit && entry.sourceHash) ?? []
   const batchCommit = batch?.sourceCommit ?? ''
   const busy = adopt.isPending || release.isPending || create.isPending
+
+  function candidateAction(entry: ImportEntry) {
+    if (!batch || !canWrite) return <StatusBadge level="neutral" label={t('gitOpsImport.managedReadOnly')} />
+    const current = all.find(file => file.instanceId === id && file.path === entry.targetPath)
+    const previous = current && current.expectedHash !== entry.sourceHash ? current : undefined
+    const canRefresh = !previous || (batch.sourceType === 'instance_git' && batch.state === 'confirmed' &&
+      (batch.environment === 'test' || batch.environment === 'dev') && previous.environment === batch.environment &&
+      previous.repoPath === entry.repoPath && previous.sourceId === batch.sourceId &&
+      previous.bindingRevision === batch.bindingRevision && previous.batchId < batch.id && previous.sourceCommit !== batchCommit)
+    return <Button size="sm" disabled={busy || batchCommit.length !== 40 || !files.isSuccess || files.isFetching || !canRefresh}
+      onClick={() => setConfirming({ instanceId: id, path: entry.targetPath, batchId: batch.id, entryId: entry.id,
+        sourceCommit: batchCommit, expectedHash: entry.sourceHash, previous })}>
+      {t(previous ? 'gitOpsImport.refreshBaseline' : 'gitOpsImport.adopt')}
+    </Button>
+  }
 
   return (
     <Panel title={t('gitOpsImport.managedTitle')} icon={<FileCheck2 className="size-4" aria-hidden />} bodyClassName="space-y-3"
@@ -80,7 +98,9 @@ export default function ManagedFilesPanel({ batchId, instanceId }: ManagedFilesP
         {!canReadInstances && <ImportAlert error="FORBIDDEN" />}
       </div>
       {!canWrite && <p className="text-xs text-muted-foreground">{t('gitOpsImport.managedReadOnly')}</p>}
-      {error && <ImportAlert error={managedFileErrorCode(error)} />}
+      {managedUpdateUncertain(adopt.error)
+        ? <p role="alert" className="text-sm text-warning-ink">{t('gitOpsImport.refreshUncertain')}</p>
+        : error && <ImportAlert error={managedFileErrorCode(error)} />}
       {!draftInstance && <EmptyState icon={<FileCheck2 />} title={t('gitRelease.chooseInstance')} description={t('gitRelease.chooseInstanceHint')} />}
       {validId && all.length > 0 && <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-3">
         <Input placeholder={t('gitRelease.findFiles')} aria-label={t('gitRelease.findFiles')} className="min-w-36 flex-1 sm:max-w-sm"
@@ -103,10 +123,7 @@ export default function ManagedFilesPanel({ batchId, instanceId }: ManagedFilesP
           <ul className="divide-y rounded-md border">
             {candidates.map(entry => <li key={entry.id} className="flex flex-wrap items-center justify-between gap-2 p-2 text-xs">
               <div className="min-w-0"><code className="block break-all text-foreground">{entry.targetPath}</code><code className="break-all text-muted-foreground">{entry.repoPath}</code></div>
-              {canWrite ? <Button size="sm" disabled={busy || batchCommit.length !== 40} onClick={() => setConfirming({
-                id: 0, instanceId: id, path: entry.targetPath, environment: '', repoPath: entry.repoPath, batchId: batch.id, entryId: entry.id,
-                sourceId: 1, bindingRevision: 0, sourceCommit: batchCommit, sourceTree: batch.sourceTree, expectedHash: entry.sourceHash, createdBy: 0, createdAt: '',
-              })}>{t('gitOpsImport.adopt')}</Button> : <StatusBadge level="neutral" label={t('gitOpsImport.managedReadOnly')} />}
+              {candidateAction(entry)}
             </li>)}
           </ul>
         </div>
@@ -117,10 +134,16 @@ export default function ManagedFilesPanel({ batchId, instanceId }: ManagedFilesP
         onConfirm={() => create.mutate({ path: 'manifests', body: {
           targetIds: [id], environment: first.environment, sourceCommit: first.sourceCommit, expectedRevision: first.bindingRevision,
         } }, { onSuccess: result => navigate('/gitops/manifests/' + result.id), onSettled: () => setBuilding(false) })} />}
-      {confirming && <DangerConfirm open scope="group" title={t('gitOpsImport.adoptConfirmTitle')} description={t('gitOpsImport.adoptConfirmHint', { path: confirming.path })}
-        confirmLabel={t('gitOpsImport.adoptConfirm')} pending={adopt.isPending} onCancel={() => setConfirming(null)} onConfirm={() => adopt.mutate({
-          instanceId: confirming.instanceId, batchId: confirming.batchId, entryId: confirming.entryId, sourceCommit: confirming.sourceCommit,
-        }, { onSettled: () => setConfirming(null) })} />}
+      {confirming && confirming.instanceId === id && confirming.batchId === batch?.id && <DangerConfirm open scope="group"
+        title={t(confirming.previous ? 'gitOpsImport.refreshBaseline' : 'gitOpsImport.adoptConfirmTitle')}
+        description={confirming.previous ? t('gitOpsImport.refreshBaselineHint', {
+          path: confirming.path, id, from: confirming.previous.sourceCommit.slice(0, 12), to: confirming.sourceCommit.slice(0, 12),
+          before: confirming.previous.expectedHash.slice(0, 12), after: confirming.expectedHash.slice(0, 12),
+        }) : t('gitOpsImport.adoptConfirmHint', { path: confirming.path })}
+        confirmLabel={t(confirming.previous ? 'gitOpsImport.confirmBaseline' : 'gitOpsImport.adoptConfirm')}
+        pending={adopt.isPending} onCancel={() => setConfirming(null)} onConfirm={() => adopt.mutate(confirming, {
+          onSettled: () => setConfirming(null),
+        })} />}
       {releasing && <DangerConfirm open scope="group" title={t('gitOpsImport.releaseConfirmTitle')} description={t('gitOpsImport.releaseConfirmHint', { path: releasing.path })}
         confirmLabel={t('gitOpsImport.releaseConfirm')} pending={release.isPending} onCancel={() => setReleasing(null)} onConfirm={() => release.mutate({ instanceId: releasing.instanceId, id: releasing.id }, { onSettled: () => setReleasing(null) })} />}
     </Panel>

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
@@ -430,4 +431,18 @@ func TestGitOpsImportConflictAccess(t *testing.T) {
 	// 无任何实例或旧层的纯配置源预览，不应额外要求实例权限。
 	w = f.request(t, f.member, "POST", "/imports/preview", gin.H{"sourceType": "flat_git", "sourceId": src.ID, "revision": src.Commit, "environment": "test", "type": "lobby"}, 200)
 	require.Contains(t, w.Body.String(), "environments/test/types/lobby/server.properties")
+}
+
+func TestManagedBaselineRequiresWriteAndCompleteInput(t *testing.T) {
+	f := newImportRouteFixture(t)
+	path := "/managed-files/" + itoa(f.own) + "/adopt"
+	body := gin.H{"batchId": 1, "entryId": 1, "sourceCommit": strings.Repeat("a", 40), "previousId": 1, "previousEntryId": 1, "previousCommit": strings.Repeat("b", 40), "previousHash": strings.Repeat("c", 64)}
+	f.request(t, f.member, "POST", path, body, http.StatusForbidden)
+	for _, name := range []string{"previousId", "previousEntryId", "previousCommit", "previousHash"} {
+		v := body[name]
+		delete(body, name)
+		f.request(t, f.admin, "POST", path, body, http.StatusBadRequest)
+		body[name] = v
+	}
+	require.Zero(t, f.worker.calls.Load())
 }
