@@ -8244,7 +8244,7 @@
     "instance": "Select and bind instance",
     "instanceHint": "Select an existing instance or back up the old server and stop its process and supervisor before import. Use in-place management. Verify the directory, server JAR, Java and port. Keep only one supervisor.",
     "import": "Import existing server",
-    "binding": "Only stopped instances with no existing environment or platform labels can be bound. Check the role first. Set Velocity to proxy in instance details. Review existing labels before proceeding.",
+    "binding": "Only stopped instances with no existing environment or platform labels can be bound. Import only backends with server.properties. For Velocity select a proxy already registered in JM. Review existing labels before proceeding.",
     "bind": "Bind and keep stopped",
     "environment": "Environment",
     "platform": "Platform",

@@ -182,7 +182,7 @@ const INSTANCE_SEED_OVERRIDES: MockInstance[] = [
     serverPort: 25565,
     autoStart: false,
     autoRestart: true,
-    tags: '["env:prod","survival","region:r1","zone:z1"]',
+    tags: '["env:test","survival","region:r1","zone:z1"]',
     createdAt: '2026-01-01T00:00:00Z',
   },
   {
@@ -205,7 +205,7 @@ const INSTANCE_SEED_OVERRIDES: MockInstance[] = [
     serverPort: 25577,
     autoStart: true,
     autoRestart: true,
-    tags: '["env:prod","region:r1","zone:z1"]',
+    tags: '["env:test","region:r1","zone:z1"]',
     createdAt: '2026-01-02T00:00:00Z',
   },
   {

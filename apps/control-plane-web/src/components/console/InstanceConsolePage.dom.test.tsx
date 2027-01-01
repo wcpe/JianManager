@@ -7,6 +7,7 @@ import userEvent from '@testing-library/user-event'
 import { loginMockUser } from '@/test/auth'
 import { renderWithProviders } from '@/test/render'
 import { server } from '@jianmanager/devmock/server'
+import { db } from '@jianmanager/devmock/db'
 import { flushAuthDynamicImports, useAuthStore } from '@/stores/auth'
 import { usePermissionsStore } from '@/stores/permissions'
 import InstanceConsolePage from './InstanceConsolePage'
@@ -460,6 +461,15 @@ describe('InstanceConsolePage', () => {
 
     expect(new URLSearchParams(window.location.search).get('tab')).toBeNull()
     expect(screen.getByRole('tab', { name: '概览' })).toHaveAttribute('aria-selected', 'true')
+  })
+
+  it('生产目标不显示直接启停或强杀菜单', async () => {
+    db<{ id: number; tags: string }>('instances').update(1, { tags: '["env:prod"]' })
+    renderWithProviders(<InstanceConsolePage instanceId={1} />)
+    await screen.findByRole('heading', { name: 'survival-1' })
+    const actions = within(screen.getByTestId('instance-operate-actions'))
+    expect(actions.queryByRole('button', { name: '实例操作' })).toBeNull()
+    expect(actions.queryByRole('button', { name: /^(启动|停止|重启|强杀)$/ })).toBeNull()
   })
 
   it('强杀必须经危险操作确认框，确认后才发 kill 请求', async () => {

@@ -94,7 +94,7 @@ func TestInstanceTags_ThreeStateSemantics(t *testing.T) {
 	p := tagsV2Principal()
 	ctx := context.Background()
 
-	seedTagsInstance(t, db, 1, `["env:prod"]`)
+	seedTagsInstance(t, db, 1, `["env:test"]`)
 
 	// 非空数组 → 整体覆盖。
 	res := execInstanceUpdateTags(ctx, deps, p, service.AgentActionInstanceUpdateTags, map[string]any{
@@ -112,6 +112,20 @@ func TestInstanceTags_ThreeStateSemantics(t *testing.T) {
 	require.False(t, res.IsError, "空数组应成功（清空）: %v", res.Content)
 	require.NoError(t, db.First(&got, 1).Error)
 	require.Contains(t, []string{"", "[]", "null"}, got.Tags, "空数组应清空标签")
+}
+
+func TestInstanceTags_CannotRemoveProductionBoundary(t *testing.T) {
+	db := newTagsToolDB(t)
+	deps := ToolDeps{Instance: service.NewInstanceService(db, nil, nil), Agent: service.NewAgentTokenService(db)}
+	const tags = `["env:prod","zone:z1"]`
+	seedTagsInstance(t, db, 1, tags)
+	for _, values := range [][]any{{}, {"region:r1", "zone:z1"}, {"env:test"}} {
+		res := execInstanceUpdateTags(t.Context(), deps, tagsV2Principal(), service.AgentActionInstanceUpdateTags, map[string]any{"id": 1, "tags": values})
+		require.True(t, res.IsError)
+		var got model.Instance
+		require.NoError(t, db.First(&got, 1).Error)
+		require.JSONEq(t, tags, got.Tags)
+	}
 }
 
 // TestInstanceTags_RejectsBadArgs 拒绝路径：缺 tags / tags=null / 元素非字符串 / 非数组。

@@ -23,8 +23,7 @@ import { terminalSessionManager } from '@/lib/console/terminal-session-manager'
 import TerminalPane from './TerminalPane'
 
 beforeEach(() => {
-  // Default seeds are prod. The generic writable-terminal contract is for
-  // test instances; the dedicated production case below asserts read-only.
+  // Use explicit test bindings for writable terminals and a separate production case.
   for (const id of [1, 2]) db<{ id: number; tags: string }>('instances').update(id, { tags: '["environment:test","namespace:test"]' })
   resetTerminalHarness()
   vi.stubGlobal('WebSocket', MockWebSocket)

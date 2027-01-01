@@ -33,7 +33,7 @@ describe('接入向导和分批发布', () => {
   })
   it('TLS 引导只提供交互式注册命令，凭据不进入命令或页面正文', async () => {
     const user = userEvent.setup()
-    const secret = 'one-time-sample'
+    const secret = crypto.randomUUID()
     server.use(
       http.post(API('/nodes/enroll-token'), () => HttpResponse.json({ workerTLS: true, token: secret,
         controlPlaneGrpc: 'panel.example.invalid', nodeName: 'edge', expiresAt: new Date(Date.now() + 60000).toISOString() }, {status: 201})),
