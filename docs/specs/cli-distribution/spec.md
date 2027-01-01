@@ -1,6 +1,6 @@
 # 命令行与容器分发
 
-> FR-627 · 开发中 · [ADR-126](../../adr/126-cli-distribution.md) · [发布核对](release.md)
+> FR-627 · 已实现，待注册表和正式发布验收 · [ADR-126](../../adr/126-cli-distribution.md) · [发布核对](release.md)
 
 ## 用户目标
 

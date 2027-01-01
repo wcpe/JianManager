@@ -36,6 +36,7 @@ class ContainerDistribution(unittest.TestCase):
         for cp in (panel, build["services"]["control-plane"]):
             self.assertIn("${JIANMANAGER_JWT_SECRET:?", str(cp["environment"]))
             self.assertIn("JIANMANAGER_SERVER_DEV_MODE=false", cp["environment"])
+            self.assertIn("JIANMANAGER_CLIENT_KEY_ENC_SECRET=${JIANMANAGER_CLIENT_KEY_ENC_SECRET:-}", cp["environment"])
             self.assertIn("JIANMANAGER_CONTAINER_MODE=true", cp["environment"])
         self.assertEqual(build["services"]["control-plane"]["build"]["args"]["VERSION"], "${JM_VERSION:-0.0.0-dev}")
         self.assertEqual(build["services"]["worker-01"]["build"]["args"]["VERSION"], "${JM_VERSION:-0.0.0-dev}")
@@ -77,7 +78,8 @@ class ContainerDistribution(unittest.TestCase):
             self.assertIn("internal/version.Version=", recipe)
             self.assertIn(f'ENTRYPOINT ["/app/{role}"]', recipe)
         worker = (ROOT / "Dockerfile.worker").read_text(encoding="utf-8")
-        self.assertRegex(worker, r"(?:eclipse-temurin:21-jre|openjdk21-jre)")
+        self.assertIn("FROM eclipse-temurin:21-jre", worker)
+        self.assertIn("SOURCE_DATE_EPOCH", (ROOT / "scripts/container/build.sh").read_text(encoding="utf-8"))
         self.assertIn("scripts/container/mcbot.sh", worker)
         cp = (ROOT / "Dockerfile.control-plane").read_text(encoding="utf-8")
         self.assertIn("ENV JIANMANAGER_SERVER_DEV_MODE=false", cp)
@@ -119,7 +121,9 @@ class ContainerDistribution(unittest.TestCase):
             env = dict(GITHUB_ACTIONS="true", GITHUB_REPOSITORY="wcpe/JianManager", GITHUB_EVENT_NAME="push",
                        GITHUB_REF="refs/tags/v1.2.3", GITHUB_SHA="1" * 40, GH_TOKEN="test", GITHUB_ACTOR="example",
                        TMPDIR=d, PATH=d + os.pathsep + os.environ["PATH"])
-            for case, ok, pushes, tags in (("new", True, 6, 9), ("rerun", True, 0, 0),
+            for case, ok, pushes, tags in (("new", True, 6, 9), ("buildx_new", True, 6, 9),
+                                           ("buildx_partial", True, 0, 3), ("rerun", True, 0, 0),
+                                           ("wrong_ref", False, 0, 0), ("ambiguous", False, 0, 0),
                                            ("conflict", False, 0, 0), ("stale", True, 0, 0),
                                            ("inaccessible", False, 0, 0), ("partial", True, 0, 3),
                                            ("different_payload", False, 0, 0),
@@ -191,6 +195,12 @@ else:
     elif args[-1] == "{{json .Manifest}}":
         if case == "inaccessible":
             sys.exit("permission denied")
+        if case == "buildx_new" or case == "buildx_partial" and ref.endswith(":1.2.3"):
+            sys.exit("ERROR: " + ref + ": not found")
+        if case == "wrong_ref":
+            sys.exit("ERROR: " + ref + "-other: not found")
+        if case == "ambiguous":
+            sys.exit("ERROR: failed to authorize\nERROR: " + ref + ": not found")
         if case == "new" or case == "partial" and ref.endswith(":1.2.3"):
             sys.exit("manifest unknown")
         if case == "blob_404" and ref.endswith(":1.2.3"):

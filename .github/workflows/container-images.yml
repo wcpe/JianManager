@@ -110,4 +110,4 @@ jobs:
           name: jm-images-${{ matrix.arch }}
           path: ${{ runner.temp }}/images-${{ matrix.arch }}.tar
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 14

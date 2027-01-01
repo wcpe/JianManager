@@ -10,6 +10,33 @@ const test = require("node:test")
 
 const root = path.resolve(__dirname, "..")
 const version = "1.2.3"
+test("GitHub Packages 发布后检查覆盖九包、三镜像、权限和同版索引", () => {
+  const { checkGithubPackages } = require("./check-github-packages.js")
+  const routes = new Set()
+  const read = route => {
+    routes.add(route)
+    if (route.endsWith("/versions?per_page=100")) {
+      return [{ name: version, metadata: { container: { tags: [version, "v" + version, "latest"] } } }]
+    }
+    return { repository: { full_name: "wcpe/JianManager" }, visibility: "public" }
+  }
+  assert.deepEqual(checkGithubPackages(version, read), [])
+  assert.equal(routes.size, 24)
+  const bad = checkGithubPackages(version, route => {
+    if (route.endsWith("/jmctl")) throw Error("offline")
+    if (route.endsWith("/jm-win32-x64")) return { visibility: "private" }
+    if (route.includes("/jianmanager-worker/versions") || route.includes("/jm-linux-x64/versions")) return []
+    return read(route)
+  })
+  assert.equal(bad.length, 5)
+})
+test("首次接入只准备独立候选包，候选版不能进入正式发布", () => {
+  const { prepare } = require("./prepare-first-release.js")
+  for (const v of [version, "v" + version, version + "-rc.01", "../outside"]) {
+    assert.throws(() => prepare(v), /候选版本/)
+  }
+  assert.throws(() => publishEnv("npmjs", version + "-rc.0", {}), /正式版本/)
+})
 const repository = "git+https://github.com/wcpe/JianManager.git"
 const matrix = {
   jm: ["linux-x64", "linux-arm64", "darwin-x64", "darwin-arm64", "win32-x64"],
@@ -191,6 +218,42 @@ test("发布前检查全部包，遇到同版本异内容时拒绝，重跑只�
   await publishAll(packs, lookup, push)
   assert.deepEqual(sent, [])
   await assert.rejects(publishAll(packs, async () => null, async () => {}, async () => {}), /摘要无法核实/)
+})
+
+test("复用同版归档也必须核对每个包的 latest、OIDC、来源工作流与提交", async () => {
+  const sha = "b".repeat(40)
+  const hash = createHash("sha512").update("fixture").digest()
+  const pkg = { name: "@wcpe/jm", version, integrity: "sha512-" + hash.toString("base64") }
+  const env = { GITHUB_SHA: sha, GITHUB_REF: "refs/tags/v" + version }
+  const predicateType = "https://slsa.dev/provenance/v1"
+  const url = "https://registry.npmjs.org/-/npm/v1/attestations/@wcpe%2fjm@" + version
+  const metadata = { "dist-tags": { latest: version }, versions: { [version]: {
+    _npmUser: { trustedPublisher: { id: "github" } },
+    dist: { integrity: pkg.integrity, attestations: { url, provenance: { predicateType } } },
+  } } }
+  const workflow = { repository: "https://github.com/wcpe/JianManager", path: ".github/workflows/release.yml", ref: env.GITHUB_REF }
+  const statement = { predicateType, subject: [{ name: "pkg:npm/%40wcpe/jm@" + version, digest: { sha512: hash.toString("hex") } }],
+    predicate: { buildDefinition: { externalParameters: { workflow },
+      resolvedDependencies: [{ uri: "git+" + workflow.repository + "@" + workflow.ref, digest: { gitCommit: sha } }] } } }
+  const lookup = () => publishedIntegrity(pkg, "npmjs", env, async input => ({
+    ok: true, json: async () => input !== url ? metadata : {
+      attestations: [{ predicateType, bundle: { dsseEnvelope: { payload: Buffer.from(JSON.stringify(statement)).toString("base64") } } }],
+    },
+  }), true)
+  assert.equal(await lookup(), pkg.integrity)
+  env.JM_NPM_BOOTSTRAP = "1"
+  await assert.rejects(lookup, /OIDC/)
+  metadata.versions[version]._npmUser.trustedPublisher.oidcConfigId = "fixture"
+  assert.equal(await lookup(), pkg.integrity)
+  for (const [obj, key, value] of [[metadata["dist-tags"], "latest", "0.0.1"], [workflow, "path", "other"],
+    [workflow, "repository", "https://example.org/other"], [workflow, "ref", "refs/heads/main"],
+    [statement.subject[0].digest, "sha512", "0"], [env, "GITHUB_SHA", "a".repeat(40)],
+    [metadata.versions[version], "_npmUser", {}], [metadata.versions[version].dist, "attestations", {}]]) {
+    const saved = obj[key]
+    obj[key] = value
+    await assert.rejects(lookup)
+    obj[key] = saved
+  }
 })
 
 test("publishAll 返回实际发布和幂等跳过的清单", async () => {

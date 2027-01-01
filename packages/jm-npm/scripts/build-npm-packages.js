@@ -87,7 +87,7 @@ function copyExecutable(from, to) {
 }
 
 function buildPackages({ dist, output, version }) {
-  if (!/^\d+\.\d+\.\d+(?:-dev(?:\+g[0-9a-f]+)?)?$/.test(version)) throw Error("版本号无效")
+  if (!/^\d+\.\d+\.\d+(?:-dev(?:\+g[0-9a-f]+)?|-rc\.(?:0|[1-9]\d*))?$/.test(version)) throw Error("版本号无效")
   const native = []
   const mains = []
   for (const [tool, { template, platforms }] of Object.entries(tools)) {
@@ -242,13 +242,43 @@ async function fetchArchive(url, headers, request) {
   throw Error("GitHub 归档重定向次数过多")
 }
 
-async function publishedIntegrity(pkg, registry, env, request = fetch) {
+// 对照 npm 注册表的可信发布者记录和 SLSA 来源声明，不能只看同名版本或一次写入成功。
+// 固定从公共注册表读取，不跟随包元数据中的任意地址，不向证明服务传递凭据。
+async function verifyNpmSource(pkg, item, env, request) {
+  const predicateType = "https://slsa.dev/provenance/v1"
+  const url = registries.npmjs + "-/npm/v1/attestations/" + pkg.name.replace("/", "%2f") + "@" + pkg.version
+  const proof = item.dist?.attestations
+  if (item._npmUser?.trustedPublisher?.id !== "github" || proof?.provenance?.predicateType !== predicateType ||
+      proof.url?.replace("%2F", "%2f") !== url) throw Error(pkg.name + " 缺少 GitHub OIDC 发布记录或来源证明")
+  if (env.JM_NPM_BOOTSTRAP === "1" && !item._npmUser.trustedPublisher.oidcConfigId) {
+    throw Error(pkg.name + " 首发缺少可追溯的 OIDC 配置标识")
+  }
+  const res = await request(url, { redirect: "error", signal: AbortSignal.timeout(30000) })
+  if (!res.ok) throw Error(pkg.name + " 暂时无法读取来源证明")
+  const evidence = (await res.json()).attestations?.find(entry => entry.predicateType === predicateType)
+  const payload = evidence?.bundle?.dsseEnvelope?.payload
+  if (!payload) throw Error(pkg.name + " 无有效的来源声明")
+  const statement = JSON.parse(Buffer.from(payload, "base64").toString("utf8"))
+  const def = statement.predicate?.buildDefinition
+  const workflow = def?.externalParameters?.workflow
+  const source = "https://github.com/wcpe/JianManager"
+  const name = "pkg:npm/" + pkg.name.replace("@", "%40") + "@" + pkg.version
+  const hash = Buffer.from(pkg.integrity.slice("sha512-".length), "base64").toString("hex")
+  if (statement.predicateType !== predicateType || !/^[0-9a-f]{40}$/.test(env.GITHUB_SHA) ||
+      workflow?.repository !== source || workflow.path !== ".github/workflows/release.yml" ||
+      workflow.ref !== env.GITHUB_REF || workflow.ref !== "refs/tags/v" + pkg.version ||
+      !statement.subject?.some(s => s.name === name && s.digest?.sha512 === hash) ||
+      !def.resolvedDependencies?.some(d => d.uri === "git+" + source + "@" + workflow.ref &&
+        d.digest?.gitCommit === env.GITHUB_SHA)) throw Error(pkg.name + " 的来源、版本、提交或摘要不匹配")
+}
+
+async function publishedIntegrity(pkg, registry, env, request = fetch, verify = false) {
   const endpoint = registries[registry] + pkg.name.replace("/", "%2f")
   const headers = registry === "github" ? { authorization: "Bearer " + env.NODE_AUTH_TOKEN } : {}
   const res = await request(endpoint, { headers, redirect: "error", signal: AbortSignal.timeout(30000) })
   if (res.status === 404) return null
   if (!res.ok) throw Error(pkg.name + " 无法核验已发布版本，HTTP " + res.status)
-  const { versions } = await res.json()
+  const { versions, "dist-tags": tags } = await res.json()
   if (!versions || Array.isArray(versions) || typeof versions !== "object") throw Error(pkg.name + " 未收到版本清单")
   const item = versions[pkg.version]
   if (!item) {
@@ -261,6 +291,10 @@ async function publishedIntegrity(pkg, registry, env, request = fetch) {
       if (diff >= 0 && parts[diff] > current[diff]) throw Error(pkg.name + " 已有更高版本，请人工核对旧标签")
     }
     return null
+  }
+  if (verify) {
+    if (tags?.latest !== pkg.version) throw Error(pkg.name + " 的 latest 未指向本次发行，请核对标签")
+    if (registry === "npmjs") await verifyNpmSource(pkg, item, env, request)
   }
   // GitHub Packages 的旧元数据可能缺 SRI。只能从同一注册表取原件，且不给重定向站点授权。
   if (registry === "github" && !item.dist?.integrity && item.dist?.tarball) {
@@ -316,6 +350,7 @@ async function publishAll(packs, lookup, publish, wait = pause) {
 
 async function main() {
   const options = parseArgs(process.argv.slice(2))
+  if (options.publish && !options.dryRun && !options.packsDir) throw Error("正式发布必须复用已核验的 --packs-dir")
   const version = resolveVersion()
   const output = path.join(repo, ".tmp/jm-npm-build")
   const packages = options.packsDir
@@ -344,19 +379,38 @@ async function main() {
       config.push(scope + "=${NODE_AUTH_TOKEN}")
     }
     fs.writeFileSync(env.NPM_CONFIG_USERCONFIG, config.join("\n") + "\n", { mode: 0o600 })
-    const result = await publishAll(packs, pkg => publishedIntegrity(pkg, registry, env), async pkg => {
+    // 首次写入前也核对已存在的版本，避免混入手工上传的同摘要包。
+    const known = new Set()
+    const lookup = async pkg => {
+      const checkExisting = !known.has(pkg.name)
+      known.add(pkg.name)
+      return publishedIntegrity(pkg, registry, env, fetch, checkExisting)
+    }
+    const result = await publishAll(packs, lookup, async pkg => {
       console.log("发布", registry, pkg.name, pkg.version)
       npm(publishArgs(pkg, registry), temp, env)
     })
-    if (process.env.JM_NPM_BOOTSTRAP === "1" && result.published.length === 0) {
-      throw Error("Trusted Publisher 首次验证至少需要一个包实际通过 OIDC 发布，不能全部复用已有归档")
+    // 元数据和来源证明可能晚于上传。只重试读取，不再写入注册表。
+    for (const pkg of packs) {
+      for (const delay of [0, 2000, 5000, 10000, 20000]) {
+        if (delay) await pause(delay)
+        try {
+          const digest = await publishedIntegrity(pkg, registry, env, fetch, true)
+          if (digest !== pkg.integrity) throw Error(pkg.name + " 最终归档校验失败")
+          break
+        } catch (error) {
+          if (delay === 20000) throw error
+        }
+      }
     }
+    console.log(process.env.JM_NPM_BOOTSTRAP === "1" ? "首发逐包核对完成" : "逐包核对完成",
+      registry, "已发布", result.published.length, "已复用", result.skipped.length)
   } finally {
     fs.rmSync(temp, { recursive: true, force: true })
   }
 }
 
-module.exports = { buildPackages, packPackages, loadPackedPackages, validateExecutable, publishAll, publishEnv, publishedIntegrity, publishArgs, parseArgs, npm }
+module.exports = { tools, buildPackages, packPackages, loadPackedPackages, validateExecutable, publishAll, publishEnv, publishedIntegrity, publishArgs, parseArgs, npm }
 if (require.main === module) {
   main().catch(err => {
     console.error("npm 制品处理失败：", err.message)

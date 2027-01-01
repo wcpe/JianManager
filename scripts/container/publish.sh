@@ -49,7 +49,11 @@ lookup() {
     if data=$(docker buildx imagetools inspect "$ref" --format '{{json .Manifest}}' 2>"$dir/lookup.log"); then
         # 单平台返回描述符，多平台返回索引，两者都必须有 digest。
         jq -ce 'select(.digest | test("^sha256:[a-f0-9]{64}$"))' <<<"$data"
-    elif grep -qiE 'manifest[ _-]unknown' "$dir/lookup.log"; then
+    # Buildx 可能把目标清单的 404 规范化为 "ERROR: <ref>: not found"。
+    # 要求整条响应精确匹配。其他引用、认证错误和下层 blob 的 404 均保留为失败。
+    elif [[ $(<"$dir/lookup.log") == "ERROR: $ref: not found" ||
+            $(<"$dir/lookup.log") == "$ref: not found" ||
+            $(<"$dir/lookup.log") =~ ^(ERROR:\ )?([Mm]anifest[\ _-]unknown|MANIFEST_UNKNOWN)$ ]]; then
         echo null
     else
         echo "无法确认 $ref 的归属，停止发布" >&2

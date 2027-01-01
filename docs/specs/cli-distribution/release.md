@@ -24,15 +24,18 @@
 | jm | `@wcpe/jm` | `@wcpe/jm-linux-x64`、`@wcpe/jm-linux-arm64`、`@wcpe/jm-win32-x64`、`@wcpe/jm-darwin-x64`、`@wcpe/jm-darwin-arm64` |
 | jmctl | `@wcpe/jmctl` | `@wcpe/jmctl-linux-x64`、`@wcpe/jmctl-win32-x64` |
 
-1. 在 npm 的包设置找到 Trusted Publisher，选择 GitHub Actions。Owner 填 `wcpe`，仓库填 `JianManager`，工作流文件名填 `release.yml`，Environment 留空。允许直接发布。工作流使用 GitHub 托管的 Linux 运行器，发布端使用 Node.js 24，npm 至少 11.5.1。
-2. 如果账号下尚无对应包且平台不提供预绑定，需先获得作用域与首发授权。由维护者在独立获批的首发流程中使用正式版本已经核验的归档初始化包，先平台包后主包。不得用占位内容抢占版本。没有配置好授权时，工作流会明确失败，不能把跳过当作发布成功。
-3. 在有效期内完成首次可信发布。按 npm 当前规则，新建的信任关系须在两天内完成首次成功发布，否则需重新配置。核实来源证明、不可变的仓库身份及包内容后，再按维护策略收紧长期令牌权限。可用支持 [npm trust](https://docs.npmjs.com/cli/v11/commands/npm-trust/) 的维护终端逐包核对，例如 `npm trust list @wcpe/jm`。
+1. 使用具备 `@wcpe` 管理权限的账户检查 `npm whoami`、各包归属与已有暂存。已创建的包不重复占用候选版本。新包可按 [npm 暂存流程](https://docs.npmjs.com/cli/v11/commands/npm-stage/) 初始化。暂存也占用版本号，禁止使用即将直接发布的正式版本或占位空包。
+2. 在审核过的构建环境运行 `node packages/jm-npm/scripts/prepare-first-release.js X.Y.Z-rc.0`，将 X、Y、Z 换成实际数字。只生成本地候选制品、摘要和 `review.json`。独立目录中的候选包具有自己的内置版本，不能用作正式制品。只有另行获得首发授权后，维护者才可按清单对尚未创建的包执行 `npm stage publish ./FILE.tgz --access public --tag next`。核对清单及归属后分别管理暂存，不能将候选版批准为 latest。
+3. 逐包运行 `npm trust list PACKAGE`。为缺少授权的包在设置中绑定 GitHub Actions，Owner 为 `wcpe`，仓库为 `JianManager`，工作流为 `release.yml`，Environment 留空，允许直接发布。也可核对并单独执行清单中的 `npm trust github` 命令。使用支持 trust 子命令的 npm，按账号要求完成二次验证。新授权必须在两天内完成首次成功发布，过期需重新配置。
+4. 首次可信发行前设置仓库 Actions 变量 `NPM_TRUSTED_PUBLISHER_BOOTSTRAP=1`。该开关要求每个包都有可信发布配置标识。工作流逐包读取官方注册表的 GitHub 身份、SLSA 声明、提交、工作流、引用、版本、latest 和归档摘要。重试时已上传的包也要通过核对。核对来源声明字段不能替代独立的签名验证。首发全部完成并用干净前缀安装两个入口，检查 `--version` 和 `--distribution-id`，通过后再移除变量。缺少来源证明时不要覆盖同版。
 
-发布首次版本前，在仓库设置中临时创建 Actions 变量 `NPM_TRUSTED_PUBLISHER_BOOTSTRAP=1`。该变量让首轮 npmjs 作业拒绝九个包全部复用已有摘要，确保本次至少有一个包实际完成 OIDC 发布。首轮全部包成功并核对来源证明后立即删除该变量。后续版本和失败后的重跑不应保留该变量，幂等校验会复用同摘要归档。
-4. 新版本发布后用 `npm view @wcpe/jm@X.Y.Z dist.integrity dist.attestations` 和对应的 `jmctl`、各分包命令复查。用空的临时前缀验证两个主包可解析同版本平台依赖，运行 `--version`、`--distribution-id`。先前版本的 OIDC 来源证明不能通过重跑同版本补发。
+## 中断后的补发
+
+GitHub Release 成功后，各注册表仍可能独立失败。二进制、内嵌资产、npm 归档与已验收的镜像在 Actions 中保留 14 天。优先在原运行页选择重新运行失败的作业，只读取该次审核过的制品。不要重建并覆盖已有版本，也不要重新打标签。发布前端使用统一版本，更新器与容器使用提交时间。依赖仓库或基础镜像变化仍可能改变摘要，因此过期后须从可信备份恢复并核对，不能假定从源码重建就一定相同。
 
 ## GitHub Packages 和容器
 
+- 在具备包读取权限并已登录 GitHub CLI 的维护终端运行 `node packages/jm-npm/scripts/check-github-packages.js X.Y.Z`，检查最新正式版对应的九个 npm 包、三个镜像及仓库关联和公开状态。此命令只读，检查最新 100 个版本。首次默认私有时需维护者另行确认可见性，不能把上传成功当作公开可用。
 - 核对 [GitHub npm 权限](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-npm-registry) 和 [容器权限](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry)。已有同名包必须关联本仓库，并允许此仓库的 Actions 写入。分别确认 npm 包及容器包可见性，公开仓库不会自动使所有包公开。
 - 使用隔离的 npm 配置核验 GitHub 注册表上的两个主包和七个平台包。按 [包说明](../../../packages/jm-npm/README.md) 在临时用户前缀安装。核对实际获取的仓库 URL、版本及摘要，避免意外回退到另一注册表。
 - 对三个镜像逐一使用 `docker buildx imagetools inspect` 核对 `vX.Y.Z`、`X.Y.Z` 的 amd64、arm64 摘要。只在当前最新正式版上同步 `latest`。核对源码仓库、提交和版本标签，检查登录用户及预期匿名访问权限。禁止在业务数据卷上做升级演练。

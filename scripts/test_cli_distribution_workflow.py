@@ -7,6 +7,19 @@ from workflow_contract import load
 
 
 class DistributionContract(unittest.TestCase):
+    def test_retry_window_and_reproducible_inputs(self):
+        prepare = str(self.jobs["prepare-embeds"]["steps"])
+        self.assertIn("SOURCE_DATE_EPOCH", prepare)
+        self.assertIn("APP_VERSION", prepare)
+        images = load(".github/workflows/container-images.yml")["jobs"]["build"]
+        for job in (self.jobs["prepare-embeds"], self.jobs["build"], self.jobs["release"], images):
+            uploads = [s for s in job["steps"] if "actions/upload-artifact@" in s.get("uses", "")]
+            self.assertTrue(uploads)
+            for step in uploads:
+                self.assertGreaterEqual(int(step["with"]["retention-days"]), 14)
+        for job in ("npmjs", "github-npm"):
+            self.assertIn("sha256sum --strict -c", str(self.jobs[job]))
+
     def setUp(self):
         self.ci = load(".github/workflows/ci.yml")
         self.release = load(".github/workflows/release.yml")
