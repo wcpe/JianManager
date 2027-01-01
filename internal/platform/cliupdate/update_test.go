@@ -84,8 +84,7 @@ func TestCleanupOwnedBackups(t *testing.T) {
 	inst, _ := testInstall(t)
 	old := inst.exe + "." + inst.current.digest + ".old"
 	require.NoError(t, os.WriteFile(old, []byte("old"), 0755))
-	_, err := identify("jm", "1.2.3", inst.exe, false)
-	require.NoError(t, err)
+	cleanupOwnedBackups(inst.exe)
 	require.NoFileExists(t, old)
 }
 

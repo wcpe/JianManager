@@ -213,7 +213,6 @@ func identify(tool, built, exe string, full bool) (installation, error) {
 	if err := inst.verify(); err != nil {
 		return inst, err
 	}
-	cleanupOwnedBackups(inst.exe)
 	return inst, nil
 }
 
@@ -270,6 +269,7 @@ func (i installation) run(ctx context.Context, o options) (result, error) {
 	if err := i.install(ctx, src, receipt{res.Target, digest}); err != nil {
 		return res, err
 	}
+	cleanupOwnedBackups(i.exe)
 	res.Changed = true
 	return res, nil
 }
