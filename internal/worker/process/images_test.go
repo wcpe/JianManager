@@ -3,12 +3,14 @@ package process
 import (
 	"context"
 	"errors"
-	"github.com/moby/moby/client"
+	"fmt"
 	"io"
+	"net/http"
 	"strings"
 	"testing"
 
 	imagetypes "github.com/moby/moby/api/types/image"
+	"github.com/moby/moby/client"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -28,12 +30,12 @@ func (f *fakeImageClient) ImageList(_ context.Context, _ client.ImageListOptions
 	return f.images, f.listErr
 }
 
-func (f *fakeImageClient) ImagePull(_ context.Context, ref string, _ client.ImagePullOptions) (io.ReadCloser, error) {
+func (f *fakeImageClient) ImagePull(_ context.Context, ref string, _ client.ImagePullOptions) error {
 	if f.pullErr != nil {
-		return nil, f.pullErr
+		return f.pullErr
 	}
 	f.pulled = append(f.pulled, ref)
-	return io.NopCloser(strings.NewReader("progress")), nil
+	return nil
 }
 
 func (f *fakeImageClient) ImageRemove(_ context.Context, ref string, _ client.ImageRemoveOptions) ([]imagetypes.DeleteResponse, error) {
@@ -107,4 +109,70 @@ func TestRemoveDockerImage(t *testing.T) {
 
 	require.NoError(t, RemoveDockerImage(context.Background(), "alpine:3.20", true))
 	assert.Equal(t, []string{"alpine:3.20"}, fake.removed)
+}
+
+type testPullTransport struct{ api, stream string }
+
+func (tr testPullTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	data := tr.stream
+	switch {
+	case req.Method == http.MethodHead || strings.HasSuffix(req.URL.Path, "/_ping"):
+		data = "OK"
+	case strings.HasSuffix(req.URL.Path, "/version"):
+		data = fmt.Sprintf("{\"Version\":\"example\",\"ApiVersion\":%q}", tr.api)
+	case strings.HasSuffix(req.URL.Path, "/images/json"):
+		data = "[]"
+	}
+	return &http.Response{StatusCode: 200, Header: http.Header{"Api-Version": {tr.api}}, Body: io.NopCloser(strings.NewReader(data)), Request: req}, nil
+}
+func testPullClient(t *testing.T, api, stream string) engineClient {
+	t.Helper()
+	cli, err := client.New(client.WithHost("tcp://example.invalid:2375"), client.WithHTTPClient(&http.Client{Transport: testPullTransport{api, stream}}))
+	require.NoError(t, err)
+	t.Cleanup(func() { cli.Close() })
+	return engineClient{cli}
+}
+func TestPullCompletion(t *testing.T) {
+	orig := newImageClient
+	t.Cleanup(func() { newImageClient = orig })
+	for _, tc := range []struct {
+		name, stream string
+		fail         bool
+	}{
+		{"success", "{\"status\":\"done\"}\n", false},
+		{"layer", "{\"status\":\"pulling\"}\n{\"errorDetail\":{\"message\":\"layer transfer failed\"},\"error\":\"layer transfer failed\"}\n", true},
+		{"truncated", "{\"status\":", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cli := testPullClient(t, "1.46", tc.stream)
+			newImageClient = func() (dockerImageClient, error) { return cli, nil }
+			ctx := context.Background()
+			for _, err := range []error{PullDockerImage(ctx, "example/image:1"), ensureImage(ctx, cli, "example/image:1")} {
+				if tc.fail {
+					require.Error(t, err)
+				} else {
+					require.NoError(t, err)
+				}
+			}
+		})
+	}
+}
+
+func TestDockerEngineMinimum(t *testing.T) {
+	for _, api := range []string{"1.39", "1.40", "1.46"} {
+		t.Run(api, func(t *testing.T) {
+			cli := testPullClient(t, api, "")
+			version, err := checkedDockerVersion(t.Context(), cli)
+			if api == "1.39" {
+				require.ErrorContains(t, err, client.MinAPIVersion)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, "example", version)
+		})
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	err := testPullClient(t, "1.46", "").ImagePull(ctx, "example/image:1", client.ImagePullOptions{})
+	require.ErrorIs(t, err, context.Canceled)
 }

@@ -134,12 +134,20 @@ for role in "${roles[@]}"; do
 done
 
 # 旧标签的重跑不得把 latest 退回到历史版本。
-for role in "${roles[@]}"; do
-    latest=$(gh api "repos/$repo/releases/latest" --jq .tag_name)
-    if [[ $latest != "v$version" ]]; then
+updated=()
+check_latest() {
+    local latest
+    latest=$(gh api "repos/$repo/releases/latest" --jq .tag_name) || return 1
+    if [[ $latest == "v$version" ]]; then return 0; fi
+    if ((${#updated[@]} == 0)); then
         echo "当前标签不是 GitHub 最新正式版，保留现有 latest。"
-        break
+        exit 0
     fi
+    echo "发布期间正式版发生变化，已同步 ${updated[*]}，请对最新版本重新核对三个镜像。" >&2
+    exit 1
+}
+for role in "${roles[@]}"; do
+    check_latest
     image="ghcr.io/wcpe/jianmanager-$role"
     amd64=${digests[$role-amd64]}
     arm64=${digests[$role-arm64]}
@@ -147,8 +155,15 @@ for role in "${roles[@]}"; do
     if jq -e --arg a "$amd64" --arg b "$arm64" '
         [.manifests[]?.digest] | sort == ([$a, $b] | sort)' <<<"$data" >/dev/null; then
         verify_manifest "$image:latest" "$amd64" "$arm64"
+        updated+=("$role")
         continue
     fi
     docker buildx imagetools create --tag "$image:latest" "$image@$amd64" "$image@$arm64"
     verify_manifest "$image:latest" "$amd64" "$arm64"
+    updated+=("$role")
 done
+check_latest
+for role in "${roles[@]}"; do
+    verify_manifest "ghcr.io/wcpe/jianmanager-$role:latest" "${digests[$role-amd64]}" "${digests[$role-arm64]}"
+done
+check_latest

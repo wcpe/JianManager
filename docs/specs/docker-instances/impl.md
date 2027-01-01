@@ -8,7 +8,7 @@
 
 ## 设计要点（详见 ADR-019）
 
-- Worker 经本机 Docker 守护进程（`github.com/moby/moby/client`，FromEnv 自动发现）管容器；CP 不直连 Docker，容器/镜像操作经 gRPC 委托 Worker。
+- Worker 经本机 Docker 守护进程（`github.com/moby/moby/client`，FromEnv 自动发现，宿主 Engine API 最低 1.40）管容器；手工拉取与启动前拉取都会等待完整响应流，下载或解包错误反馈给调用方。CP 不直连 Docker，容器/镜像操作经 gRPC 委托 Worker。
 - 一个实例 ⇄ 一个容器（命名 `jianmanager-<uuid>`）；`tty=false` + 三路 attach，stdout/stderr 经 `stdcopy` 解复用接终端与日志采集。
 - 工作目录（ADR-010 数据根宿主绝对路径）bind-mount 到容器 `/data`；端口经 `PortBindings` 把容器内端口（MC 约定 25565）发布到 FR-032 端口池分配的宿主端口。
 - docker 模式不叠 daemon wrapper（隔离由 Docker 守护进程提供）；JDK 随镜像提供，不注入宿主 JAVA_HOME。

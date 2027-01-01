@@ -60,7 +60,7 @@ func (f *fakeDockerClient) ImageList(_ context.Context, _ client.ImageListOption
 	return f.images, nil
 }
 
-func (f *fakeDockerClient) ImagePull(_ context.Context, ref string, _ client.ImagePullOptions) (io.ReadCloser, error) {
+func (f *fakeDockerClient) ImagePull(_ context.Context, ref string, _ client.ImagePullOptions) error {
 	f.mu.Lock()
 	f.pulled = append(f.pulled, ref)
 	// 拉取后视为本地已具备该镜像。
@@ -70,7 +70,7 @@ func (f *fakeDockerClient) ImagePull(_ context.Context, ref string, _ client.Ima
 	}
 	f.images = append(f.images, imagetypes.Summary{RepoTags: []string{tag}})
 	f.mu.Unlock()
-	return io.NopCloser(strings.NewReader("pull-progress")), nil
+	return nil
 }
 
 func (f *fakeDockerClient) ContainerList(_ context.Context, _ client.ContainerListOptions) ([]containertypes.Summary, error) {
@@ -549,6 +549,8 @@ func (f *dockerReceiptClient) ContainerRemove(ctx context.Context, id string, op
 func prepareReceiptDocker(t *testing.T) (*Manager, *dockerStrategy, *dockerReceiptClient) {
 	t.Helper()
 	m := NewManager(t.TempDir())
+	// 回执丢失测试只模拟容器，不依赖当前宿主的空闲内存。
+	m.SetMemReader(func() (int64, int64, error) { return 8192, 16384, nil })
 	f := &dockerReceiptClient{fakeDockerClient: newFakeDockerClient()}
 	d := newDockerStrategy(m, CommandSpec{UUID: "container-test", Image: "example:latest", ProcessType: ProcessTypeDocker})
 	d.newClient = func() (dockerAPI, error) { return f, nil }

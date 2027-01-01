@@ -3,7 +3,6 @@ package process
 import (
 	"context"
 	"fmt"
-	"io"
 
 	imagetypes "github.com/moby/moby/api/types/image"
 	"github.com/moby/moby/client"
@@ -20,7 +19,7 @@ type ImageSummary struct {
 // dockerImageClient 抽象镜像管理所需的 Docker API 子集，便于测试注入 fake。
 type dockerImageClient interface {
 	ImageList(ctx context.Context, options client.ImageListOptions) ([]imagetypes.Summary, error)
-	ImagePull(ctx context.Context, ref string, options client.ImagePullOptions) (io.ReadCloser, error)
+	ImagePull(ctx context.Context, ref string, options client.ImagePullOptions) error
 	ImageRemove(ctx context.Context, image string, options client.ImageRemoveOptions) ([]imagetypes.DeleteResponse, error)
 	Close() error
 }
@@ -68,13 +67,8 @@ func PullDockerImage(ctx context.Context, ref string) error {
 	}
 	defer cli.Close()
 
-	rc, err := cli.ImagePull(ctx, ref, client.ImagePullOptions{})
-	if err != nil {
+	if err := cli.ImagePull(ctx, ref, client.ImagePullOptions{}); err != nil {
 		return fmt.Errorf("拉取镜像失败: %w", err)
-	}
-	defer rc.Close()
-	if _, err := io.Copy(io.Discard, rc); err != nil {
-		return fmt.Errorf("读取拉取进度失败: %w", err)
 	}
 	return nil
 }

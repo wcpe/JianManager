@@ -1,5 +1,7 @@
 package version
 
+import "strings"
+
 // Version 是构建期注入的版本号，源码不承载人工维护的版本号。
 //
 // 版本真值由 Git tag 派生（`scripts/release-metadata.mjs`）：
@@ -13,6 +15,16 @@ package version
 // 未注入时（裸 go build / go run）报 Placeholder，表示这是一个不可溯源的本地构建，
 // 不会被误认成某个已发布版本。
 var Version = Placeholder
+
+// 分发 CLI 的链接值携带完整边界，跨平台制包无需运行目标程序。
+// 启动时移除封装，所有运行时版本比较继续使用原始版本。
+func init() {
+	if value, ok := strings.CutPrefix(Version, "jm-cli["); ok {
+		if release, ok := strings.CutSuffix(value, "]"); ok {
+			Version = release
+		}
+	}
+}
 
 // Placeholder 是「构建期未注入版本」时的占位值。
 //

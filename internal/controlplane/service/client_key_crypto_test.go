@@ -276,3 +276,15 @@ func TestDevKeyEncSecret_IsValidBase64Len(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, raw, keyEncSecretLen)
 }
+
+func TestProductionRejectsDevelopmentKey(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "key")
+	require.NoError(t, os.WriteFile(file, []byte(DevKeyEncSecretBase64), 0600))
+	for _, existing := range []bool{false, true} {
+		for _, source := range []string{"", DevKeyEncSecretBase64, DevKeyEncSecretBase64[:10] + "\n" + DevKeyEncSecretBase64[10:]} {
+			enc, _, err := ResolveKeyEncryptorWithExistingData(source, false, file, existing)
+			require.ErrorIs(t, err, ErrInvalidKeyEncSecret)
+			require.Nil(t, enc)
+		}
+	}
+}

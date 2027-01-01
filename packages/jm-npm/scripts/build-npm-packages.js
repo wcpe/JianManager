@@ -56,10 +56,11 @@ function validateExecutable(file, tool, id, version) {
   if (!architectureMatches(data, platform, arch)) {
     throw Error("程序文件与目标平台或架构不符：" + path.basename(file))
   }
-  const marker = Buffer.from("github.com/wcpe/JianManager/apps/" + tool)
-  const markerAt = data.indexOf(marker)
-  const otherTool = tool === "jm" && data.includes(Buffer.from("github.com/wcpe/JianManager/apps/jmctl"))
-  if (markerAt < 0 || otherTool || !data.includes(Buffer.from(version))) {
+  // Go 构建元数据中的入口与发行版本都必须完整匹配，不能把候选版当作正式版。
+  const entry = Buffer.from("path\tgithub.com/wcpe/JianManager/apps/" + tool + "\n")
+  const full = data.includes(Buffer.from("build\t-tags=jmctl_full"))
+  const stamp = Buffer.from("jm-cli[" + version + "]")
+  if (!data.includes(entry) || full || !data.includes(stamp)) {
     throw Error("程序入口或版本不符：" + path.basename(file))
   }
 }
@@ -325,8 +326,9 @@ function publishArgs(pkg, registry) {
 async function publishAll(packs, lookup, publish, wait = pause) {
   const pending = []
   const skipped = []
-  for (const pkg of packs) {
-    const existing = await lookup(pkg)
+  const main = p => Number(p.name === "@wcpe/jm" || p.name === "@wcpe/jmctl")
+  for (const pkg of [...packs].sort((a, b) => main(a) - main(b))) {
+    const existing = await lookup(pkg, true)
     if (existing === null) pending.push(pkg)
     else if (existing !== pkg.integrity) throw Error(pkg.name + " 同版本内容冲突，停止发布")
     else {
@@ -335,17 +337,26 @@ async function publishAll(packs, lookup, publish, wait = pause) {
     }
   }
   for (const pkg of pending) {
-    await publish(pkg)
-    // 注册表的元数据可能晚于发布应答。只重查，不重复写入同一版本。
-    let digest = await lookup(pkg)
-    for (const delay of [1000, 2000, 4000, 8000, 16000]) {
-      if (digest !== null) break
-      await wait(delay)
-      digest = await lookup(pkg)
+    // 再次检查上传窗口中出现的新版本或同名包，绝不覆盖。
+    const before = await lookup(pkg, true)
+    if (before !== null && before !== pkg.integrity) throw Error(pkg.name + " 同版本内容冲突，停止发布")
+    if (before === null) await publish(pkg)
+    else skipped.push(pkg)
+    // 每个新包的完整回执都要先于下一个包。元数据延迟时只重试读取。
+    for (const delay of [0, 1000, 2000, 4000, 8000, 16000]) {
+      if (delay) await wait(delay)
+      let digest
+      try {
+        digest = await lookup(pkg, true)
+      } catch (error) {
+        if (delay === 16000) throw error
+        continue
+      }
+      if (digest === pkg.integrity) break
+      if (digest !== null || delay === 16000) throw Error(pkg.name + " 发布后摘要无法核实，停止后续发布")
     }
-    if (digest !== pkg.integrity) throw Error(pkg.name + " 发布后摘要无法核实，停止后续发布")
   }
-  return { published: pending, skipped }
+  return { published: pending.filter(pkg => !skipped.includes(pkg)), skipped }
 }
 
 async function main() {
@@ -380,12 +391,7 @@ async function main() {
     }
     fs.writeFileSync(env.NPM_CONFIG_USERCONFIG, config.join("\n") + "\n", { mode: 0o600 })
     // 首次写入前也核对已存在的版本，避免混入手工上传的同摘要包。
-    const known = new Set()
-    const lookup = async pkg => {
-      const checkExisting = !known.has(pkg.name)
-      known.add(pkg.name)
-      return publishedIntegrity(pkg, registry, env, fetch, checkExisting)
-    }
+    const lookup = (pkg, verify) => publishedIntegrity(pkg, registry, env, fetch, verify)
     const result = await publishAll(packs, lookup, async pkg => {
       console.log("发布", registry, pkg.name, pkg.version)
       npm(publishArgs(pkg, registry), temp, env)

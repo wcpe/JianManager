@@ -86,7 +86,7 @@ func ResolveKeyEncryptor(secretB64 string, devMode bool, keyFilePath string) (en
 // existingEncryptedData 由装配层根据业务表只读探测得到，探测失败应阻止启动。
 func ResolveKeyEncryptorWithExistingData(secretB64 string, devMode bool, keyFilePath string, existingEncryptedData bool) (enc *KeyEncryptor, source string, err error) {
 	if strings.TrimSpace(secretB64) != "" {
-		e, perr := newKeyEncryptor(secretB64)
+		e, perr := configuredKeyEncryptor(secretB64, devMode)
 		if perr != nil {
 			return nil, "", perr
 		}
@@ -106,7 +106,7 @@ func ResolveKeyEncryptorWithExistingData(secretB64 string, devMode bool, keyFile
 		if err != nil {
 			return nil, "", fmt.Errorf("%w: %w", ErrExistingEncryptedDataWithoutKey, err)
 		}
-		e, err := newKeyEncryptor(strings.TrimSpace(string(data)))
+		e, err := configuredKeyEncryptor(string(data), false)
 		if err != nil {
 			return nil, "", err
 		}
@@ -131,7 +131,7 @@ func loadOrGenerateKeyEncryptor(keyFilePath string) (*KeyEncryptor, error) {
 		if secret == "" {
 			return nil, fmt.Errorf("加密密钥文件为空: %s", keyFilePath)
 		}
-		enc, err := newKeyEncryptor(secret)
+		enc, err := configuredKeyEncryptor(secret, false)
 		if err != nil {
 			return nil, fmt.Errorf("加密密钥文件内容非法: %w", err)
 		}
@@ -180,6 +180,17 @@ func writeKeyFileAtomic(path string, data []byte) error {
 		return fmt.Errorf("原子重命名失败: %w", err)
 	}
 	return nil
+}
+
+// 按解码后的值比较，避免不同的 Base64 拼写造成策略不一致。
+func configuredKeyEncryptor(secret string, devMode bool) (*KeyEncryptor, error) {
+	if !devMode {
+		raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(secret))
+		if err == nil && base64.StdEncoding.EncodeToString(raw) == DevKeyEncSecretBase64 {
+			return nil, fmt.Errorf("%w: 生产模式禁止使用内置开发密钥", ErrInvalidKeyEncSecret)
+		}
+	}
+	return newKeyEncryptor(secret)
 }
 
 // newKeyEncryptor 用 base64 编码的 32 字节密钥构造 AES-256-GCM 加密器。

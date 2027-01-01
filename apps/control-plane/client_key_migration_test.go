@@ -1,15 +1,22 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 
+	"github.com/wcpe/JianManager/internal/controlplane/config"
+	"github.com/wcpe/JianManager/internal/controlplane/database"
 	"github.com/wcpe/JianManager/internal/controlplane/model"
 	"github.com/wcpe/JianManager/internal/controlplane/service"
 )
@@ -99,5 +106,108 @@ func TestMixedCredentialsRollback(t *testing.T) {
 		var stored model.ClientPullKey
 		require.NoError(t, db.First(&stored).Error)
 		require.Equal(t, old, stored.KeyEnc)
+	}
+}
+
+func TestMigrationNeverGuessesWorkingDirectory(t *testing.T) {
+	home, other := t.TempDir(), t.TempDir()
+	t.Chdir(other)
+	cfg := filepath.Join(home, "panel.yml")
+	require.NoError(t, os.WriteFile(cfg, []byte("server:\n  dev_mode: false\ndatabase:\n  driver: sqlite\n  dsn: data.db\n"), 0600))
+	key, _ := testProductionKey(t)
+	t.Setenv("JIANMANAGER_CLIENT_KEY_ENC_SECRET", key)
+	t.Setenv("JIANMANAGER_SERVER_DEV_MODE", "false")
+	t.Setenv("JIANMANAGER_DATABASE_DRIVER", "sqlite")
+	t.Setenv("JIANMANAGER_DATABASE_DSN", "data.db")
+	require.NoError(t, os.WriteFile("data.db", []byte("other"), 0600))
+	err := runCredentialMigration([]string{"--config", cfg, "--apply"})
+	require.ErrorContains(t, err, "--work-dir")
+	for _, dir := range []string{home, other} {
+		db, err := gorm.Open(sqlite.Open(filepath.Join(dir, "old data.db")), &gorm.Config{})
+		require.NoError(t, err)
+		for _, col := range credentialColumns {
+			require.NoError(t, db.AutoMigrate(col.model))
+		}
+		pool, err := db.DB()
+		require.NoError(t, err)
+		require.NoError(t, pool.Close())
+	}
+	path := filepath.ToSlash(filepath.Join(home, "old data.db"))
+	for _, dsn := range []string{path, "file:" + path, path + "?_pragma=busy_timeout(3000)", "file:" + strings.ReplaceAll(path, " ", "%20") + "?mode=rw"} {
+		t.Setenv("JIANMANAGER_DATABASE_DSN", dsn)
+		require.NoError(t, runCredentialMigration([]string{"--config", cfg}), dsn)
+	}
+	t.Setenv("JIANMANAGER_DATABASE_DSN", "old data.db")
+	args := []string{"--config", cfg, "--work-dir", home}
+	require.NoError(t, runCredentialMigration(args))
+	require.ErrorContains(t, runCredentialMigration(append(args, "--apply", "--target", "different")), "目标")
+}
+
+func TestCredentialPreflightBeforeRecovery(t *testing.T) {
+	if cfg := os.Getenv("JM_TEST_PANEL_PREFLIGHT"); cfg != "" {
+		os.Args = []string{"control-plane", cfg}
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		defer closePlatformLogger()
+		require.ErrorContains(t, runControlPlane(ctx, cancel), "存量凭据无法解密")
+		return
+	}
+	// 模拟尚无其他凭据表的旧库，错误密钥不能触发 schema 变更和任务恢复。
+	home := t.TempDir()
+	t.Chdir(home)
+	file := filepath.Join(home, "legacy.db")
+	db, err := gorm.Open(sqlite.Open(file), &gorm.Config{})
+	require.NoError(t, err)
+	require.NoError(t, db.AutoMigrate(&model.AssistantMCPConnection{}, &model.Task{}))
+	key, enc := testProductionKey(t)
+	cipher, err := enc.Encrypt("test")
+	require.NoError(t, err)
+	require.NoError(t, db.Create(&model.AssistantMCPConnection{AuthEnc: cipher}).Error)
+	require.NoError(t, db.Create(&model.Task{TaskID: "pending-import", Kind: model.TaskKindImport, State: model.TaskStateRunning}).Error)
+	pool, err := db.DB()
+	require.NoError(t, err)
+	require.NoError(t, pool.Close())
+	cfg := filepath.Join(home, "config.yml")
+	require.NoError(t, os.WriteFile(cfg, []byte("server:\n  dev_mode: false\ndatabase:\n  driver: sqlite\n"), 0600))
+	wrong, _ := testProductionKey(t)
+	t.Setenv("JIANMANAGER_CLIENT_KEY_ENC_SECRET", wrong)
+	t.Setenv("JIANMANAGER_DATABASE_DSN", file)
+	t.Setenv("JIANMANAGER_DATABASE_DRIVER", "sqlite")
+	t.Setenv("JIANMANAGER_DATA_DIR", home)
+	t.Setenv("JIANMANAGER_SERVER_DEV_MODE", "false")
+	t.Setenv("JIANMANAGER_JWT_SECRET", key)
+	exe, err := os.Executable()
+	require.NoError(t, err)
+	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
+	defer cancel()
+	child := exec.CommandContext(ctx, exe, "-test.run=^TestCredentialPreflightBeforeRecovery$")
+	child.Env = append(os.Environ(), "JM_TEST_PANEL_PREFLIGHT="+cfg)
+	require.NoError(t, child.Run())
+	db, err = gorm.Open(sqlite.Open(file), &gorm.Config{})
+	require.NoError(t, err)
+	pool, err = db.DB()
+	require.NoError(t, err)
+	defer pool.Close()
+	require.False(t, db.Migrator().HasTable(&model.Instance{}))
+	var task model.Task
+	require.NoError(t, db.First(&task).Error)
+	require.Equal(t, model.TaskStateRunning, task.State)
+	_, _, err = preflightCredentials(db, key, false, "")
+	require.NoError(t, err)
+}
+
+func TestMigrationVerifiesOpenedDatabase(t *testing.T) {
+	db := credentialTestDB(t)
+	dir := t.TempDir()
+	file := filepath.Join(dir, "old.db")
+	require.NoError(t, os.WriteFile(file, []byte("other"), 0600))
+	cfg := config.DatabaseConfig{Driver: "sqlite", DSN: file}
+	target, err := database.ResolveMigrationTarget(cfg, "")
+	require.NoError(t, err)
+	require.ErrorContains(t, target.Verify(db), "目标")
+	for _, dsn := range []string{":memory:", "file:mem?mode=memory", filepath.Join(dir, "missing.db")} {
+		cfg.DSN = dsn
+		_, err = database.ResolveMigrationTarget(cfg, dir)
+		require.Error(t, err)
 	}
 }

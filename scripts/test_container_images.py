@@ -61,6 +61,8 @@ class ContainerDistribution(unittest.TestCase):
         publisher = load(".github/workflows/container-publish.yml")
         self.assertEqual(set(publisher["on"]), {"workflow_call"})
         publish = publisher["jobs"]["publish"]
+        self.assertEqual(publish["concurrency"]["queue"], "max")
+        self.assertIn("scripts/verify-release-tag.sh", str(publish))
         self.assertEqual(publish["concurrency"]["group"], "jianmanager-ghcr-latest")
         self.assertEqual(publish["permissions"], {"contents": "read", "packages": "write"})
         for guard in ["inputs.version", "refs/tags/v", "wcpe/JianManager"]:
@@ -153,7 +155,7 @@ class ContainerDistribution(unittest.TestCase):
             env = dict(GITHUB_ACTIONS="true", GITHUB_REPOSITORY="wcpe/JianManager", GITHUB_EVENT_NAME="push",
                        GITHUB_REF="refs/tags/v1.2.3", GITHUB_SHA="1" * 40, GH_TOKEN="test", GITHUB_ACTOR="example",
                        TMPDIR=d, PATH=d + os.pathsep + os.environ["PATH"])
-            for case, ok, pushes, tags in (("new", True, 6, 9), ("buildx_new", True, 6, 9),
+            for case, ok, pushes, tags in (("switch", False, 6, 7), ("new", True, 6, 9), ("buildx_new", True, 6, 9),
                                            ("buildx_partial", True, 0, 3), ("rerun", True, 0, 0),
                                            ("wrong_ref", False, 0, 0), ("ambiguous", False, 0, 0),
                                            ("conflict", False, 0, 0), ("stale", True, 0, 0),
@@ -186,7 +188,8 @@ if tool == "git" or tool == "gh" and "commits" in args[1]:
     print(sha)
 elif tool == "gh":
     if "releases/latest" in args[1]:
-        print("v1.2.4" if case == "stale" else "v1.2.3")
+        switched = case == "switch" and (Path(os.environ["TMPDIR"]) / "calls").read_text().count("create") >= 7
+        print("v1.2.4" if case == "stale" or switched else "v1.2.3")
     else:
         print(json.dumps(dict(tag_name="v1.2.3", draft=False, prerelease=False)))
 else:
@@ -236,7 +239,7 @@ else:
             sys.exit("ERROR: " + ref + "-other: not found")
         if case == "ambiguous":
             sys.exit("ERROR: failed to authorize\nERROR: " + ref + ": not found")
-        if case == "new" or case == "partial" and ref.endswith(":1.2.3"):
+        if case in ("new", "switch") or case == "partial" and ref.endswith(":1.2.3"):
             sys.exit("manifest unknown")
         if case == "blob_404" and ref.endswith(":1.2.3"):
             sys.exit("config blob sha256:missing: 404 Not Found")

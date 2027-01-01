@@ -94,6 +94,48 @@ class DistributionContract(unittest.TestCase):
             self.assertLess(commands.index(path), commands.index("sha256sum *"))
         self.assertLess(commands.index("--dry-run"), commands.index("gh release create"))
 
+    def test_verify_release_tag_resolves_exact_remote_ref(self):
+        import os
+        import shutil
+        import subprocess
+        import tempfile
+        if os.name == "nt" or not shutil.which("bash"):
+            self.skipTest("需要原生 Bash")
+        with tempfile.TemporaryDirectory() as d:
+            for name, body in {
+                "git": 'echo "$GITHUB_SHA"',
+                "gh": """case "$2" in
+                  */git/ref/tags/v1.2.3)
+                    case "$SCENARIO" in
+                      deleted) exit 1 ;;
+                      moved) echo commit "$OTHER" ;;
+                      annotated) echo tag "$OTHER" ;;
+                      lightweight) echo commit "$GITHUB_SHA" ;;
+                    esac ;;
+                  */git/tags/"$OTHER") echo commit "$GITHUB_SHA" ;;
+                  *) exit 1 ;;
+                esac""",
+            }.items():
+                tool = Path(d) / name
+                tool.write_text("#!/bin/sh\n" + body + "\n")
+                tool.chmod(0o755)
+            for case in ("deleted", "moved", "annotated", "lightweight"):
+                result = subprocess.run(["bash", "scripts/verify-release-tag.sh"],
+                    cwd=Path(__file__).resolve().parent.parent,
+                    env=dict(PATH=d + os.pathsep + os.environ["PATH"], SCENARIO=case,
+                             GITHUB_REPOSITORY="wcpe/JianManager", GITHUB_REF="refs/tags/v1.2.3",
+                             GITHUB_SHA="1"*40, OTHER="2"*40), capture_output=True)
+                self.assertEqual(result.returncode == 0, case in ("annotated", "lightweight"), case)
+
+    def test_release_rechecks_tag_before_each_writer(self):
+        self.assertEqual(self.release["concurrency"], {"group": "jianmanager-release", "queue": "max"})
+        for job in ("release", "npmjs", "github-npm"):
+            runs = "\n".join(s.get("run", "") for s in self.jobs[job]["steps"])
+            write = "gh release create" if job == "release" else "--publish"
+            self.assertIn("scripts/verify-release-tag", runs)
+            self.assertLess(runs.index("scripts/verify-release-tag"), runs.index(write))
+        self.assertIn("--verify-tag", str(self.jobs["release"]))
+
     def test_release_reuses_matching_assets_and_rejects_mutation(self):
         commands = "\n".join(step.get("run", "") for step in self.jobs["release"]["steps"])
         self.assertIn("release_json=$(gh api", commands)

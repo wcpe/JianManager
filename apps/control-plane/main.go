@@ -362,6 +362,10 @@ func runControlPlane(ctx context.Context, shutdown context.CancelFunc) error {
 	if err != nil {
 		return fmt.Errorf("初始化数据根失败: %w", err)
 	}
+	keyEncryptor, encSource, err := preflightCredentials(db.WithContext(ctx), cfg.ClientDist.KeyEncSecret, cfg.Server.DevMode, root.Abs("etc/client-key-enc.key"))
+	if err != nil {
+		return err
+	}
 	if err := db.WithContext(ctx).AutoMigrate(&model.DeploymentPin{}); err != nil {
 		return err
 	}
@@ -375,6 +379,13 @@ func runControlPlane(ctx context.Context, shutdown context.CancelFunc) error {
 		return fmt.Errorf("数据库迁移失败: %w", err)
 	}
 
+	if has, err := hasExistingClientKeyCiphertexts(db); err != nil {
+		return err
+	} else if has {
+		if err := validateClientKeyCiphertexts(db, keyEncryptor); err != nil {
+			return fmt.Errorf("迁移后凭据复核失败: %w", err)
+		}
+	}
 	if err := service.RecoverInterruptedProvisions(db); err != nil {
 		log.Fatalf("恢复未完成的搭建任务失败: %v", err)
 	}
@@ -680,37 +691,13 @@ func runControlPlane(ctx context.Context, shutdown context.CancelFunc) error {
 	// 加密密钥来源三轨（优先级 env 注入 > 生产自动生成 > dev 回退）：env 注入优先；
 	// 生产未注入则自动生成并持久化到 <dataRoot>/etc/client-key-enc.key（0600，跨重启用同一密钥）；
 	// dev_mode 回退内置开发密钥；自动生成失败优雅降级（密钥不可查看但不崩）。
-	keyEncPath := root.Abs("etc/client-key-enc.key")
-	existingClientKeyCiphertexts, err := hasExistingClientKeyCiphertexts(db)
-	if err != nil {
-		return err
-	}
-	keyEncryptor, encSource, err := service.ResolveKeyEncryptorWithExistingData(
-		cfg.ClientDist.KeyEncSecret, cfg.Server.DevMode, keyEncPath, existingClientKeyCiphertexts,
-	)
-	if err != nil {
-		if strings.TrimSpace(cfg.ClientDist.KeyEncSecret) != "" {
-			// 注入了非法 env 密钥：配错快失败，让运维即时修正。
-			return fmt.Errorf("初始化拉取密钥加密器失败: %w", err)
-		}
-		if existingClientKeyCiphertexts {
-			return fmt.Errorf("无法读取存量凭据，请恢复原密钥或在停机备份后对旧开发卷执行 migrate-dev-credentials: %w", err)
-		}
-		// 自动生成/持久化失败：密钥不可查看，其余功能正常；记录真实原因便于排障。
-		slog.Warn("拉取密钥加密密钥自动生成/持久化失败，降级为不可查看；可检查数据根 etc/ 目录权限或经 JIANMANAGER_CLIENT_KEY_ENC_SECRET 注入密钥", "path", keyEncPath, "error", err)
-	}
-	if existingClientKeyCiphertexts {
-		if err := validateClientKeyCiphertexts(db, keyEncryptor); err != nil {
-			return fmt.Errorf("存量凭据无法解密，请恢复原密钥或在停机备份后对旧开发卷执行 migrate-dev-credentials: %w", err)
-		}
-	}
 	switch encSource {
 	case service.KeyEncSourceGenerated:
 		slog.Info("已自动生成拉取密钥加密密钥并持久化（生产未注入环境变量），密钥可查看")
 	case service.KeyEncSourceDev:
 		slog.Warn("拉取密钥加密使用内置开发密钥（仅 dev_mode 生效），生产务必经 JIANMANAGER_CLIENT_KEY_ENC_SECRET 注入独立密钥")
 	case "":
-		// 降级日志已在 ResolveKeyEncryptor 返回错误时带真实原因输出。
+		slog.Warn("无法持久化凭据密钥，密钥查看功能不可用")
 	}
 	clientChannelSvc.SetKeyEncryptor(keyEncryptor)
 	secretRevealSvc := service.NewSecretRevealService(db, clientChannelSvc)

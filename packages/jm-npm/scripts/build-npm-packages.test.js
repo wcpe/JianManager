@@ -75,7 +75,7 @@ function syntheticBinary(tool, id) {
     data.writeUInt32LE(0xfeedfacf, 0)
     data.writeUInt32LE(arch === "x64" ? 0x01000007 : 0x0100000c, 4)
   }
-  return Buffer.concat([data, Buffer.from("github.com/wcpe/JianManager/apps/" + tool + " " + version)])
+  return Buffer.concat([data, Buffer.from("path\tgithub.com/wcpe/JianManager/apps/" + tool + "\njm-cli[" + version + "]")])
 }
 
 function fixture(t) {
@@ -138,16 +138,17 @@ test("使用主包和原生分包归档做离线安装，校验参数、退出�
   const opts = fixture(t)
   const fixtureCode = [
     "package main", 'import ("os";"fmt")',
+    'var stamp = "path\\tgithub.com/wcpe/JianManager/apps/jm\\njm-cli[1.2.3]"',
     'const identity = "github.com/wcpe/JianManager/apps/jm"',
     'const buildVersion = "1.2.3"',
-    'func main() { fmt.Print(identity, buildVersion, os.Getenv("JIANMANAGER_CLI_SOURCE"), "|", os.Args[1], "|", os.Args[2]); os.Exit(17) }',
+    'func main() { if stamp == "" { panic("missing") }; fmt.Print(identity, buildVersion, os.Getenv("JIANMANAGER_CLI_SOURCE"), "|", os.Args[1], "|", os.Args[2]); os.Exit(17) }',
   ].join("\n")
   const id = process.platform + "-" + process.arch
   for (const [tool, platforms] of Object.entries(matrix)) {
     if (!platforms.includes(id)) continue
     const source = path.join(opts.tmp, tool + ".go")
     const bin = path.join(opts.tmp, tool + (process.platform === "win32" ? ".exe" : ""))
-    fs.writeFileSync(source, fixtureCode.replace("apps/jm", "apps/" + tool))
+    fs.writeFileSync(source, fixtureCode.replaceAll("apps/jm", "apps/" + tool))
     execFileSync("go", ["build", "-ldflags", "-s -w", "-o", bin, path.basename(source)], {
       cwd: opts.tmp, env: { ...process.env, GOWORK: "off", GOPROXY: "off", CGO_ENABLED: "0" },
     })
@@ -361,4 +362,34 @@ test("GitHub 归档允许受限 HTTPS 重定向并清除跨域凭据", async () 
     if (url.endsWith("@wcpe%2fjm")) return { status: 200, ok: true, json: async () => ({ versions: { [version]: { dist: { tarball: source } } } }) }
     return { status: 302, ok: false, headers: { get: () => "http://evil.example/file" } }
   }), /来源不符/)
+})
+
+test("正式包拒绝混入同版本候选程序、其他版本或 full", t => {
+  const opts = fixture(t)
+  for (const [tool, platforms] of Object.entries(matrix)) {
+    for (const id of platforms) {
+      const file = path.join(opts.dist, tool + "-" + id.replace("win32", "windows").replace("x64", "amd64") + (id.startsWith("win32") ? ".exe" : ""))
+      const bin = syntheticBinary(tool, id)
+      for (const other of [version + "-rc.0", "1" + version]) {
+        fs.writeFileSync(file, Buffer.from(bin.toString("latin1").replaceAll(version, other), "latin1"))
+        assert.throws(() => buildPackages(opts), /入口或版本/)
+      }
+      if (tool === "jmctl") {
+        fs.writeFileSync(file, Buffer.concat([bin, Buffer.from("build\t-tags=jmctl_full\n")]))
+        assert.throws(() => buildPackages(opts), /入口或版本/)
+      }
+      fs.writeFileSync(file, bin)
+    }
+  }
+})
+
+test("首个平台包缺少可信回执时停止所有后续写入", async () => {
+  const packs = ["jm-linux-x64", "jm"].map(name => ({ name, version, integrity: "sha512-example" }))
+  const uploaded = new Set()
+  await assert.rejects(publishAll(packs, async (pkg, verify) => {
+    if (!uploaded.has(pkg)) return null
+    if (verify) throw Error("missing provenance")
+    return pkg.integrity
+  }, async pkg => uploaded.add(pkg), async () => {}), /missing provenance/)
+  assert.deepEqual([...uploaded], [packs[0]])
 })

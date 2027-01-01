@@ -2,7 +2,6 @@ package process
 
 import (
 	"context"
-	"io"
 
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/image"
@@ -66,8 +65,16 @@ func (c engineClient) ImageList(ctx context.Context, opts client.ImageListOption
 	r, err := c.Client.ImageList(ctx, opts)
 	return r.Items, err
 }
-func (c engineClient) ImagePull(ctx context.Context, ref string, opts client.ImagePullOptions) (io.ReadCloser, error) {
-	return c.Client.ImagePull(ctx, ref, opts)
+func (c engineClient) ImagePull(ctx context.Context, ref string, opts client.ImagePullOptions) error {
+	stream, err := c.Client.ImagePull(ctx, ref, opts)
+	if err != nil {
+		return err
+	}
+	// HTTP 200 之后还可能有层下载、解包或校验失败。Wait 解码消息并关闭响应体。
+	if err := stream.Wait(ctx); err != nil {
+		return err
+	}
+	return ctx.Err()
 }
 func (c engineClient) ImageRemove(ctx context.Context, ref string, opts client.ImageRemoveOptions) ([]image.DeleteResponse, error) {
 	r, err := c.Client.ImageRemove(ctx, ref, opts)

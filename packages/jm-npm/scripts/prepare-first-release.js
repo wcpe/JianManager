@@ -20,7 +20,7 @@ function prepare(version) {
       const [os, arch] = id.replace("win32", "windows").replace("x64", "amd64").split("-")
       const file = [tool, os, arch].join("-") + (os === "windows" ? ".exe" : "")
       execFileSync("go", ["build", "-trimpath", "-ldflags",
-        "-s -w -X github.com/wcpe/JianManager/internal/version.Version=" + version,
+        "-s -w -X github.com/wcpe/JianManager/internal/version.Version=jm-cli[" + version + "]",
         "-o", path.join(dist, file), "./apps/" + tool], {
         cwd: root, stdio: "inherit", env: { ...process.env, GOOS: os, GOARCH: arch, CGO_ENABLED: "0" },
       })

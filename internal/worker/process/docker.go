@@ -20,6 +20,7 @@ import (
 	"github.com/moby/moby/api/types/mount"
 	"github.com/moby/moby/api/types/network"
 	"github.com/moby/moby/client"
+	"github.com/moby/moby/client/pkg/versions"
 )
 
 // containerWorkDir 是实例工作目录在容器内的固定挂载点。
@@ -107,9 +108,16 @@ func CheckDockerAvailable(ctx context.Context) (string, error) {
 		return "", err
 	}
 	defer cli.Close()
+	return checkedDockerVersion(ctx, cli)
+}
+
+func checkedDockerVersion(ctx context.Context, cli dockerAPI) (string, error) {
 	v, err := cli.ServerVersion(ctx, client.ServerVersionOptions{})
 	if err != nil {
-		return "", fmt.Errorf("连接本机 Docker 守护进程失败: %w", err)
+		return "", fmt.Errorf("无法核对 Docker Engine（需要 API %s 或更高版本）: %w", client.MinAPIVersion, err)
+	}
+	if v.APIVersion == "" || versions.LessThan(v.APIVersion, client.MinAPIVersion) {
+		return "", fmt.Errorf("请升级宿主 Docker Engine，当前 API %s，最低要求 %s", v.APIVersion, client.MinAPIVersion)
 	}
 	return v.Version, nil
 }
@@ -750,13 +758,8 @@ func ensureImage(ctx context.Context, cli dockerAPI, ref string) error {
 	if imagePresent(images, ref) {
 		return nil
 	}
-	rc, err := cli.ImagePull(ctx, ref, client.ImagePullOptions{})
-	if err != nil {
+	if err := cli.ImagePull(ctx, ref, client.ImagePullOptions{}); err != nil {
 		return fmt.Errorf("拉取镜像失败: %w", err)
-	}
-	defer rc.Close()
-	if _, err := io.Copy(io.Discard, rc); err != nil {
-		return fmt.Errorf("读取拉取进度失败: %w", err)
 	}
 	return nil
 }

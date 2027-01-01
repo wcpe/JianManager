@@ -53,7 +53,7 @@ func (m *Manager) mountsDockerWorkDir(c containertypes.Summary) bool {
 	return false
 }
 
-const dockerStopUnknown = "Docker 容器归属或退出状态未核实，请先检查本节点的容器和引擎"
+const dockerStopUnknown = "Docker 容器归属或退出状态未核实，请先检查本节点的容器和引擎（最低 API " + client.MinAPIVersion + "）"
 
 func (e *StopPreflightEvidence) blockDocker(uuid string) {
 	e.LoadKnown = false

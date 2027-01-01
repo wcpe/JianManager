@@ -13,6 +13,10 @@
 | github-npm | npm.pkg.github.com | `packages: write`，仅发布步骤使用仓库令牌 |
 | ghcr | ghcr.io | `packages: write`，只上传已经测试的双架构镜像 |
 
+正式工作流按版本排队。GitHub Release、两个 npm 渠道及 GHCR 各自在写入前重新校验远端标签和提交，支持轻量标签及注释标签。远端标签不存在或已改指时停止，创建 Release 禁止隐式创建标签。
+
+交叉编译的轻量 CLI 使用有明确边界的版本标记。制包核对平台、入口和完整版本，拒绝 full 形态及混入正式版的候选程序。每个 npm 包上传后先核对摘要和 latest，npmjs 还核对可信发布身份及来源声明。回执延迟时重试读取，失败会停止后续包，两个主包排在所有平台包之后。
+
 各注册表独立发布和复核。GitHub Release 成功不代表其他通道成功。勿通过重新打标签或覆盖其他版本解决不一致。
 
 ## npm 首次接入
@@ -38,7 +42,7 @@ GitHub Release 成功后，各注册表仍可能独立失败。二进制、内�
 - 在具备包读取权限并已登录 GitHub CLI 的维护终端运行 `node packages/jm-npm/scripts/check-github-packages.js X.Y.Z`，检查最新正式版对应的九个 npm 包、三个镜像及仓库关联和公开状态。此命令只读，检查最新 100 个版本。首次默认私有时需维护者另行确认可见性，不能把上传成功当作公开可用。
 - 核对 [GitHub npm 权限](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-npm-registry) 和 [容器权限](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry)。已有同名包必须关联本仓库，并允许此仓库的 Actions 写入。分别确认 npm 包及容器包可见性，公开仓库不会自动使所有包公开。
 - 使用隔离的 npm 配置核验 GitHub 注册表上的两个主包和七个平台包。按 [包说明](../../../packages/jm-npm/README.md) 在临时用户前缀安装。核对实际获取的仓库 URL、版本及摘要，避免意外回退到另一注册表。
-- 对三个镜像逐一使用 `docker buildx imagetools inspect` 核对 `vX.Y.Z`、`X.Y.Z` 的 amd64、arm64 摘要。只在当前最新正式版上同步 `latest`。核对源码仓库、提交和版本标签，检查登录用户及预期匿名访问权限。禁止在业务数据卷上做升级演练。
+- 对三个镜像逐一使用 `docker buildx imagetools inspect` 核对 `vX.Y.Z`、`X.Y.Z` 的 amd64、arm64 摘要。只在当前最新正式版上同步 `latest`。若同步中途检测到最新版本变化，本轮失败并报告已处理的角色。用最新正式版复核并补齐全部三个角色，不能将旧版强制设为 latest。核对源码仓库、提交和版本标签，检查登录用户及预期匿名访问权限。禁止在业务数据卷上做升级演练。
 
 ## 无发布验证
 

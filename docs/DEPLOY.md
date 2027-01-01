@@ -153,7 +153,7 @@ business_action_policy: []  # 第三方业务动作授权；默认不开放，�
 | `JIANMANAGER_DATA_DIR` | 数据根（资产/缓存） | 进程目录下 `data/` |
 | `JIANMANAGER_CLIENT_KEY_ENC_SECRET` | client_dist.key_enc_secret | 使用原有 32 字节密钥的 Base64。生产环境只有无密文的新库才会自动生成密钥 |
 
-> **凭据主密钥**　面板优先读取 `JIANMANAGER_CLIENT_KEY_ENC_SECRET`，环境变量部署每次都要注入同一密钥。生产环境未配置时读取数据根的 `etc/client-key-enc.key`。新库没有密文时可生成并持久化该文件。存在对象存储、客户端拉取、助手或 MCP 密文时，密钥缺失、错误或存在不可读的密文都会阻止启动。请恢复对应的配置、密钥及数据库备份。拉取鉴权仍使用哈希，详见 [ADR-044](adr/README.md)。
+> **凭据主密钥**　面板在修改业务表和恢复任务前检查存量凭据。生产模式禁止通过环境变量或文件使用内置开发密钥。面板优先读取 `JIANMANAGER_CLIENT_KEY_ENC_SECRET`，环境变量部署每次都要注入同一密钥。生产环境未配置时读取数据根的 `etc/client-key-enc.key`。新库没有密文时可生成并持久化该文件。存在对象存储、客户端拉取、助手或 MCP 密文时，密钥缺失、错误或存在不可读的密文都会阻止启动。请恢复对应的配置、密钥及数据库备份。拉取鉴权仍使用哈希，详见 [ADR-044](adr/README.md)。
 
 ## 5. 首次启动引导
 
@@ -576,6 +576,8 @@ docker compose logs --tail 50 worker-01
 
 ### 升级与独立 CLI
 
+管理 Docker 实例的 Worker 需要宿主 Docker Engine API 1.40 或更高版本。升级前在该节点使用服务账户运行 `docker version --format '{{.Server.APIVersion}}'`，检查服务端 API 和套接字权限。版本过低时先升级宿主引擎，再核对节点的 Docker 可用性和受管容器。独立进程和 daemon 实例不依赖 Docker。
+
 先安排维护窗口并备份数据，确认游戏已保存退出。预构建部署改为目标 `JM_IMAGE_TAG` 后运行 `docker compose pull`，本机构建部署切到目标源码后运行 `docker compose build`。再执行 `docker compose up -d` 和 `docker compose ps`，核对登录、节点身份、隧道和日志。切换镜像不会撤销已执行的数据库迁移。
 
 容器中的 Control Plane 和 Worker 禁止直接替换自身二进制，升级必须切换 Compose 的镜像标签或源码版本后重建。Worker 运行层使用带 glibc 的 Temurin 21 JRE，以兼容按 Foojay 下载的 glibc JDK。
@@ -586,11 +588,11 @@ docker compose logs --tail 50 worker-01
 
 1. 停止旧服务并完整备份数据库、数据卷、密钥及原有配置，准备可恢复的隔离副本。先用隔离副本确认恢复流程。旧开发密钥公开过，迁移后应轮换相关外部凭据。
 2. 通过密钥管理器生成并保存独立的 32 字节随机密钥，用 Base64 形式经 `JIANMANAGER_CLIENT_KEY_ENC_SECRET` 注入新配置，此后每次启动都需提供同一值。不要在命令行、日志或提交中写入实际密钥。
-3. 选定新版本的 Compose 文件和镜像，沿用旧项目名与数据卷并确认服务均已停止。先运行第一条预检，核对需要迁移的字段数量。确认备份有效后才执行第二条。原生程序可直接运行 `control-plane migrate-dev-credentials --config FILE`，同样需要生产模式和原数据库。
+3. 选定新版本的 Compose 文件和镜像，沿用旧项目名与数据卷并确认服务均已停止。先运行第一条预检，核对需要迁移的字段数量。确认备份有效后才执行第二条。原生程序可运行 `control-plane migrate-dev-credentials --config FILE`，同样需要生产模式和原数据库。SQLite 路径为相对路径时，两次命令都必须增加 `--work-dir DIR`，DIR 是原服务工作目录的绝对路径。支持现有磁盘库的普通路径、`file:` URI 和查询参数。确认配置、环境覆盖和卷映射都指向原库，记录预检输出中的目标标识，用它替换下方的 `TARGET_ID`。目标标识只用于复核地址，无法判断同一路径的数据库是否已被替换。
 
 ```sh
 docker compose run --rm --no-deps control-plane migrate-dev-credentials --config configs/control-plane.yml
-docker compose run --rm --no-deps control-plane migrate-dev-credentials --config configs/control-plane.yml --apply
+docker compose run --rm --no-deps control-plane migrate-dev-credentials --config configs/control-plane.yml --apply --target TARGET_ID
 ```
 
 预检不会修改凭据。执行时仅重新加密使用旧开发密钥的字段，已使用目标密钥的字段保持不变。无法解密或写入时整个事务回滚。再次预检应显示零个待迁移字段。启动面板并核对对象存储、客户端密钥、助手及 MCP，再启动节点并确认连接。回退时一起恢复备份中的库、配置与原密钥。

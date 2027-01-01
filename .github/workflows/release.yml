@@ -38,6 +38,11 @@ on:
     tags: ['v*']
   workflow_dispatch:
 
+# 各正式版依次完成所有发布渠道，防止两个版本交错改写 latest。
+concurrency:
+  group: jianmanager-release
+  queue: max
+
 permissions:
   contents: read
 
@@ -386,7 +391,7 @@ jobs:
           set -euo pipefail
           # 必须在 CP 编译前注入：go:embed 只打包编译期已存在的文件，漏掉则发布
           # 版 CP 的 /downloads/jmctl-* 恒 503,install-worker 分发与升级同步失效。
-          LDFLAGS="-s -w -X github.com/wcpe/JianManager/internal/version.Version=${VERSION}"
+          LDFLAGS="-s -w -X github.com/wcpe/JianManager/internal/version.Version=jm-cli[${VERSION}]"
           mkdir -p internal/controlplane/embed/jmctl
           GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "${LDFLAGS}" \
             -o internal/controlplane/embed/jmctl/jmctl-windows-amd64.exe ./apps/jmctl
@@ -453,7 +458,7 @@ jobs:
           set -euo pipefail
           # 每件制品只有一个来源。Windows 作业提供 exe，Linux 作业提供 Linux 及 macOS，
           # 避免后续合并下载时同名文件覆盖已经通过 smoke 的程序。
-          LDFLAGS="-s -w -X github.com/wcpe/JianManager/internal/version.Version=${VERSION}"
+          LDFLAGS="-s -w -X github.com/wcpe/JianManager/internal/version.Version=jm-cli[${VERSION}]"
           mkdir -p dist
           for target in $JM_TARGETS; do
             os="${target%%/*}"
@@ -482,7 +487,7 @@ jobs:
           # 可后续增量」，此处兑现。
           # 只出 linux/windows amd64：jmctl 直连本机 daemon 的 socket/命名管道，
           # 实际部署只有这两类主机。
-          LDFLAGS="-s -w -X github.com/wcpe/JianManager/internal/version.Version=${VERSION}"
+          LDFLAGS="-s -w -X github.com/wcpe/JianManager/internal/version.Version=jm-cli[${VERSION}]"
           mkdir -p dist
           for target in $JMCTL_TARGETS; do
             [[ "$target" == "${{ matrix.os }}/${{ matrix.arch }}" ]] || continue
@@ -685,6 +690,7 @@ jobs:
           TAG_NAME: ${{ needs.metadata.outputs.release_tag }}
         run: |
           set -euo pipefail
+          bash scripts/verify-release-tag.sh
           release_error="${RUNNER_TEMP}/release-lookup.err"
           set +e
           release_json=$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${TAG_NAME}" 2>"${release_error}")
@@ -724,7 +730,7 @@ jobs:
             done < <(find dist -maxdepth 1 -type f -print | sort)
             echo "正式 Release 已存在且资产摘要一致，跳过覆盖。"
           else
-            gh release create "${TAG_NAME}" dist/* \
+            gh release create "${TAG_NAME}" dist/* --verify-tag \
               --title "${TAG_NAME}" \
               --generate-notes \
               --repo "${GITHUB_REPOSITORY}"
@@ -753,6 +759,10 @@ jobs:
           path: npm-packs
       - name: 验证同批归档摘要
         run: cd npm-packs && sha256sum --strict -c sha256sums.txt
+      - name: 复核远端正式标签仍指向本次提交
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/verify-release-tag.sh
       - name: 用 GitHub Actions OIDC 发布到 npmjs.org
         env:
           JM_VERSION: ${{ needs.metadata.outputs.version }}
@@ -781,6 +791,10 @@ jobs:
           path: npm-packs
       - name: 验证同批归档摘要
         run: cd npm-packs && sha256sum --strict -c sha256sums.txt
+      - name: 复核远端正式标签仍指向本次提交
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/verify-release-tag.sh
       - name: 用仓库授权发布到 GitHub Packages
         env:
           JM_VERSION: ${{ needs.metadata.outputs.version }}
