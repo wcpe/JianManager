@@ -107,7 +107,7 @@ type GuideDraft struct {
 	Revision uint64   `json:"revision"`
 }
 
-var privateGuideText = regexp.MustCompile(`(?i)(?:[[:alpha:]]:[/\\]|/(?:home|users|var|srv|opt|root|etc|private|mnt)/|https?://|(?:[0-9]{1,3}\.){3}[0-9]{1,3}|[[:alnum:]._-]+@[[:alnum:]-]+\.)`)
+var privateGuideText = regexp.MustCompile(`(?i)(?:^|[\s:=,\["'])(?:[/\\]|[a-z]:[/\\])|(?:[[:alpha:]]:[/\\]|/(?:home|users|var|srv|opt|root|etc|private|mnt)/|https?://|(?:[0-9]{1,3}\.){3}[0-9]{1,3}|[[:alnum:]._-]+@[[:alnum:]-]+\.)`)
 
 func (s *ReleaseDesk) GuideDraft(ctx context.Context, actor, id uint, in GuideSeed) (GuideDraft, error) {
 	var out GuideDraft

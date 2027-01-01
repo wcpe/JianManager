@@ -258,6 +258,9 @@ func AutoMigrate(db *gorm.DB) error {
 		&model.GitOpsSource{},
 		&model.GitOpsObservation{},
 		// GitOps P3 工作区、提交链、冲突草稿、环境基线和实例覆盖。
+		&model.DeploymentPin{},
+		&model.ReleaseOperation{},
+		&model.ReleaseWave{},
 		&model.GitOpsWorkspace{},
 		&model.GitOpsWorkspaceFile{},
 		&model.GitOpsWorkspaceCommit{},

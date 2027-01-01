@@ -268,9 +268,6 @@ type CreateInstanceRequest struct {
 
 // Create 创建内部编排的实例。搭建和克隆在分配端口前已经持有分配锁。
 func (s *InstanceService) Create(req CreateInstanceRequest) (*model.Instance, error) {
-	if !s.deployment.accepts(&model.Instance{Name: req.Name}) {
-		return nil, ErrPlaneMismatch
-	}
 	return s.create(req, false)
 }
 
@@ -280,6 +277,9 @@ func (s *InstanceService) CreateManual(req CreateInstanceRequest) (*model.Instan
 }
 
 func (s *InstanceService) create(req CreateInstanceRequest, manual bool) (*model.Instance, error) {
+	if !s.deployment.accepts(&model.Instance{Name: req.Name}) {
+		return nil, ErrPlaneMismatch
+	}
 	if !validConsoleEncoding(req.ConsoleEncoding) {
 		return nil, fmt.Errorf("%w: %s（合法值 auto/utf8/gbk）", ErrInvalidConsoleEncoding, req.ConsoleEncoding)
 	}
@@ -1374,7 +1374,7 @@ func demoteRemainingSnapshotBacklinksInTx(tx *gorm.DB, instanceID uint) error {
 // stopForDelete 删除前的同步停止编排。与 Stop 的异步委托不同：删除必须确证
 // 进程处置已发起且 Worker 受理，才能继续删目录/删记录，故同步调 StopInstance 并等待结果。
 func (s *InstanceService) stopForDelete(instance *model.Instance) error {
-	if productionInstance(instance) {
+	if s.protects(instance) {
 		return ErrProductionConfirmation
 	}
 
@@ -1505,7 +1505,7 @@ func (s *InstanceService) startWithGuard(id, expectedNodeID uint, before func(*m
 	if err != nil {
 		return err
 	}
-	if productionInstance(instance) && before == nil {
+	if s.protects(instance) && before == nil {
 		return ErrProductionConfirmation
 	}
 	if expectedNodeID != 0 && instance.NodeID != expectedNodeID {
@@ -1651,7 +1651,7 @@ func (s *InstanceService) stopInternal(id, expectedNodeID uint) error {
 	if err != nil {
 		return err
 	}
-	if productionInstance(instance) {
+	if s.protects(instance) {
 		return ErrProductionConfirmation
 	}
 	if expectedNodeID != 0 && instance.NodeID != expectedNodeID {
@@ -1696,7 +1696,7 @@ func (s *InstanceService) restartInternal(id, expectedNodeID uint) error {
 	if err != nil {
 		return err
 	}
-	if productionInstance(instance) {
+	if s.protects(instance) {
 		return ErrProductionConfirmation
 	}
 	if expectedNodeID != 0 && instance.NodeID != expectedNodeID {
@@ -1798,7 +1798,7 @@ func (s *InstanceService) killInternal(id, expectedNodeID uint) error {
 	if err != nil {
 		return err
 	}
-	if productionInstance(instance) {
+	if s.protects(instance) {
 		return ErrProductionConfirmation
 	}
 	if expectedNodeID != 0 && instance.NodeID != expectedNodeID {
@@ -1914,7 +1914,7 @@ func (s *InstanceService) sendCommandInternal(id uint, command string, expectedN
 	if err != nil {
 		return err
 	}
-	if productionInstance(instance) && productionCommand(command) {
+	if s.protects(instance) && (deskEnvironment(instance) != "prod" || productionCommand(command)) {
 		return ErrProductionConfirmation
 	}
 	if expectedNodeID != 0 && instance.NodeID != expectedNodeID {

@@ -136,7 +136,10 @@ func (a *FileServiceDeliveryAdapter) ReclaimFile(context.Context, uint, string) 
 	return "", ErrDeliveryExecutionMissing
 }
 
+func (s *DeliveryService) SetDeployment(d *Deployment) { s.deployment = d }
+
 type DeliveryService struct {
+	deployment         *Deployment
 	jarAuthorizer      func(uint, uint) bool
 	jarManifests       *gitops.ManifestService
 	jars               JarDeliveryDriver
@@ -776,7 +779,7 @@ func (s *DeliveryService) executeDelivery(ctx context.Context, id uint, claimed 
 				return err
 			}
 			for k := range locked {
-				if productionInstance(&locked[k]) {
+				if s.deployment.protects(&locked[k]) {
 					return ErrProductionConfirmation
 				}
 			}

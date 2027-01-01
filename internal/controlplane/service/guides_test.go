@@ -3,7 +3,9 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -48,6 +50,17 @@ func TestGuideLegacyInstallationNeverImplicitlySelectsProduction(t *testing.T) {
 	}
 }
 
+func TestGuidePinRejectsReadableIdentityOnUnix(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows uses directory ACLs")
+	}
+	s, _, _ := newDesk(t)
+	file := pinDesk(t, s, DevelopmentPlane, "")
+	require.NoError(t, os.Chmod(file, 0o644))
+	_, err := PinDeployment(s.db, DevelopmentPlane, file, "", true)
+	require.ErrorIs(t, err, ErrPlaneMismatch)
+}
+
 func TestGuideIndependentPanels(t *testing.T) {
 	_, err := PlaneRole(ProductionPlane, true, true)
 	require.Error(t, err)
@@ -68,7 +81,8 @@ func TestGuideIndependentPanels(t *testing.T) {
 	a, _ := deskText("velocity.toml", "bind='qa'\nshow-max-players = 40")
 	b, _ := deskText("velocity.toml", "bind='qa'\nshow-max-players = 51")
 	body, _ := json.Marshal(deskPlan{Role: model.InstanceRoleProxy, Files: []deskFile{{"velocity.toml", a, b}}})
-	row := model.ReleaseOperation{InstanceID: 2, OwnerID: 7, State: "verified", InstanceName: "test-velocity", Environment: "test", Kind: "test", Receipt: strings.Repeat("e", 64), Commit: strings.Repeat("c", 40), Plan: string(body)}
+	verified := time.Now().UTC().Truncate(time.Second)
+	row := model.ReleaseOperation{VerifiedAt: &verified, InstanceID: 2, OwnerID: 7, State: "verified", InstanceName: "test-velocity", Environment: "test", Kind: "test", Receipt: strings.Repeat("e", 64), Commit: strings.Repeat("c", 40), Plan: string(body)}
 	row.Digest = operationDigest(&row)
 	require.NoError(t, dev.db.Create(&row).Error)
 	_, err = dev.ExportProof(ctx, 8, row.ID)
@@ -323,4 +337,88 @@ instances:
 	require.Error(t, e)
 	_, e = deskDeclaration(p, raw, "prod/south", true)
 	require.Error(t, e)
+}
+
+func TestGuideProductionProtectsUnassignedImports(t *testing.T) {
+	db, id := newTerminalTestDB(t, "http://example.invalid:9000")
+	require.NoError(t, db.Model(&model.Instance{}).Where("id=?", id).Updates(map[string]any{"tags": "[]", "name": "lobby", "status": model.InstanceStatusStopped}).Error)
+	d := &Deployment{Role: ProductionPlane, SecureWorker: true}
+	svc := NewInstanceService(db, nil, nil)
+	svc.SetDeployment(d)
+	require.ErrorIs(t, svc.Start(id), ErrProductionConfirmation)
+	tr := NewTerminalService(db, strings.Repeat("k", 32), "")
+	tr.SetDeployment(d)
+	token, e := tr.IssueToken(id, "write", "example.invalid", true)
+	require.NoError(t, e)
+	require.Equal(t, "read", token.Permission)
+	batch := NewInstanceBatchService(db, nil)
+	batch.SetInstanceService(svc)
+	current, e := svc.GetByID(id)
+	require.NoError(t, e)
+	require.ErrorIs(t, batch.delegateBatchOne(InstanceBatchRequest{Action: InstanceBatchStart}, current), ErrProductionConfirmation)
+	for _, create := range []func(CreateInstanceRequest) (*model.Instance, error){svc.Create, svc.CreateManual} {
+		_, err := create(CreateInstanceRequest{Name: "test-demo"})
+		require.ErrorIs(t, err, ErrPlaneMismatch)
+	}
+	var count int64
+	require.NoError(t, db.Model(&model.Instance{}).Where("name=?", "test-demo").Count(&count).Error)
+	require.Zero(t, count)
+}
+
+func TestGuideRollbackCannotRenewExpiredProof(t *testing.T) {
+	s, d, _ := newDesk(t)
+	pinDesk(t, s, DevelopmentPlane, "")
+	ctx := t.Context()
+	a := d.values["velocity.toml"]
+	b, e := deskText("velocity.toml", "show-max-players = 59")
+	require.NoError(t, e)
+	body, _ := json.Marshal(deskPlan{Role: model.InstanceRoleProxy, Files: []deskFile{{"velocity.toml", a, b}}})
+	expired := time.Now().UTC().Add(-8 * 24 * time.Hour)
+	row := model.ReleaseOperation{VerifiedAt: &expired, InstanceID: 2, OwnerID: 7, Environment: "test", Kind: "test", InstanceName: "test-velocity", Commit: strings.Repeat("d", 40), State: "verified", Receipt: strings.Repeat("e", 64), Plan: string(body)}
+	row.Digest = operationDigest(&row)
+	require.NoError(t, s.db.Create(&row).Error)
+	d.values["velocity.toml"] = b
+	o, e := s.Request(ctx, 7, DeskRequest{Target: 2, ParentID: row.ID, Kind: "rollback", Reason: "restore original"})
+	require.NoError(t, e)
+	done, e := s.Act(ctx, 7, o.ID, "execute", DeskAction{Digest: o.Digest, Confirmation: o.InstanceName})
+	require.NoError(t, e)
+	require.Equal(t, "verified", done.State)
+	_, e = s.ExportProof(ctx, 7, row.ID)
+	require.ErrorIs(t, e, ErrTestProof)
+}
+
+func TestGuideEmergencyReconciliationAfterCrash(t *testing.T) {
+	for _, written := range []bool{true, false} {
+		s, d, req := newDesk(t)
+		ctx := t.Context()
+		o, e := s.Request(ctx, 7, req)
+		require.NoError(t, e)
+		require.NoError(t, s.db.Model(&model.ReleaseOperation{}).Where("id=?", o.ID).Update("state", "running").Error)
+		if written {
+			d.values[req.Path] = o.Files[0].After
+		}
+		require.NoError(t, s.Recover())
+		restored, e := s.Detail(ctx, 7, o.ID)
+		require.NoError(t, e)
+		require.True(t, restored.NeedsSync)
+		require.Equal(t, "failed", restored.State)
+		moved := false
+		expected := d.values[req.Path]
+		deskRemote(t, s, map[string]string{repoConfig("prod", "prod-velocity", req.Path): expected.Text}, &moved)
+		d.values[req.Path], _ = deskText(req.Path, "show-max-players = 90")
+		_, e = s.Act(ctx, 7, o.ID, "sync", DeskAction{Digest: o.Digest})
+		require.ErrorIs(t, e, gitops.ErrInputChanged)
+		d.values[req.Path] = expected
+		done, e := s.Act(ctx, 7, o.ID, "sync", DeskAction{Digest: o.Digest})
+		require.NoError(t, e)
+		require.False(t, done.NeedsSync)
+		require.Empty(t, d.actions)
+	}
+}
+
+func TestGuideAbsolutePathValuesAreNotPortable(t *testing.T) {
+	for _, v := range []string{t.TempDir(), string('/') + "custom-volume" + string('/') + "state", string([]byte{92, 92}) + "files" + string([]byte{92}) + "share"} {
+		require.True(t, privateGuideText.MatchString("location: '"+v+"'"))
+	}
+	require.False(t, privateGuideText.MatchString("location: config/relative.yml"))
 }

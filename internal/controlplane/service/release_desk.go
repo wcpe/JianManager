@@ -612,10 +612,22 @@ func (s *ReleaseDesk) act(ctx context.Context, actor, id uint, action string, in
 		if !o.NeedsSync || actor != o.OwnerID {
 			return DeskDetail{}, ErrDeskBlocked
 		}
-		if _, err = s.checkGit(ctx, i, o.Files); err != nil {
+		// A failed operation may have stopped before the first write. Reconcile
+		// only recorded originals or candidates, never arbitrary live content.
+		observed := slices.Clone(o.Files)
+		for idx, f := range observed {
+			v, e := s.node.Read(ctx, i, f.Path)
+			if e != nil || (v.SHA256 != f.After.SHA256 && (o.State != "failed" || v.SHA256 != f.Before.SHA256)) {
+				return DeskDetail{}, gitops.ErrInputChanged
+			}
+			if v.SHA256 != f.After.SHA256 {
+				observed[idx].After = f.Before
+			}
+		}
+		if _, err = s.checkGit(ctx, i, observed); err != nil {
 			return DeskDetail{}, err
 		}
-		for _, f := range o.Files {
+		for _, f := range observed {
 			v, e := s.node.Read(ctx, i, f.Path)
 			if e != nil || v.SHA256 != f.After.SHA256 {
 				return DeskDetail{}, gitops.ErrInputChanged
@@ -684,6 +696,9 @@ func (s *ReleaseDesk) act(ctx context.Context, actor, id uint, action string, in
 		defer cancel()
 		state, receipt, runErr := s.apply(run, i, &o.ReleaseOperation, p)
 		updates := map[string]any{"state": state, "receipt": receipt}
+		if runErr == nil && state == "verified" {
+			updates["verified_at"] = time.Now().UTC().Truncate(time.Second)
+		}
 		if runErr != nil {
 			updates["state"] = "failed"
 			updates["failure"] = "RECHECK_FILES_AND_PROCESS"
@@ -696,8 +711,8 @@ func (s *ReleaseDesk) act(ctx context.Context, actor, id uint, action string, in
 			if res.Error != nil || res.RowsAffected != 1 {
 				return ErrDeskBlocked
 			}
-			if runErr == nil && o.Kind == "rollback" {
-				return tx.Model(&model.ReleaseOperation{}).Where("id = ? AND instance_id = ?", o.ParentID, i.ID).Update("needs_sync", false).Error
+			if runErr == nil && o.Kind == "rollback" && env == "prod" {
+				return tx.Model(&model.ReleaseOperation{}).Where("id = ? AND instance_id = ?", o.ParentID, i.ID).UpdateColumn("needs_sync", false).Error
 			}
 			return nil
 		}); err != nil {
@@ -763,6 +778,9 @@ func (s *ReleaseDesk) apply(ctx context.Context, i *model.Instance, o *model.Rel
 // A crash can leave partial writes. Never retry an unacknowledged operation on boot.
 func (s *ReleaseDesk) Recover() error {
 	return s.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Model(&model.ReleaseOperation{}).Where("state=? AND environment=? AND kind IN ?", "running", "prod", []string{"emergency", "rollback"}).UpdateColumn("needs_sync", true).Error; err != nil {
+			return err
+		}
 		if err := tx.Model(&model.ReleaseOperation{}).Where("state = ?", "running").Updates(map[string]any{"state": "failed", "failure": "RECHECK_FILES_AND_PROCESS"}).Error; err != nil {
 			return err
 		}

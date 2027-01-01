@@ -88,3 +88,18 @@ func TestDeskProductionTerminalIsReadOnly(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "read", r.Permission)
 }
+
+func TestDeskPartialAdditionDoesNotDeleteUnwrittenFile(t *testing.T) {
+	driver, stub, plan := jarWorkerFixture(t)
+	i, err := driver.inst.GetByID(plan.TargetID)
+	require.NoError(t, err)
+	n := &deskWorker{inst: driver.inst, files: driver.files, assets: driver.plugins.asset, catalog: driver.catalog, business: driver.business}
+	const p = "plugins/Example/sample.yml"
+	absent := missingDeskFile(p)
+	untouched := deskFile{Path: p, Before: absent, After: absent}
+	require.NoError(t, n.Prepare(t.Context(), i, untouched))
+	require.Error(t, n.Write(t.Context(), i, untouched))
+	require.Zero(t, stub.writes)
+	untouched.Before = missingDeskFile("other.yml")
+	require.Error(t, n.Prepare(t.Context(), i, untouched))
+}

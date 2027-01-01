@@ -51,6 +51,13 @@ func deskEnvironment(i *model.Instance) string {
 	return env
 }
 
+// A production installation also protects imports that do not have tags yet.
+func (d *Deployment) protects(i *model.Instance) bool {
+	return d != nil && d.Role == ProductionPlane || productionInstance(i)
+}
+func (s *InstanceService) protects(i *model.Instance) bool {
+	return s != nil && s.deployment.protects(i) || productionInstance(i)
+}
 func productionCommand(cmd string) bool {
 	if strings.ContainsAny(cmd, "\r\n\x00") {
 		return true

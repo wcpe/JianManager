@@ -472,6 +472,7 @@ func runControlPlane(ctx context.Context, shutdown context.CancelFunc) error {
 	diagnosticsSvc.SetHTTPClientProvider(outboundProvider.Client)
 	dockerImageSvc := service.NewDockerImageService(db, pool)
 	terminalSvc := service.NewTerminalService(db, wsTokenSecret, fmt.Sprintf("ws://localhost:%d", cfg.Server.Port))
+	terminalSvc.SetDeployment(install)
 	fileSvc := service.NewFileService(db, pool)
 	fileVersionSvc := service.NewFileVersionService(db, pool, service.FileVersionConfig{
 		MaxPerFile:   cfg.FileVersion.MaxPerFile,
@@ -1088,6 +1089,7 @@ func runControlPlane(ctx context.Context, shutdown context.CancelFunc) error {
 	approvalExec.SetTestLeases(testLeases)
 	// P6 GitOps 交付看板：登记批次/目标/步骤并复用统一审批与任务中心。
 	deliverySvc := service.NewDeliveryService(db, taskSvc, approvalSvc)
+	deliverySvc.SetDeployment(install)
 	deliverySvc.SetDevMode(cfg.Server.DevMode)
 	deliverySvc.SetAudit(auditSvc)
 	deliveryAdapter := service.NewFileServiceDeliveryAdapter(fileSvc)

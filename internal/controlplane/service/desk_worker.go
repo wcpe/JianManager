@@ -156,8 +156,16 @@ func (n *deskWorker) Prepare(ctx context.Context, i *model.Instance, f deskFile)
 	if _, _, e := n.bound(i); e != nil {
 		return e
 	}
+	if f.After.Missing && f.Before.Missing {
+		// A later addition was never written. Preserve its absence as a CAS guard;
+		// equal hashes prevent the executor from dispatching a write or delete.
+		if f.Before != missingDeskFile(f.Path) || f.After != f.Before {
+			return ErrDeskBlocked
+		}
+		return CheckManagedFileWrite(n.inst.db, i.ID, f.Path)
+	}
 	if f.After.Missing || f.Before.Missing {
-		if (f.After.Jar != nil || f.Before.Jar != nil) && deskEnvironment(i) != "test" || f.After.Missing && f.Before.Missing || CheckManagedFileWrite(n.inst.db, i.ID, f.Path) != nil {
+		if (f.After.Jar != nil || f.Before.Jar != nil) && deskEnvironment(i) != "test" || CheckManagedFileWrite(n.inst.db, i.ID, f.Path) != nil {
 			return ErrDeskBlocked
 		}
 		if f.After.Missing {
@@ -206,6 +214,9 @@ func (n *deskWorker) Write(ctx context.Context, i *model.Instance, f deskFile) e
 	defer n.inst.acquireInstanceOperation(i.ID)()
 	if err := n.Prepare(ctx, i, f); err != nil {
 		return err
+	}
+	if f.Before.Missing && f.After.Missing {
+		return ErrDeskBlocked
 	}
 	body := []byte(f.After.Text)
 	if f.After.Jar != nil {

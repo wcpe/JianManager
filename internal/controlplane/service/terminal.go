@@ -12,10 +12,13 @@ import (
 )
 
 // TerminalService 终端连接服务。
+func (s *TerminalService) SetDeployment(d *Deployment) { s.deployment = d }
+
 type TerminalService struct {
-	db        *gorm.DB
-	jwtSecret string
-	baseURL   string // CP 自身地址（用于代理 WS URL）
+	deployment *Deployment
+	db         *gorm.DB
+	jwtSecret  string
+	baseURL    string // CP 自身地址（用于代理 WS URL）
 }
 
 // NewTerminalService 创建终端服务。
@@ -43,7 +46,7 @@ func (s *TerminalService) IssueToken(instanceID uint, permission, requestHost st
 	}
 
 	// 终端原始输入可以分帧，无法按命令原子复核重启意图。正式服只签只读会话。
-	if productionInstance(&instance) {
+	if s.deployment.protects(&instance) {
 		permission = "read"
 	}
 

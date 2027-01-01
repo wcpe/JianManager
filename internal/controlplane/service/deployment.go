@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -101,7 +102,7 @@ func PinDeployment(db *gorm.DB, role, filename, trusted string, secure bool) (*D
 		}
 		info, e = os.Lstat(filename)
 	}
-	if e != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 || info.Size() != int64(ed25519.SeedSize+len(role)+1) {
+	if e != nil || !info.Mode().IsRegular() || (runtime.GOOS != "windows" && info.Mode().Perm()&0o077 != 0) || info.Size() != int64(ed25519.SeedSize+len(role)+1) {
 		return nil, ErrPlaneMismatch
 	}
 	seed, e := os.ReadFile(filename)
@@ -159,7 +160,7 @@ func proofBytes(c proofClaims) []byte { b, _ := json.Marshal(c); return b }
 func (s *ReleaseDesk) ExportProof(ctx context.Context, actor, id uint) (TestProof, error) {
 	var p TestProof
 	row, err := s.Detail(ctx, actor, id)
-	if err != nil || row.OwnerID != actor || row.Environment != "test" || row.Kind != "test" || row.State != "verified" || !validSum(row.Receipt) || len(row.Commit) != 40 || len(row.Files) == 0 || s.plane == nil || s.plane.Role != DevelopmentPlane || len(s.plane.private) != ed25519.PrivateKeySize {
+	if err != nil || row.OwnerID != actor || row.Environment != "test" || row.Kind != "test" || row.State != "verified" || row.VerifiedAt == nil || time.Since(*row.VerifiedAt) >= 7*24*time.Hour || time.Until(*row.VerifiedAt) > 0 || !validSum(row.Receipt) || len(row.Commit) != 40 || len(row.Files) == 0 || s.plane == nil || s.plane.Role != DevelopmentPlane || len(s.plane.private) != ed25519.PrivateKeySize {
 		return p, ErrTestProof
 	}
 	if row.WaveID != 0 {
@@ -177,7 +178,7 @@ func (s *ReleaseDesk) ExportProof(ctx context.Context, actor, id uint) (TestProo
 	if json.Unmarshal([]byte(row.Plan), &meta) != nil || row.Receipt == meta.Generation {
 		return p, ErrTestProof
 	}
-	c := proofClaims{Format: "jm-test-receipt-v1", Commit: row.Commit, Role: meta.Role, Digest: row.Digest, Generation: row.Receipt, Verified: row.UpdatedAt.Unix()}
+	c := proofClaims{Format: "jm-test-receipt-v1", Commit: row.Commit, Role: meta.Role, Digest: row.Digest, Generation: row.Receipt, Verified: row.VerifiedAt.Unix()}
 	for _, f := range row.Files {
 		item := evidenceItem{Path: f.Path, Digest: f.After.SHA256, Jar: f.After.Jar, Addition: f.Before.Missing}
 		if item.Jar == nil && !item.Addition {

@@ -107,7 +107,7 @@ func (s *SafeReleaseService) Preview(ctx context.Context, actor uint, in SafeRel
 		return out, gitops.ErrInvalidRequest
 	}
 	inst, err := s.instances.GetByID(in.InstanceID)
-	if err != nil || productionInstance(inst) || inst.Status != model.InstanceStatusRunning || inst.Role != model.InstanceRoleBackend || inst.ProcessType != model.ProcessTypeDaemon ||
+	if err != nil || s.instances.protects(inst) || inst.Status != model.InstanceStatusRunning || inst.Role != model.InstanceRoleBackend || inst.ProcessType != model.ProcessTypeDaemon ||
 		inst.KindOrInfer() != model.InstanceKindPlugin || inst.ServerPort < 1 || inst.ServerPort > 65535 {
 		return out, ErrSafeReleaseBlocked
 	}
