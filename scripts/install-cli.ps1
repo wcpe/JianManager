@@ -178,6 +178,18 @@ function Set-JmCliUserPath([Microsoft.Win32.RegistryKey]$Key, [string]$Directory
     $Key.SetValue('Path', $next, $kind)
 }
 
+function Enter-JmCliPathLock {
+    $root = Join-Path $env:LOCALAPPDATA 'JianManager'
+    [void][IO.Directory]::CreateDirectory($root)
+    $lock = Join-Path $root '.jianmanager.path.lock'
+    try {
+        New-Item -ItemType Directory -Path $lock -ErrorAction Stop | Out-Null
+    } catch {
+        throw 'User PATH is being modified by another JianManager operation. Retry later.'
+    }
+    return $lock
+}
+
 function Send-JmCliEnvironmentChange {
     try {
         if (-not ('JianManager.CliEnvironment' -as [type])) {
@@ -377,12 +389,18 @@ try {
 }
 
 if (-not $NoPath) {
+    $pathLock = $null
     try {
+        $pathLock = Enter-JmCliPathLock
         $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment')
         try { Set-JmCliUserPath $key $InstallDir } finally { $key.Dispose() }
         $env:Path = Add-JmCliPathEntry $env:Path $InstallDir $false
     } catch {
         throw 'CLI files are installed but user PATH could not be updated. Check permissions and retry or use -NoPath.'
+    } finally {
+        if ($pathLock -and [IO.Directory]::Exists($pathLock)) {
+            [IO.Directory]::Delete($pathLock)
+        }
     }
     Send-JmCliEnvironmentChange
     Write-Host 'User PATH configured. For other shells start a new login session.'

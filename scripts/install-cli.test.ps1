@@ -195,6 +195,13 @@ func main(){
     # Evaluate the actual registry writer against an isolated temporary subkey.
     $functions = $block.Ast.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst]}, $true)
     foreach ($fn in $functions) { . ([scriptblock]::Create($fn.Extent.Text)) }
+    $pathLockRoot = Join-Path $env:LOCALAPPDATA 'JianManager'
+    [void][IO.Directory]::CreateDirectory($pathLockRoot)
+    $pathLock = Join-Path $pathLockRoot '.jianmanager.path.lock'
+    $acquired = Enter-JmCliPathLock
+    Assert-Result ($acquired -ceq $pathLock) 'user PATH lock path'
+    Assert-Rejected 'user PATH lock conflict' { Enter-JmCliPathLock }
+    [IO.Directory]::Delete($acquired)
     Assert-Rejected 'non-HTTPS redirect' { Receive-JmCliRelease $null 'http://github.com/wcpe/JianManager/releases/tag/v1.2.3' '' }
     Assert-Rejected 'different host' { Receive-JmCliRelease $null 'https://example.invalid/release' '' }
     $stage = Join-Path $custom '.jm.install.lock'
