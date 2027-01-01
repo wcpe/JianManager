@@ -277,9 +277,6 @@ func (s *InstanceService) CreateManual(req CreateInstanceRequest) (*model.Instan
 }
 
 func (s *InstanceService) create(req CreateInstanceRequest, manual bool) (*model.Instance, error) {
-	if !s.deployment.accepts(&model.Instance{Name: req.Name}) {
-		return nil, ErrPlaneMismatch
-	}
 	if !validConsoleEncoding(req.ConsoleEncoding) {
 		return nil, fmt.Errorf("%w: %s（合法值 auto/utf8/gbk）", ErrInvalidConsoleEncoding, req.ConsoleEncoding)
 	}
@@ -523,7 +520,7 @@ func applyDBFilters(q *gorm.DB, f InstanceFilter) *gorm.DB {
 	}
 	// 环境/标签：DB 侧用 LIKE 缩小候选集，精确判定交给应用层（filterByTags）。
 	if env := strings.TrimSpace(f.Env); env != "" {
-		q = q.Where("instances.tags LIKE ?", "%"+model.EnvTagPrefix+env+"%")
+		q = filterInstanceTags(q, env, "")
 	}
 	if tag := strings.TrimSpace(f.Tag); tag != "" {
 		q = q.Where("instances.tags LIKE ?", "%"+tag+"%")
@@ -563,6 +560,7 @@ func (s *InstanceService) List(f InstanceFilter) ([]model.Instance, error) {
 	out := filterByTags(instances, f.Env, f.Tag)
 	// 列表也下发能力画像（§2.4/§2.5）：前端列表优先用后端画像，本地兜底表仅作降级。
 	attachCapabilitiesAll(out)
+	s.labelInstances(out)
 	return out, nil
 }
 
@@ -583,6 +581,7 @@ func (s *InstanceService) ListByGroups(groupIDs []uint, f InstanceFilter) ([]mod
 	}
 	out := filterByTags(instances, f.Env, f.Tag)
 	attachCapabilitiesAll(out)
+	s.labelInstances(out)
 	return out, nil
 }
 
@@ -817,6 +816,7 @@ func (s *InstanceService) SearchInstances(scope []uint, p InstanceSearchParams) 
 		return nil, 0, fmt.Errorf("查询实例列表失败: %w", err)
 	}
 	attachCapabilitiesAll(items)
+	s.labelInstances(items)
 	return items, total, nil
 }
 
@@ -906,8 +906,11 @@ func (s *InstanceService) GetByID(id uint) (*model.Instance, error) {
 	}
 	// 详情/单查路径支付能力画像（§2.4）：按当前 (type, role) 现算，不落库。
 	AttachCapabilities(&instance)
+	s.labelInstance(&instance)
 	return &instance, nil
 }
+
+var ErrInstanceTagsChanged = errors.New("实例标签已变化，请刷新后重新编辑")
 
 // UpdateInstanceFields 实例可更新字段（nil 表示不变）。
 // tags 用于环境/标签多维分组：写入前规范化（去空/去重/保序），
@@ -920,12 +923,13 @@ type UpdateInstanceFields struct {
 	// LaunchSpec MC 结构化启动规格 JSON（配置源明面化：startup.launchSpec 内联项写入）。
 	// nil=不变；写入仅更新持久化字段并同步 Worker 下次启动规格，不在 Update 内重派生 start_command
 	// （start_command 由 Create 派生，二者保持一致由调用方负责）。
-	LaunchSpec  *string
-	AutoStart   *bool
-	AutoRestart *bool
-	JDKID       *uint
-	EnvVars     *map[string]string
-	Tags        *[]string
+	LaunchSpec   *string
+	AutoStart    *bool
+	AutoRestart  *bool
+	JDKID        *uint
+	EnvVars      *map[string]string
+	Tags         *[]string
+	ExpectedTags *[]string
 	// Role 实例角色（backend/proxy/universal/beacon）；nil=不变。
 	// 允许改角色是为了纠正建实例时的误选（如把 BungeeCord 建成了 backend，
 	// 导致群组拓扑与注册关系都认不出它是代理）。变更只写本表，不做级联：
@@ -950,6 +954,15 @@ type UpdateInstanceFields struct {
 	ConsoleEncoding *string
 }
 
+// 接管和拓扑同步也可能更新标签。拒绝用先前读取的标签覆盖并发绑定。
+func (s *InstanceService) instanceUpdateQuery(i *model.Instance, f UpdateInstanceFields) *gorm.DB {
+	q := s.db.Model(i)
+	if f.Tags != nil {
+		q = q.Where("COALESCE(tags,'')=?", i.Tags)
+	}
+	return q
+}
+
 // Update 更新实例配置。各字段为 nil 时表示不变。
 func (s *InstanceService) Update(id uint, f UpdateInstanceFields) (*model.Instance, error) {
 	releaseOperation := s.acquireInstanceOperation(id)
@@ -966,20 +979,21 @@ func (s *InstanceService) Update(id uint, f UpdateInstanceFields) (*model.Instan
 
 	// 推送判定要在写入**前**取旧值：GORM 的 Updates(map) 会把新值反射写回 instance 指针，
 	// 写入后再读 instance 已是新值，改名/改归属的比较必然相等（会静默漏推）。
-	if (productionInstance(instance) || s.deployment != nil) && (f.Tags != nil || f.Name != nil) {
+	if f.Tags != nil {
+		if f.ExpectedTags != nil && !sameTags(model.ParseTags(instance.Tags), *f.ExpectedTags) {
+			return nil, ErrInstanceTagsChanged
+		}
 		proposed := *instance
-		if f.Name != nil {
-			proposed.Name = *f.Name
-		}
-		if f.Tags != nil {
-			raw, _ := json.Marshal(model.NormalizeTags(*f.Tags))
-			proposed.Tags = string(raw)
-		}
-		if !s.deployment.accepts(&proposed) {
-			return nil, ErrPlaneMismatch
-		}
-		if productionInstance(instance) && (!productionInstance(&proposed) || deskEnvironment(instance) == "prod" && deskEnvironment(&proposed) != "prod") {
+		raw, _ := json.Marshal(model.NormalizeTags(*f.Tags))
+		proposed.Tags = string(raw)
+		before, after := classifyTarget(instance), classifyTarget(&proposed)
+		if before.production && (!after.production || deskEnvironment(instance) == "prod" && deskEnvironment(&proposed) != "prod") {
 			return nil, ErrProductionConfirmation
+		}
+		bound := before.environment != "" || before.namespace != "" || s.deployment != nil && s.deployment.Role == ProductionPlane
+		changedRoute := before.environment != after.environment || before.namespace != after.namespace || bound && before.alias != after.alias
+		if s.deployment != nil && (before.conflict || changedRoute || !s.deployment.accepts(&proposed)) {
+			return nil, ErrPlaneMismatch
 		}
 	}
 	prevName, prevRole, prevTags := instance.Name, instance.Role, instance.Tags
@@ -1106,8 +1120,12 @@ func (s *InstanceService) Update(id uint, f UpdateInstanceFields) (*model.Instan
 			return nil, err
 		}
 	} else if len(updates) > 0 {
-		if err := s.db.Model(instance).Updates(updates).Error; err != nil {
-			return nil, fmt.Errorf("更新实例失败: %w", err)
+		result := s.instanceUpdateQuery(instance, f).Updates(updates)
+		if result.Error != nil {
+			return nil, fmt.Errorf("更新实例失败: %w", result.Error)
+		}
+		if f.Tags != nil && result.RowsAffected != 1 {
+			return nil, ErrInstanceTagsChanged
 		}
 	}
 

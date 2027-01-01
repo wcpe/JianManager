@@ -400,7 +400,7 @@ func runControlPlane(ctx context.Context, shutdown context.CancelFunc) error {
 	if err := db.WithContext(ctx).AutoMigrate(&model.DeploymentPin{}); err != nil {
 		return err
 	}
-	install, err := service.PinDeployment(db, planeRole, root.Abs("etc/installation.identity"), strings.TrimSpace(cfg.Server.TestVerifyKey), cfg.GRPC.TLS.Enabled)
+	install, err := service.PinDeployment(db, planeRole, root.Abs("etc/installation.identity"), strings.TrimSpace(cfg.Server.TestVerifyKey), cfg.GRPC.TLS.Enabled, cfg.Server.SimulatedProdInstances...)
 	if err != nil {
 		return err
 	}

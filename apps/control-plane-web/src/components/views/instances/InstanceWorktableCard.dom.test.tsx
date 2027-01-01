@@ -74,6 +74,15 @@ function renderCard(props: Partial<Props> = {}) {
 }
 
 describe('InstanceWorktableCard 点击卡片打开实例（FIX-9）', () => {
+  it('演练实例显示模拟用途，保留普通启停入口', () => {
+    renderCard({ env: 'prod', inst: {
+      ...stoppedInst, tags: ['environment:prod', 'namespace:prod'],
+      labels: { deployment: 'development', purpose: 'simulation', environment: 'prod', namespace: 'prod', conflict: false },
+    } })
+    expect(screen.getByText('grouping.purpose_simulation')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '启动' })).toBeEnabled()
+  })
+
   it('点击卡片主体（非按钮区）上报打开意图', async () => {
     const user = userEvent.setup()
     const onOpen = vi.fn()

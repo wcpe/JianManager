@@ -213,7 +213,7 @@ export function WorkspaceSidebarResources({ nodes, onOpened }: { nodes?: NodeInf
       onAddGroupMembers: (payload) => addMembersAsync(payload),
       onRemoveGroupMembers: (payload) => removeMembersAsync(payload).then(() => undefined),
       onUpdateTags: (payload) =>
-        updateInstanceAsync({ id: payload.id, body: { tags: payload.tags } }).then(() => undefined),
+        updateInstanceAsync({ id: payload.id, body: { tags: payload.tags, expectedTags: payload.expectedTags } }).then(() => undefined),
       onStartInstance: (id) => startInstance(id),
       onStopInstance: (id) => stopInstance(id),
       onRestartInstance: (id) => restartInstance(id),

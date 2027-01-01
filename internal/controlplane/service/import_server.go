@@ -168,9 +168,6 @@ func (s *ImportServerService) Inspect(ctx context.Context, nodeID uint, path str
 //  3. 搬迁模式调 ImportServerDir，待节点确认完成后再注册实例和发布拓扑；
 //  4. registerJdkPaths 逐个登记 node_jdks（managed=false，外部登记语义）。
 func (s *ImportServerService) Import(ctx context.Context, req ImportServerRequest) (*model.Instance, string, error) {
-	if s.instance != nil && !s.instance.deployment.accepts(&model.Instance{Name: req.Name}) {
-		return nil, "", ErrPlaneMismatch
-	}
 	client, err := s.workerClient(req.NodeID)
 	if err != nil {
 		return nil, "", err

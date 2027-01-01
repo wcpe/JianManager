@@ -7,7 +7,7 @@ import (
 
 // EnvTagPrefix 是「环境维度」复用 Tags 字段的约定前缀。
 // 不新增独立字段/迁移：环境用 `env:dev` / `env:test` / `env:prod` 形式的标签表达，
-// 一个实例至多取首个 env 标签作为其环境，其余 env 标签忽略（避免歧义）。
+// 显示和筛选优先使用 env，再兼容旧的 environment；授权另外校验所有受控维度。
 const EnvTagPrefix = "env:"
 
 // ParseTags 把实例持久化的 Tags（JSON 字符串数组）解析为规范化切片。
@@ -51,13 +51,23 @@ func NormalizeTags(tags []string) []string {
 	return out
 }
 
-// EnvFromTags 返回实例的环境维度值（去掉 `env:` 前缀后的部分），取首个非空的 env 标签。
-// 无 env 标签时返回空串，表示「未分环境」。
+// InstanceLabels 是界面展示使用的只读分类。用途与配置路径、路由空间互相独立。
+type InstanceLabels struct {
+	Deployment  string `json:"deployment"`
+	Purpose     string `json:"purpose"`
+	Environment string `json:"environment"`
+	Namespace   string `json:"namespace"`
+	Conflict    bool   `json:"conflict"`
+}
+
+// EnvFromTags 与分页查询按同一优先级选取首个非空环境，不能用作授权依据。
 func EnvFromTags(tags []string) string {
-	for _, t := range tags {
-		if strings.HasPrefix(t, EnvTagPrefix) {
-			if value := strings.TrimSpace(strings.TrimPrefix(t, EnvTagPrefix)); value != "" {
-				return value
+	for _, prefix := range []string{EnvTagPrefix, "environment:"} {
+		for _, t := range tags {
+			if strings.HasPrefix(t, prefix) {
+				if value := strings.TrimSpace(strings.TrimPrefix(t, prefix)); value != "" {
+					return value
+				}
 			}
 		}
 	}

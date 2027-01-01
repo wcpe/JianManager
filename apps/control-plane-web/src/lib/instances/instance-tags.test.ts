@@ -11,6 +11,14 @@ import {
 } from './instance-tags'
 
 describe('实例标签纯函数', () => {
+  it('已绑定的路由与命名空间不会被自由标签改写，也不补写环境别名', () => {
+    const original = ['environment:prod', 'namespace:prod', 'blue']
+    expect(editableTagsOf(original)).toEqual(['blue'])
+    expect(mergeEditedTags(original, ['env:test', 'purpose:simulation', 'namespace:test', 'green']))
+      .toEqual(['environment:prod', 'namespace:prod', 'green'])
+    expect(isReservedTag(' Deployment :development')).toBe(true)
+  })
+
   it('partitionInstanceTags：拆出环境、保留维度（region:/zone:）与自由标签，去空白去重', () => {
     const parts = partitionInstanceTags([
       ' env:prod ',

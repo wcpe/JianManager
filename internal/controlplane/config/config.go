@@ -224,11 +224,13 @@ type ClientDistConfig struct {
 
 // ServerConfig HTTP 服务器配置。
 type ServerConfig struct {
-	Deployment    string `mapstructure:"deployment"`
-	TestVerifyKey string `mapstructure:"test_verify_key"`
-	Host          string `mapstructure:"host"`
-	Port          int    `mapstructure:"port"`
-	DevMode       bool   `mapstructure:"dev_mode"`
+	Deployment string `mapstructure:"deployment"`
+	// 仅显式开发面板可把已绑定 prod 路由的特定实例登记为演练用途。
+	SimulatedProdInstances []string `mapstructure:"simulated_prod_instances"`
+	TestVerifyKey          string   `mapstructure:"test_verify_key"`
+	Host                   string   `mapstructure:"host"`
+	Port                   int      `mapstructure:"port"`
+	DevMode                bool     `mapstructure:"dev_mode"`
 }
 
 // GRPCConfig gRPC 服务器配置。
@@ -523,6 +525,7 @@ func decodeConfig(readConfig func(*viper.Viper) error, useEnvironment bool) (*Co
 	v.SetDefault("server.port", 8080)
 	v.SetDefault("server.dev_mode", false)
 	v.SetDefault("server.deployment", "")
+	v.SetDefault("server.simulated_prod_instances", []string{})
 	v.SetDefault("server.test_verify_key", "")
 	v.SetDefault("grpc.port", 9100)
 	v.SetDefault("grpc.tls.enabled", false)
@@ -602,6 +605,9 @@ func decodeConfig(readConfig func(*viper.Viper) error, useEnvironment bool) (*Co
 	var cfg Config
 	if err := v.Unmarshal(&cfg); err != nil {
 		return nil, err
+	}
+	if len(cfg.Server.SimulatedProdInstances) > 0 && cfg.Server.Deployment != "development" {
+		return nil, fmt.Errorf("模拟生产实例需要显式配置开发面板")
 	}
 	cfg.BusinessActionPolicy = policyConfig.rules
 	if _, err := grpctransport.ParseTrustedCIDRs(cfg.GRPC.TrustedCIDRs); err != nil {

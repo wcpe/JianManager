@@ -23,7 +23,7 @@ import { Button } from '@jianmanager/ui/components/button'
 import { Checkbox } from '@jianmanager/ui/components/checkbox'
 import { TableCell, TableRow } from '@jianmanager/ui/components/table'
 import { cn } from '@jianmanager/ui'
-import { envOf, freeTagsOf, regionOf, zoneOf } from '@/lib/instances/instance-grouping'
+import { purposeBadgeKey, envOf, freeTagsOf, regionOf, zoneOf } from '@/lib/instances/instance-grouping'
 import { INSTANCE_KIND_LABEL_KEY, instanceKindOf, type InstanceKind } from '@/lib/instances/instance-kind'
 import type { InstanceInfo } from '@/lib/instances/instance-types'
 import { RoleBadge } from '@/components/views/instances/InstanceTableParts'
@@ -212,7 +212,9 @@ function InstanceRowViewImpl({
   const kindOf = (i: InstanceInfo) => instanceKindOf(i)
   const instEnv = envOf(inst)
   const free = freeTagsOf(inst)
-  const envLabel = instEnv ? t(`grouping.env_${instEnv}`, { defaultValue: instEnv }) : ''
+  const badge = purposeBadgeKey(inst.labels)
+  const envLabel = badge ? t(badge)
+    : instEnv ? t(`grouping.env_${instEnv}`, { defaultValue: instEnv }) : ''
   // 环境 + 自由标签的完整列表：标签列单行裁剪后，靠 title 仍能看全（见下方标签列注释）。
   const tagsTitle = [envLabel, ...free].filter(Boolean).join(' · ')
   // 大区 · 小区：两者都有时用「·」分隔，只有一个时直接显示那个，都没有则显示占位符。
@@ -356,8 +358,8 @@ function InstanceRowViewImpl({
                 </span>
               )}
               {columns.has('role') && !(columns.has('type') && kindOf(inst) === 'proxy' && inst.role === 'proxy') && <RoleBadge role={inst.role} />}
-              {instEnv && (
-                <span className="shrink-0 rounded border border-primary/40 px-1.5 py-px text-[11px] text-primary">
+              {envLabel && (
+                <span title={instEnv} className="shrink-0 rounded border border-primary/40 px-1.5 py-px text-[11px] text-primary">
                   {envLabel}
                 </span>
               )}

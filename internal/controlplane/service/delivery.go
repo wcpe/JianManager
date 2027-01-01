@@ -783,7 +783,7 @@ func (s *DeliveryService) executeDelivery(ctx context.Context, id uint, claimed 
 				return err
 			}
 			var locked []model.Instance
-			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id,name,tags").Where("id IN ?", ids).Order("id").Find(&locked).Error; err != nil {
+			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id,uuid,name,tags").Where("id IN ?", ids).Order("id").Find(&locked).Error; err != nil {
 				return err
 			}
 			for k := range locked {

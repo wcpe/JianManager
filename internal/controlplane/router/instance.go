@@ -393,7 +393,8 @@ type updateInstanceRequest struct {
 	JDKID       *uint              `json:"jdkId"`
 	EnvVars     *map[string]string `json:"envVars"`
 	// Tags 环境/标签维度：传 null/缺省不变，传数组（含空数组）覆盖。
-	Tags *[]string `json:"tags"`
+	Tags         *[]string `json:"tags"`
+	ExpectedTags *[]string `json:"expectedTags"`
 	// Role 实例角色（backend/proxy/universal/beacon）：传 null/缺省不变，传值覆盖（非法值 400）。
 	Role *model.InstanceRole `json:"role"`
 	// Type 实例类型（minecraft_java/generic）：传 null/缺省不变，传值覆盖（非法值 400）。
@@ -453,6 +454,7 @@ func (h *InstanceHandler) Update(c *gin.Context) {
 		JDKID:           req.JDKID,
 		EnvVars:         req.EnvVars,
 		Tags:            req.Tags,
+		ExpectedTags:    req.ExpectedTags,
 		Role:            req.Role,
 		Type:            req.Type,
 		CPULimit:        req.CPULimit,
@@ -462,6 +464,12 @@ func (h *InstanceHandler) Update(c *gin.Context) {
 	})
 	if err != nil {
 		switch {
+		case errors.Is(err, service.ErrInstanceTagsChanged):
+			c.JSON(http.StatusConflict, gin.H{"error": "TAGS_CHANGED", "message": err.Error()})
+			return
+		case errors.Is(err, service.ErrPlaneMismatch), errors.Is(err, service.ErrProductionConfirmation):
+			c.JSON(http.StatusConflict, gin.H{"error": "PROTECTED_LABELS", "message": "标签与面板或已接管的路由不符"})
+			return
 		case errors.Is(err, service.ErrInvalidInstancePort):
 			c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_PORT", "message": err.Error()})
 			return

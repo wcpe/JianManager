@@ -63,14 +63,14 @@ export function freeTagsOf(inst: Pick<InstanceInfo, 'tags'>): string[] {
       !t.startsWith(ENV_TAG_PREFIX) &&
       !t.toLowerCase().startsWith(LEGACY_ENV_TAG_PREFIX) &&
       !t.toLowerCase().startsWith(NAMESPACE_TAG_PREFIX) &&
+      !/^(platform|role|purpose|deployment):/i.test(t) &&
       !t.startsWith(REGION_TAG_PREFIX) &&
       !t.startsWith(ZONE_TAG_PREFIX),
   )
 }
 
 /**
- * 同一页的环境与标签候选共用一次解析。后端按 env: 精确过滤，
- * 旧导入标签只在展示时兼容，筛选时保留原值。
+ * 环境筛选兼容旧导入数据，同时保留按原始技术标签精确查找的能力。
  */
 export function collectInstanceFilterOptions(instances: InstanceInfo[]) {
   const envs = new Set<string>()
@@ -78,11 +78,24 @@ export function collectInstanceFilterOptions(instances: InstanceInfo[]) {
   for (const inst of instances) {
     const parsed = parseTags(inst.tags)
     if (parsed.length === 0) continue
-    const { env, free } = partitionInstanceTags(parsed)
+    const { locked, free, env: alias } = partitionInstanceTags(parsed)
+    // 旧版面板缺少筛选候选接口，只能按原标签查询旧环境。
+    const env = inst.labels ? envOf({ tags: parsed }) : alias
+    for (const tag of locked) {
+      if (!tag.startsWith(REGION_TAG_PREFIX) && !tag.startsWith(ZONE_TAG_PREFIX)) tags.add(tag)
+    }
     if (env) envs.add(env)
     for (const tag of free) tags.add(tag)
   }
   return { envOptions: [...envs].sort(), tagOptions: [...tags].sort() }
+}
+
+export function purposeBadgeKey(labels?: InstanceInfo['labels']) {
+  const purpose = labels?.purpose
+  if (purpose === 'simulation' || purpose === 'conflict' || purpose === 'unbound' || purpose === 'production') {
+    return `grouping.purpose_${purpose}`
+  }
+  return ''
 }
 
 /** 分组维度。 */

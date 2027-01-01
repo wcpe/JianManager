@@ -95,7 +95,7 @@ import InstanceTagsDialog from '@/components/views/instances/InstanceTagsDialog'
 import DangerConfirm from '@/components/views/common/DangerConfirm'
 import { sidebarInstanceStatus, sidebarLifecycleControls, type StatusFilterKey } from '@/lib/console/sidebar-instance-status'
 import type { TopologyNetwork } from '@/api/topology'
-import { envOf, freeTagsOf, parseTags } from '@/lib/instances/instance-grouping'
+import { purposeBadgeKey, envOf, freeTagsOf, parseTags } from '@/lib/instances/instance-grouping'
 import {
   editableTagsOf,
   lockedTagsOf,
@@ -221,7 +221,9 @@ function environmentDisplayOf(raw: string, translate: (key: string) => string): 
 /** 自由标签可能与本地化后的环境名称相同，去重后再截取，给其他标签留出位置。 */
 function displayTagsOf(inst: InstanceInfo | undefined, translate: (key: string) => string) {
   const environment = inst ? envOf(inst) : ''
-  const environmentLabel = environmentDisplayOf(environment, translate)
+  const badge = purposeBadgeKey(inst?.labels)
+  const environmentLabel = badge ? translate(badge)
+    : environmentDisplayOf(environment, translate)
   const tags = new Set(inst ? freeTagsOf(inst) : [])
   tags.delete('')
   tags.delete(environmentLabel)
@@ -304,7 +306,7 @@ export interface SidebarResourceActions {
   }) => Promise<{ added?: number } | void>
   onRemoveGroupMembers: (payload: { id: number; instanceIds: number[] }) => Promise<void>
   /** 保存实例标签（调用方已完成 env/region/zone 合并）。 */
-  onUpdateTags: (payload: { id: number; tags: string[] }) => Promise<void>
+  onUpdateTags: (payload: { id: number; tags: string[]; expectedTags: string[] }) => Promise<void>
   onStartInstance: (id: number) => void
   onStopInstance: (id: number) => void
   onRestartInstance: (id: number) => void
@@ -511,6 +513,7 @@ export function SidebarResourcePanel({
     id: number
     name: string
     tags: string[]
+    labels?: InstanceInfo['labels']
   } | null>(null)
   const [tagsSaving, setTagsSaving] = useState(false)
   /** 生命周期操作二次确认目标（启停重启先弹 DangerConfirm，确认后才调用 action）。 */
@@ -716,6 +719,7 @@ export function SidebarResourcePanel({
       await actions.onUpdateTags({
         id: tagsTarget.id,
         tags: mergeEditedTags(tagsTarget.tags, merged),
+        expectedTags: tagsTarget.tags,
       })
       notify('success', t('grouping.tagsSaved'))
       return true
@@ -1367,7 +1371,7 @@ export function SidebarResourcePanel({
         if (!actions.canWrite) return
         const inst = row.kind === 'instance' ? row.inst : undefined
         if (!inst) return
-        setTagsTarget({ id: inst.id, name: inst.name, tags: parseTags(inst.tags) })
+        setTagsTarget({ id: inst.id, name: inst.name, labels: inst.labels, tags: parseTags(inst.tags) })
       },
       onRequestLifecycle: (row, op) => {
         const inst = row.kind === 'instance' ? row.inst : undefined
@@ -1827,6 +1831,7 @@ export function SidebarResourcePanel({
       {tagsTarget && (
         <InstanceTagsDialog
           instanceName={tagsTarget.name}
+          labels={tagsTarget.labels}
           tags={editableTagsOf(tagsTarget.tags)}
           lockedTags={lockedTagsOf(tagsTarget.tags)}
           saving={tagsSaving}

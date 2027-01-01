@@ -320,7 +320,7 @@ type GuideBinding struct {
 	Platform    string `json:"platform"`
 }
 
-// Bind only an idle, unassigned import. Keep unrelated user labels and use a
+// Bind an idle import or complete matching legacy labels. Keep unrelated labels and use a
 // compare-and-swap so an operator cannot overwrite another panel action.
 func (s *ReleaseDesk) BindGuide(ctx context.Context, actor, id uint, b GuideBinding) (GuideProgress, error) {
 	var i model.Instance
@@ -335,11 +335,22 @@ func (s *ReleaseDesk) BindGuide(ctx context.Context, actor, id uint, b GuideBind
 	if len(tags) == 0 && i.Tags != "" && i.Tags != "[]" && i.Tags != "null" {
 		return GuideProgress{}, ErrDeskBlocked
 	}
+	// 旧实例可补齐缺失的维度，不允许覆盖既有路由或重复接管。
 	for _, t := range tags {
-		key, _, _ := strings.Cut(strings.ToLower(strings.TrimSpace(t)), ":")
-		if slices.Contains([]string{"namespace", "environment", "env", "platform"}, key) {
-			return GuideProgress{}, ErrDeskBlocked
+		key, val, _ := strings.Cut(t, ":")
+		switch strings.ToLower(strings.TrimSpace(key)) {
+		case "namespace", "environment", "env":
+			if val != b.Environment {
+				return GuideProgress{}, ErrDeskBlocked
+			}
+		case "platform":
+			if t != "platform:"+b.Platform {
+				return GuideProgress{}, ErrDeskBlocked
+			}
 		}
+	}
+	if deskEnvironment(&i) != "" && slices.Contains(tags, "platform:"+b.Platform) {
+		return GuideProgress{}, ErrDeskBlocked
 	}
 	raw, _ := json.Marshal(model.NormalizeTags(append(tags, "namespace:"+b.Environment, "environment:"+b.Environment, "env:"+b.Environment, "platform:"+b.Platform)))
 	proposal := i

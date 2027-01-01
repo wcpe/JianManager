@@ -10,6 +10,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -236,8 +237,21 @@ func TestRollbackDeliveryClosedApproval(t *testing.T) {
 			case "withdrawn":
 				_, err = approvals.Withdraw(tid, b.CreatedBy)
 			case "expired":
-				require.NoError(t, svc.db.Model(&model.ApprovalTicket{}).Where("id = ?", tid).Update("expires_at", b.CreatedAt).Error)
-				_, err = approvals.ExpireStale()
+				// 边界相等时仍然待审，向前推进测试时钟后再巡检，避免依赖系统时钟分辨率。
+				var ticket model.ApprovalTicket
+				require.NoError(t, svc.db.First(&ticket, tid).Error)
+				now := ticket.ExpiresAt
+				approvals.now = func() time.Time { return now }
+				count, e := approvals.ExpireStale()
+				require.NoError(t, e)
+				require.Zero(t, count)
+				pending, e := svc.Get(bid)
+				require.NoError(t, e)
+				require.Equal(t, model.DeliveryBatchAwaitingApproval, pending.State)
+				now = now.Add(time.Second)
+				count, err = approvals.ExpireStale()
+				require.NoError(t, err)
+				require.EqualValues(t, 1, count)
 			case "failed":
 				_, err = approvals.Decide(t.Context(), DecideApprovalParams{TicketID: tid, ActorUserID: 10, Approve: true})
 				require.NoError(t, err)

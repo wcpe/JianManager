@@ -49,6 +49,27 @@ function renderDialog(props: Partial<Parameters<typeof InstanceTagsDialog>[0]> =
 }
 
 describe('InstanceTagsDialog', () => {
+  it('模拟生产只读展示两个路由字段，不能通过草稿变更用途', async () => {
+    const user = userEvent.setup()
+    const { onSave } = renderDialog({
+      tags: ['blue'],
+      lockedTags: ['environment:prod', 'namespace:prod'],
+      labels: { purpose: 'simulation', deployment: 'development', environment: 'prod', namespace: 'prod', conflict: false },
+    })
+    expect(screen.getByText('grouping.purpose_simulation')).toBeInTheDocument()
+    expect(screen.getAllByText('prod')).toHaveLength(2)
+    expect(screen.queryByRole('combobox')).not.toBeInTheDocument()
+    const input = screen.getByPlaceholderText('输入标签后回车')
+    await user.type(input, 'env:test{Enter}')
+    expect(screen.getByRole('alert')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '保存' })).toBeDisabled()
+    expect(onSave).not.toHaveBeenCalled()
+    await user.clear(input)
+    await user.type(input, 'green')
+    await user.click(screen.getByRole('button', { name: '保存' }))
+    expect(onSave).toHaveBeenCalledWith(['blue', 'green'])
+  })
+
   it('把既有标签拆成环境与自由标签两部分', () => {
     renderDialog()
     // env: 前缀的进环境选择，其余作为自由标签 chip（不重复出现环境标签）。

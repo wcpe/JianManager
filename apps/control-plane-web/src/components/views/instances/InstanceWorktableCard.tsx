@@ -316,6 +316,7 @@ export function InstanceWorktableCard({
           type={inst.type}
           role={inst.role}
           env={env}
+          labels={inst.labels}
           freeTags={freeTags}
           showType={showType}
           showRole={showRole}

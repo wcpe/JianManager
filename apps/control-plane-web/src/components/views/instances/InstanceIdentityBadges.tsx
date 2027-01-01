@@ -1,5 +1,7 @@
 import { useTranslation } from 'react-i18next'
 
+import { purposeBadgeKey } from '@/lib/instances/instance-grouping'
+import type { InstanceLabels } from '@/lib/instances/instance-types'
 import { cn } from '@jianmanager/ui'
 import { RoleBadge } from '@/components/views/instances/InstanceTableParts'
 import { INSTANCE_KIND_LABEL_KEY, instanceKindOf, type InstanceKind } from '@/lib/instances/instance-kind'
@@ -28,6 +30,7 @@ export interface InstanceIdentityBadgesProps {
   role: string
   /** 环境标签值（如 prod），空则不出徽章。 */
   env?: string
+  labels?: InstanceLabels
   /** 自由标签（已剔除 region:/zone:/env:/role: 等受控前缀）。 */
   freeTags?: string[]
   /** 是否显示类型徽章（对应列设置里的 type 开关）。 */
@@ -48,6 +51,7 @@ export function InstanceIdentityBadges({
   type,
   role,
   env,
+  labels,
   freeTags = [],
   showType = true,
   showRole = true,
@@ -59,6 +63,7 @@ export function InstanceIdentityBadges({
   const { t } = useTranslation()
   const kind = instanceKindOf({ type, role } as Parameters<typeof instanceKindOf>[0])
 
+  const badge = purposeBadgeKey(labels)
   const hasTags = showTags && freeTags.length > 0
 
   return (
@@ -75,9 +80,9 @@ export function InstanceIdentityBadges({
         </span>
       )}
       {showRole && !(showType && kind === 'proxy' && role === 'proxy') && <RoleBadge role={role} />}
-      {env && (
+      {(badge || env) && (
         <span className="shrink-0 rounded border border-primary/40 px-1.5 py-px text-[11px] text-primary">
-          {t(`grouping.env_${env}`, { defaultValue: env })}
+          {badge ? t(badge) : t(`grouping.env_${env}`, { defaultValue: env ?? '' })}
         </span>
       )}
       {hasTags &&
