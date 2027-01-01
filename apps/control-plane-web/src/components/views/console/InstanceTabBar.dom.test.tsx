@@ -91,6 +91,29 @@ describe('实例页签排序', () => {
     expect(reorder).not.toHaveBeenCalled()
   })
 
+  it('按 Esc 取消拖动时，松开指针不会误切换页签', () => {
+    const { activate, reorder } = renderTabs()
+    const tab = screen.getByRole('tab', { name: '控制台' })
+    fireEvent.pointerDown(tab, { ...first, clientX: 10 })
+    fireEvent.pointerMove(tab, { ...first, clientX: 80 })
+    fireEvent.keyDown(tab, { key: 'Escape' })
+    expect(screen.queryByTestId('instance-tab-drag-ghost')).toBeNull()
+    fireEvent.pointerUp(tab, first)
+    fireEvent.click(tab, { detail: 1 })
+    expect(activate).not.toHaveBeenCalled()
+    expect(reorder).not.toHaveBeenCalled()
+    fireEvent.pointerDown(tab, first)
+    fireEvent.pointerUp(tab, first)
+    fireEvent.click(tab, { detail: 1 })
+    expect(activate).toHaveBeenCalledExactlyOnceWith('terminal')
+  })
+
+  it('页签栏里的操作按钮不会响应切换页签的方向键', () => {
+    const { activate } = renderTabs()
+    fireEvent.keyDown(screen.getByTestId('instance-tab-settings'), { key: 'ArrowLeft' })
+    expect(activate).not.toHaveBeenCalled()
+  })
+
   it('横向排序忽略其它指针，正常提交后仅拦截紧随拖动的点击', () => {
     const { activate, reorder } = renderTabs()
     const tab = screen.getByRole('tab', { name: '控制台' })

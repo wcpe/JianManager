@@ -7,7 +7,9 @@ import { useAuthStore } from '@/stores/auth'
 import { usePermissionsStore } from '@/stores/permissions'
 import { isPlatformAdmin } from '@/lib/shared/roles'
 import { ROUTE_CHUNKS } from '@/lib/shared/route-chunks'
-import { isInstanceToolTab } from '@/lib/instances/instance-console-tabs'
+import { useNarrowWorkspace } from '@/lib/hooks/use-narrow-workspace'
+import { readSideTabs } from '@/lib/instances/instance-panes'
+import { isInstanceToolTab, readActiveTab } from '@/lib/instances/instance-console-tabs'
 import { landingPathOf, useWorkspaceNavigation } from './use-workspace-navigation'
 import WorkspaceEmpty from '@/components/views/console/WorkspaceEmpty'
 
@@ -157,8 +159,11 @@ export default function Workspace() {
   const isLogsRoute = location.pathname === '/logs'
   // 实例详情中的工作区页签（终端、文件配置以及同样采用内部滚动的卡片页）
   // 必须拿到确定的视口高度。普通详情页签继续走自然高度，避免改变既有桌面布局。
-  const activeInstanceToolRoute =
-    isInstanceRoute && isInstanceToolTab(new URLSearchParams(location.search).get('tab'))
+  const narrow = useNarrowWorkspace()
+  const params = new URLSearchParams(location.search)
+  const activeInstanceToolRoute = isInstanceRoute && (
+    isInstanceToolTab(params.get('tab')) || (!narrow && readSideTabs(params, readActiveTab(params)).length > 0)
+  )
   const isFixedViewportRoute =
     location.pathname === '/instances/new' || location.pathname === '/settings' || activeInstanceToolRoute || isPermissionsRoute || isLogsRoute
   // 路由过渡容器 key 仅按 pathname——同页仅 query 变化（如发布向导 ?step= 步骤切换、列表筛选、

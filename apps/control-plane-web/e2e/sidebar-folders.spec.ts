@@ -51,3 +51,44 @@ for (const width of [1280, 390]) {
     })
   })
 }
+
+test('拖动服务器靠近列表边缘会持续滚动，返回中间或取消后停止', async ({ page }) => {
+  // mock 首页录制跟踪时，单次跨进程定位实测超过 2 秒。用页内动画帧观测原生拖动。
+  test.setTimeout(120_000)
+  await page.addInitScript(() => {
+    localStorage.setItem('sidebar.collapsed', '0')
+    localStorage.setItem('jm.sidebar.groupMode', 'free')
+  })
+  await login(page)
+  const list = page.locator('[data-slot="sidebar-resource-list"]')
+  const row = list.locator('[draggable=true]').first()
+  await expect(row).toBeVisible()
+  const start = (await row.boundingBox())!
+  await page.mouse.move(start.x + 32, start.y + 12)
+  await page.mouse.down()
+  await page.mouse.move(start.x + 46, start.y + 18, { steps: 5 })
+  const rect = (await list.boundingBox())!
+  const viewport = await list.elementHandle()
+  const move = (y: number) => page.mouse.move(rect.x + 60, rect.y + y, { steps: 3 })
+  const expectStopped = async () => {
+    const { start, end } = await viewport.evaluate(async el => {
+      const start = el.scrollTop
+      const frame = () => new Promise(resolve => requestAnimationFrame(resolve))
+      await frame()
+      await new Promise(resolve => setTimeout(resolve, 200))
+      await frame()
+      return { start, end: el.scrollTop }
+    })
+    expect(end).toBe(start)
+    return end
+  }
+  await move(rect.height - 32)
+  await page.waitForFunction(el => el.scrollTop > Math.max(620, el.clientHeight), viewport, { timeout: 30_000 })
+  await move(rect.height / 2)
+  const paused = await expectStopped()
+  await move(32)
+  await page.waitForFunction(({ el, top }) => el.scrollTop < top - 100, { el: viewport, top: paused }, { timeout: 30_000 })
+  await page.keyboard.press('Escape')
+  await page.mouse.up()
+  await expectStopped()
+})
