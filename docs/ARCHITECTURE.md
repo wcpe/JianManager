@@ -20,7 +20,7 @@ Control Plane (Go 单二进制)
     │ gRPC —— 指令仅经 Worker 主动建立的「反向隧道」下发（Worker 零入站，ADR-081）
     ▲
     │ HTTPS + Bearer jmat_*（与人类 JWT 物理同端口、语义分离）
-    ├── jmagent CLI（FR-385，脚本/CI）
+    ├── jm CLI（FR-385，脚本/CI，兼容 jmagent）
     └── ~~mcp-bridge~~（FR-386，**已退役@FR-392**；新接入用 CP `/api/v1/mcp`）
     ▼
 Worker Node (Go) × 20~100
@@ -52,7 +52,7 @@ Worker Node (Go) × 20~100
 
 | 客户端 | 语言 | 职责 |
 |---|---|---|
-| jmagent（别名 `jm`） | Go 独立二进制 | 经 CP Agent API 的脚本/CI 入口（FR-385） |
+| jm（兼容名 `jmagent`） | Go 独立二进制 | 经 CP HTTPS API 的脚本和日常运维入口（FR-385、FR-627） |
 | IDE / MCP 客户端 | 任意 | 经 CP 内嵌 MCP（`/api/v1/mcp`，FR-389/489，ADR-077/096）持 jmat_ 调用：Streamable HTTP 无状态逐请求；SSE 兼容路径为长连 |
 | ~~mcp-bridge~~ | ~~Go 独立二进制~~ | ~~旧 stdio 适配（FR-386，已退役@FR-392）~~ |
 | jmctl | Go 独立二进制 | 本机安装与服务管理（FR-621 / ADR-123）、应急直连 daemon（FR-184 / ADR-041） |
@@ -188,7 +188,7 @@ agent_tokens 表
     ▼
 Agent 运维 API（/api/v1/agent/*）  +  内嵌 MCP（/api/v1/mcp）
     ▲                                    ▲
-    ├── jmagent（CLI）                   │ ToolSpec → 同一 action 目录 / service
+    ├── jm（CLI）                        │ ToolSpec → 同一 action 目录 / service
     ├── curl / 任意 HTTP 客户端          │ tools/list 按能力与潜在 scope 动态裁剪
     └── ~~（已退役 FR-392）mcp-bridge~~  │ tools/call 可信目标最终授权
                                          │ 会话：无（无状态，每请求重建 principal）
@@ -2038,7 +2038,7 @@ proxy:
 - **smoke**：在 Linux 和 Windows 原生执行发布二进制，核对 `--version`、退出码和标准错误。另用 full 离线安装 CP，比对安装后的 CP 和轻量版 `jmctl` 与对应发行文件的摘要。
 - **release**：汇总各平台制品，生成 `jmctl` 在线安装使用的 `manifest.json` 和发行校验清单 `checksums.txt`（ADR-036 命名 / sha256 契约），说明由 `gh release create --generate-notes` 自动生成（只统计相邻两 tag 间合并的 PR，故必须「先合 PR 到主干、后打 tag」）。唯一发布动作是 push tag `vX.Y.Z`；`release.yml` 不监听主干 push 与 `pull_request`（非 tag ref 上源码版本解析不出合法版本），主干与 PR 的构建校验由 `ci.yml` 承担，`latest` 滚动预发布渠道已移除。
 
-部署路径见 [ADR-120](adr/120-native-bot-worker.md)。版本、命名与校验和规则不变；`jm` 仍可按平台分包发布到 npm。
+部署路径见 [ADR-120](adr/120-native-bot-worker.md)。[ADR-126](adr/126-cli-distribution.md) 定义独立命令与容器分发。安装脚本与 `internal/platform/cliupdate` 共享独立安装记录及正式版本摘要。两套 CLI 通过 npmjs.org 的 OIDC 和 GitHub Packages 的仓库授权分别分发，作用域统一为 `@wcpe`。GHCR 多架构镜像复用标签版本与测试门禁，服务和本机应急协议不变。
 
 ### 12.2 SSH 推送式远程部署（FR-277 / FR-410，见 ADR-063 / ADR-084）
 

@@ -37,3 +37,14 @@ func TestManagedPanelDelegatesNodeRollback(t *testing.T) {
 		t.Fatalf("回滚未到达节点: %s %v", to, err)
 	}
 }
+
+func TestContainerSelfUpdateBlockedBeforeDependencies(t *testing.T) {
+	t.Setenv("JIANMANAGER_CONTAINER_MODE", "1")
+	svc := &SelfUpdateService{}
+	if err := svc.guardManagedSelfUpdate(); err != ErrContainerSelfUpdateBlocked {
+		t.Fatalf("container self-update should be blocked, got %v", err)
+	}
+	if _, _, err := svc.UpgradeControlPlane(context.Background(), ""); err != ErrContainerSelfUpdateBlocked {
+		t.Fatalf("container control-plane upgrade should be blocked, got %v", err)
+	}
+}

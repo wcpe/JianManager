@@ -53,6 +53,9 @@ var (
 	ErrInvalidKeyEncSecret = errors.New("拉取密钥加密密钥非法（须为 32 字节 base64）")
 	// ErrKeyEncNotConfigured 未配置拉取密钥加密（生产态未注入 JIANMANAGER_CLIENT_KEY_ENC_SECRET）。
 	ErrKeyEncNotConfigured = errors.New("拉取密钥加密未配置")
+	// ErrExistingEncryptedDataWithoutKey 表示数据根已有可逆密文，但持久化主密钥丢失。
+	// 生产启动必须停下来让运维恢复密钥或显式迁移，不能静默生成一把无法解密存量数据的新钥匙。
+	ErrExistingEncryptedDataWithoutKey = errors.New("已有客户端密文但持久化加密密钥缺失")
 	// chmodKeyFile 用于测试 Linux 挂载盘不支持 chmod 的降级路径。
 	chmodKeyFile = func(f *os.File, mode os.FileMode) error { return f.Chmod(mode) }
 )
@@ -75,6 +78,18 @@ type KeyEncryptor struct {
 // keyFilePath 为持久化文件绝对路径（一般由 dataroot.Root.Abs("etc/client-key-enc.key") 提供，
 // etc/ 目录由 dataroot.EnsureLayout 保证存在）。
 func ResolveKeyEncryptor(secretB64 string, devMode bool, keyFilePath string) (enc *KeyEncryptor, source string, err error) {
+	return ResolveKeyEncryptorWithExistingData(secretB64, devMode, keyFilePath, false)
+}
+
+// ResolveKeyEncryptorWithExistingData 在生产自动生成密钥前核对数据根是否已有可逆密文。
+// 旧的 dev_mode 数据使用源码内置密钥，切到生产后若直接生成新密钥，存量凭据会永久无法解密。
+// existingEncryptedData 由装配层根据业务表只读探测得到，探测失败应阻止启动。
+func ResolveKeyEncryptorWithExistingData(secretB64 string, devMode bool, keyFilePath string, existingEncryptedData bool) (enc *KeyEncryptor, source string, err error) {
+	if existingEncryptedData && !devMode {
+		if _, statErr := os.Lstat(keyFilePath); errors.Is(statErr, os.ErrNotExist) {
+			return nil, "", fmt.Errorf("%w: %s", ErrExistingEncryptedDataWithoutKey, keyFilePath)
+		}
+	}
 	if strings.TrimSpace(secretB64) != "" {
 		e, perr := newKeyEncryptor(secretB64)
 		if perr != nil {

@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -14,10 +16,10 @@ import (
 func TestInstallChannel(t *testing.T) {
 	cases := map[string]string{
 		// npm 全局：包在 node_modules 下，Windows 为反斜杠
-		`C:\Users\user\AppData\Roaming\npm\node_modules\@jianmanager\jm\bin\jm.js`: "npm（全局）",
-		`/usr/lib/node_modules/@jianmanager/jm/bin/jm`:                             "npm（全局）",
+		`tools\npm\node_modules\@wcpe\jm\bin\jm.js`: "npm（全局）",
+		`/usr/lib/node_modules/@wcpe/jm/bin/jm`:     "npm（全局）",
 		// pnpm：实体在 .pnpm 目录
-		`/home/user/.local/share/pnpm/.pnpm/@jianmanager+jm@0.24.0/node_modules/@jianmanager/jm/bin/jm`: "pnpm（全局）",
+		`tools/pnpm/.pnpm/@wcpe+jm@0.24.0/node_modules/@wcpe/jm/bin/jm`: "pnpm（全局）",
 		// 手动安装
 		`/home/user/.local/bin/jm`: "手动安装（~/.local/bin）",
 		// go install
@@ -29,6 +31,16 @@ func TestInstallChannel(t *testing.T) {
 		assert.Equal(t, want, installChannel(exe), "路径: %s", exe)
 	}
 	assert.Equal(t, "未知", installChannel(""), "空路径应为未知")
+	t.Run("standalone receipt", func(t *testing.T) {
+		dir := t.TempDir()
+		exe := filepath.Join(dir, "jm")
+		assert.NoError(t, os.WriteFile(filepath.Join(dir, ".jm.install"), []byte("1.2.3 "+"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"+"\n"), 0600))
+		assert.Equal(t, "JianManager 一键安装", installChannel(exe))
+	})
+	t.Run("container", func(t *testing.T) {
+		t.Setenv("JIANMANAGER_CLI_SOURCE", "container")
+		assert.Equal(t, "容器镜像", installChannel("/app/jm"))
+	})
 }
 
 // 令牌来源要能区分环境变量与钥匙串——排查「为什么用的是旧令牌」的关键。

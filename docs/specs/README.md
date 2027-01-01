@@ -32,4 +32,6 @@
 
 ## 待评审的规格
 
+- **CLI 安装、升级和镜像分发** · [需求与验收](cli-distribution/spec.md) · [发布核对](cli-distribution/release.md)
+
 - **jmctl 本机部署与服务管理（第一版）** · [需求与验收](jmctl-local-management/spec.md) · [详细设计](jmctl-local-management/design.md)

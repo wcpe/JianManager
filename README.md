@@ -60,11 +60,20 @@ Control Plane 将 React 控制台嵌入一个 Go 二进制，默认使用 SQLite
 
 ## 🚀 快速开始
 
+| 我要做什么 | 从这里开始 |
+|---|---|
+| 在本机安装面板和第一个节点 | [安装 `jmctl`](docs/wiki/cli.md#安装命令行工具)，再用 [`jmctl install --apply`](docs/wiki/installation.md#用-jmctl-安装) |
+| 给已有面板添加 Worker | 在节点机用 [`jmctl install worker`](docs/wiki/installation.md#用-jmctl-安装)，也可用面板「添加节点」生成的命令 |
+| 从自己的电脑管理已有面板 | [安装 `jm` 并登录](docs/wiki/cli.md#安装命令行工具)，按需执行 `jm list instances` |
+| 用容器运行面板和节点 | [Docker Compose](docs/DEPLOY.md#11-docker-compose) 支持拉取 GHCR 镜像或从源码构建 |
+
+独立 CLI 提供 Windows PowerShell 和 Linux 一键安装，原生程序不需要 Node.js。使用 npm 或 GitHub Packages 时选择 `@wcpe/jm`、`@wcpe/jmctl`。请先确认目标版本已发布到所选渠道。`v0.26.0` 的 `jmctl` 仅支持应急操作，使用该版时可按以下步骤手动部署。
+
 1. 从 [最新版本](https://github.com/wcpe/JianManager/releases/latest) 下载 Linux 或 Windows x64 完整版 Control Plane 和 `checksums.txt`。按 [首次启动指南](docs/QUICKSTART.md) 校验文件、配置 `JIANMANAGER_JWT_SECRET` 并启动面板。
 2. 在本机打开 `http://127.0.0.1:8080` 创建管理员。进入「节点 → 添加节点」，在目标机执行面板生成的命令。命令包含一次性注册凭据，切勿公开。
 3. 确认节点在线，按目标核心要求准备 JDK。在「实例」中[搭建 Paper 或 Velocity，或导入已有服务器](docs/INSTANCES.md)。
 
-需要 Bot 时，在执行节点部署兼容的 Go `mcbot` 并设置 `bot_worker.binary`。日常命令行运维可直接下载 `jm`，也可以执行 `npm install -g @jianmanager/jm`。
+需要 Bot 时，在执行节点部署兼容的 Go [`mcbot`](docs/DEPLOY.md#bot-workergo-mcbot)。`control-plane` 和 `worker` 是常驻服务，`mcbot` 由节点按需启动。两种 CLI 可按需独立安装。
 
 ### 界面预览
 
@@ -82,7 +91,7 @@ Control Plane 将 React 控制台嵌入一个 Go 二进制，默认使用 SQLite
 
 | 用途 | 操作入口 |
 |---|---|
-| 本机构建容器及挂载持久卷 | [Docker Compose](docs/DEPLOY.md#11-docker-compose) |
+| 更新独立命令或受管部署 | [升级与移除 CLI](docs/wiki/cli.md#升级与移除-cli) · [部署升级与回退](docs/wiki/cli.md#升级与回退) |
 | 远程 Linux 部署、升级与版本回滚 | [部署指南 §9](docs/DEPLOY.md#9-升级与备份) |
 | 从源码构建面板与节点 | [贡献指南](docs/CONTRIBUTING.md) 与 `task dist` |
 | 节点离线、终端断开或备份恢复 | [日常运维与排障](docs/OPERATIONS.md) |
@@ -133,14 +142,14 @@ task web:e2e    # Playwright 真浏览器整站 E2E（mock 模式）
 apps/                  # 可运行外壳：control-plane / worker / jm / jmctl（Go）
                        #             control-plane-web / ui-museum（React）
 packages/              # 共享 JS 库：ui / devmock / tsconfig / eslint-config（pnpm workspace）
-                       #             jm-npm（Go jm 的 npm 分发壳，独立生成平台包）
+                       #             jm-npm（jm 和 jmctl 的 npm 启动器与平台包）
 internal/              # Go 内部包（controlplane / worker / platform）
 proto/                 # gRPC Protobuf 定义
 docs/                  # 用户手册、架构、API 与开发规格
 website/               # Docusaurus 文档站，独立 pnpm 工作区
 ```
 
-CI 在 PR、master push 与正式 tag 上运行：前端 lint / vitest / 构建 / E2E，Go 编译 / vet 与 Linux、Windows 双平台分片单测；`client-updater` 按 updater-core / wedge 矩阵并行执行 Gradle build（含单元测试与 jar）；独立 Qodana workflow 用 Community linter 扫描该 JVM 子项目（当前为信息性报告工件，不设阻断阈值，也不进入 release verify-ci）。发布 workflow 另以独立 metadata job 由 Git tag 派生版本并校验 Git ref 与 tag，构建 Go 产物并执行 Linux / Windows 原生 runner 的版本 smoke；全部通过后才创建 Release，jm 另可按需发布 npm 平台分包。
+CI 在 PR、master push 与正式 tag 上运行前端 lint、vitest、构建、E2E 及 Go 编译、vet、Linux 和 Windows 分片测试。`client-updater` 按 updater-core 和 wedge 矩阵执行 Gradle build，含单元测试与 JAR。独立 Qodana 工作流以 Community linter 扫描 JVM 子项目，提供参考报告，不阻断 release verify-ci。发布工作流从正式标签派生版本，构建并验证二进制。各发布渠道的制品以对应 Release、包和镜像标签为准。
 
 版本规则：正式 Git tag / Release 为 `vX.Y.Z`，二进制内部版本为裸 `X.Y.Z`；开发构建为 `X.Y.Z-dev+g<sha>`，均由 Git tag 派生，无人工维护的版本号。提交信息遵循 Conventional Commits（中文描述），详见 [docs/CONVENTIONS.md](docs/CONVENTIONS.md)。
 

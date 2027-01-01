@@ -26,3 +26,14 @@ third_party/ServerProbe
 .idea/
 .vscode/
 *.log
+
+# 本地凭据、其他平台制品与工作区元数据不得进入源码构建上下文。
+**/.env
+**/.env.*
+**/.npmrc
+**/.codex
+**/.claude
+**/*.key
+dist/
+website/build/
+website/.docusaurus/

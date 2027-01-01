@@ -1,0 +1,24 @@
+{
+  "name": "@wcpe/jmctl",
+  "version": "0.0.0-dev",
+  "private": false,
+  "description": "JianManager 本机安装、服务管理和实例应急 CLI。",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/wcpe/JianManager.git"
+  },
+  "bin": {
+    "jmctl": "bin/jmctl.js"
+  },
+  "files": [
+    "bin",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "optionalDependencies": {
+    "@wcpe/jmctl-linux-x64": "0.0.0-dev",
+    "@wcpe/jmctl-win32-x64": "0.0.0-dev"
+  }
+}

@@ -81,7 +81,7 @@ test('许可证只纳入各平台交付的 Go 入口', () => {
   assert.deepEqual(actual, {
     'linux/amd64': full,
     'windows/amd64': full,
-    'linux/arm64': ['./apps/jm'],
+    'linux/arm64': ['./apps/control-plane', './apps/worker', './apps/jm'],
     'darwin/amd64': ['./apps/jm'],
     'darwin/arm64': ['./apps/jm'],
   })

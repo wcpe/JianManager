@@ -68,6 +68,60 @@ type botLoadServiceBundle struct {
 	freshness      *service.BotFreshnessSweeper
 }
 
+// hasExistingClientKeyCiphertexts 只读探测需要可逆主密钥的存量字段。
+// 密文存在而主密钥缺失时，生产启动必须阻止自动生成新钥匙，避免静默丢失凭据。
+func hasExistingClientKeyCiphertexts(db *gorm.DB) (bool, error) {
+	var artifactCount int64
+	if err := db.Model(&model.ArtifactStorageChannel{}).
+		Where("access_key_enc <> '' OR secret_key_enc <> ''").
+		Count(&artifactCount).Error; err != nil {
+		return false, fmt.Errorf("检查制品存储密文失败: %w", err)
+	}
+	if artifactCount > 0 {
+		return true, nil
+	}
+	var channelCount int64
+	if err := db.Model(&model.ClientPullKey{}).
+		Where("key_enc <> ''").
+		Count(&channelCount).Error; err != nil {
+		return false, fmt.Errorf("检查客户端频道密文失败: %w", err)
+	}
+	return channelCount > 0, nil
+}
+
+func validateClientKeyCiphertexts(db *gorm.DB, enc *service.KeyEncryptor) error {
+	if enc == nil {
+		return errors.New("存量客户端密文存在但没有可用加密器")
+	}
+	var artifacts []model.ArtifactStorageChannel
+	if err := db.Select("access_key_enc", "secret_key_enc").Find(&artifacts).Error; err != nil {
+		return fmt.Errorf("读取制品存储密文失败: %w", err)
+	}
+	for _, artifact := range artifacts {
+		for _, ciphertext := range []string{artifact.AccessKeyEnc, artifact.SecretKeyEnc} {
+			if ciphertext == "" {
+				continue
+			}
+			if _, err := enc.Decrypt(ciphertext); err != nil {
+				return fmt.Errorf("存量制品存储凭据无法用当前加密密钥解密: %w", err)
+			}
+		}
+	}
+	var channels []model.ClientPullKey
+	if err := db.Select("key_enc").Find(&channels).Error; err != nil {
+		return fmt.Errorf("读取客户端频道密文失败: %w", err)
+	}
+	for _, channel := range channels {
+		if channel.KeyEnc == "" {
+			continue
+		}
+		if _, err := enc.Decrypt(channel.KeyEnc); err != nil {
+			return fmt.Errorf("存量客户端频道密钥无法用当前加密密钥解密: %w", err)
+		}
+	}
+	return nil
+}
+
 // assembleBotLoadServices 创建进程级共享的容量目录、软预留、签名器与执行服务。
 func assembleBotLoadServices(db *gorm.DB, pool *cpgrpc.ClientPool, stableSecret string) (*botLoadServiceBundle, error) {
 	reservations := service.NewBotLoadReservationStore(nil, 0)
@@ -640,14 +694,28 @@ func runControlPlane(ctx context.Context, shutdown context.CancelFunc) error {
 	// 生产未注入则自动生成并持久化到 <dataRoot>/etc/client-key-enc.key（0600，跨重启用同一密钥）；
 	// dev_mode 回退内置开发密钥；自动生成失败优雅降级（密钥不可查看但不崩）。
 	keyEncPath := root.Abs("etc/client-key-enc.key")
-	keyEncryptor, encSource, err := service.ResolveKeyEncryptor(cfg.ClientDist.KeyEncSecret, cfg.Server.DevMode, keyEncPath)
+	existingClientKeyCiphertexts, err := hasExistingClientKeyCiphertexts(db)
+	if err != nil {
+		return err
+	}
+	keyEncryptor, encSource, err := service.ResolveKeyEncryptorWithExistingData(
+		cfg.ClientDist.KeyEncSecret, cfg.Server.DevMode, keyEncPath, existingClientKeyCiphertexts,
+	)
 	if err != nil {
 		if strings.TrimSpace(cfg.ClientDist.KeyEncSecret) != "" {
 			// 注入了非法 env 密钥：配错快失败，让运维即时修正。
 			return fmt.Errorf("初始化拉取密钥加密器失败: %w", err)
 		}
+		if errors.Is(err, service.ErrExistingEncryptedDataWithoutKey) {
+			return fmt.Errorf("检测到存量客户端密文但缺少持久化加密密钥，请先恢复 %s 或显式配置 JIANMANAGER_CLIENT_KEY_ENC_SECRET，再迁移开发数据: %w", keyEncPath, err)
+		}
 		// 自动生成/持久化失败：密钥不可查看，其余功能正常；记录真实原因便于排障。
 		slog.Warn("拉取密钥加密密钥自动生成/持久化失败，降级为不可查看；可检查数据根 etc/ 目录权限或经 JIANMANAGER_CLIENT_KEY_ENC_SECRET 注入密钥", "path", keyEncPath, "error", err)
+	}
+	if existingClientKeyCiphertexts {
+		if err := validateClientKeyCiphertexts(db, keyEncryptor); err != nil {
+			return fmt.Errorf("检测到存量客户端密文无法用当前密钥解密，请恢复原密钥或重新录入凭据: %w", err)
+		}
 	}
 	switch encSource {
 	case service.KeyEncSourceGenerated:

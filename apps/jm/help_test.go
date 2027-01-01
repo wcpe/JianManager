@@ -1,6 +1,7 @@
 package main
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -25,13 +26,15 @@ func TestSubcommandUsageCovered(t *testing.T) {
 // 帮助正文必须包含该子命令的真实用法行，而不只是一句空泛说明。
 func TestSubcommandUsageContent(t *testing.T) {
 	cases := map[string][]string{
-		"api":      {"METHOD", "PATH", "--data", "--query"},
-		"auth":     {"login", "status", "logout"},
-		"config":   {"set-url", "get-url", "list", "use", "remove"},
-		"skill":    {"install", "--host", "--dir", "--from", "--dry-run"},
-		"list":     {"nodes", "instances"},
-		"instance": {"status", "metrics", "restart"},
-		"node":     {"maintenance"},
+		"self-update": {"--check", "--version", "--source", "--json"},
+		"upgrade":     {"self-update"},
+		"api":         {"METHOD", "PATH", "--data", "--query"},
+		"auth":        {"login", "status", "logout"},
+		"config":      {"set-url", "get-url", "list", "use", "remove"},
+		"skill":       {"install", "--host", "--dir", "--from", "--dry-run"},
+		"list":        {"nodes", "instances"},
+		"instance":    {"status", "metrics", "restart"},
+		"node":        {"maintenance"},
 	}
 	for sub, wants := range cases {
 		body := subcommandUsage(sub)
@@ -55,6 +58,31 @@ func TestWantsHelp(t *testing.T) {
 	for _, args := range no {
 		if wantsHelp(args) {
 			t.Errorf("%v 不应被判为请求帮助", args)
+		}
+	}
+}
+
+func TestSelfUpdateOutputOptions(t *testing.T) {
+	for _, args := range [][]string{
+		{"--output", "json", "self-update", "--check"},
+		{"-o", "json", "upgrade", "--check"},
+		{"--output=json", "self-update", "--check"},
+		{"self-update", "--check", "--output", "json"},
+	} {
+		got, ok := standaloneArgs(args)
+		if !ok || !slices.Contains(got, "--check") || slices.Contains(got, "self-update") || slices.Contains(got, "upgrade") {
+			t.Errorf("未分发升级命令 %q", args)
+		}
+	}
+	for _, args := range [][]string{
+		{"--url", "self-update", "auth", "status"},
+		{"--token", "upgrade", "whoami"},
+		{"api", "POST", "--data", "upgrade"},
+		{"--output", "self-update"},
+		{"--output=json", "instance", "status", "42"},
+	} {
+		if _, ok := standaloneArgs(args); ok {
+			t.Errorf("误将全局选项或业务参数当成升级 %q", args)
 		}
 	}
 }

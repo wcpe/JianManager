@@ -6,18 +6,20 @@
 //   - `jm auth` 走设备授权（RFC 8628），令牌存系统钥匙串
 //   - `jm config` 管理多个 CP 主机
 //
-// 与 jmctl 严格区分：jmctl 是 CP/Worker 全挂时的本机应急控制台，零网络面、仅连 daemon socket；
-// jm 是日常运维面，经 CP HTTPS + 用户令牌（jmut_）。
+// jm 经 CP HTTPS 和用户令牌远程运维。独立命令更新不读取面板凭据。
+// jmctl 管理本机部署，应急控制台仅连本地 daemon。
 //
 // 依赖约束：只用标准库 + internal/platform/*，不链 gRPC/DB/service（见 spec 第 3.6 节）。
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 
+	"github.com/wcpe/JianManager/internal/platform/cliupdate"
 	"github.com/wcpe/JianManager/internal/version"
 )
 
@@ -48,6 +50,7 @@ func usage() {
   %s config set-url|get-url|list        管理多个 CP 主机
   %s skill install                      安装 Agent 运维知识到宿主
   %s doctor                             诊断环境（版本 / 路径 / 钥匙串 / 配置）
+  %s self-update [--check]              更新一键安装的独立命令（别名 upgrade）
   %s token create|list                  签发 Agent 令牌并打印 MCP 配置
 
   高频命令:
@@ -64,7 +67,7 @@ func usage() {
   JM_URL / JM_TOKEN                     优先级低于对应命令行选项
 
 运行 %s <命令> --help 查看该命令的全部选项。
-`, n, n, n, n, n, n, n, n, n, n, n, n)
+`, n, n, n, n, n, n, n, n, n, n, n, n, n)
 }
 
 // subcommandUsage 返回子命令专属的帮助正文；未知子命令返回空串。
@@ -122,6 +125,12 @@ Git Bash / MSYS2 注意:
 说明:
   - 地址优先级：--url > JM_URL > 默认主机 > 内置默认
 `
+	case "self-update", "upgrade":
+		return `用法: jm self-update [--version vX.Y.Z] [--source DIR] [--check] [--json]
+
+仅更新一键安装的独立 jm，默认使用最新正式版。--check 只检查，不替换程序。
+--source 指向包含 checksums.txt 和制品的本地目录，须同时指定 --version。
+`
 	case "doctor":
 		return `用法: jm doctor
 
@@ -135,9 +144,7 @@ Git Bash / MSYS2 注意:
 
 本命令只读：不移动、不删除、不写任何文件，也不发起网络请求。
 
-关于「为什么不提供 jm install」：运行中的程序无法安全替换自身
-（Windows 下 .exe 被占用时既不能覆盖也不能删除），且自行挪动二进制会
-破坏包管理器对它的所有权。安装请交给 npm / pnpm 或系统包管理器。
+独立安装脚本提供的 jm 可用 jm self-update 更新。包管理器安装的版本请用原渠道升级。
 
 选项:
   --output json    以 JSON 输出，便于脚本消费
@@ -223,7 +230,27 @@ func isContainerCommand(sub string) bool {
 	return false
 }
 
+// 本地升级允许和其他 jm 命令一样在命令前后指定输出格式。只跳过已知的
+// 输出选项，避免把 --token、--url 或 API 请求的参数当作升级命令。
+func standaloneArgs(args []string) ([]string, bool) {
+	for i := 0; i < len(args); i++ {
+		switch {
+		case args[i] == "--output" || args[i] == "-o":
+			i++
+		case strings.HasPrefix(args[i], "--output="):
+		case args[i] == "self-update" || args[i] == "upgrade":
+			return append(args[:i:i], args[i+1:]...), true
+		default:
+			return nil, false
+		}
+	}
+	return nil, false
+}
+
 func main() {
+	if cliupdate.PrintDistributionID(os.Args[1:], "jm", false, os.Stdout) {
+		return
+	}
 	// 版本先于一切解析：`--version` 不带其它参数也要能出结果，
 	// 否则装了哪个版本只能靠文件名猜（发行包正是靠它做烟测）。
 	if version.Requested(os.Args[1:]) {
@@ -231,6 +258,10 @@ func main() {
 		return
 	}
 
+	// 本机升级独立于面板登录和配置，损坏或缺失账号配置也能执行。
+	if args, ok := standaloneArgs(os.Args[1:]); ok {
+		os.Exit(cliupdate.Command(context.Background(), "jm", version.Version, false, args, os.Stdout, os.Stderr))
+	}
 	cfg, args, err := parseGlobalArgs(os.Args[1:])
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "错误: %v\n\n", err)

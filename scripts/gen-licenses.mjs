@@ -205,12 +205,12 @@ function goModules() {
   return mods
 }
 
-// 完整发行版与仅提供命令行工具的平台使用不同的入口，避免纳入测试辅助包。
+// 各平台合并原生发行版与容器镜像的入口。Linux arm64 镜像不提供本机管理工具 jmctl。
 const fullPackages = ['./apps/control-plane', './apps/worker', './apps/jm', './apps/jmctl']
 const SHIPPED_TARGETS = [
   { goos: 'linux', arch: 'amd64', pkgs: fullPackages },
   { goos: 'windows', arch: 'amd64', pkgs: fullPackages },
-  { goos: 'linux', arch: 'arm64', pkgs: ['./apps/jm'] },
+  { goos: 'linux', arch: 'arm64', pkgs: ['./apps/control-plane', './apps/worker', './apps/jm'] },
   { goos: 'darwin', arch: 'amd64', pkgs: ['./apps/jm'] },
   { goos: 'darwin', arch: 'arm64', pkgs: ['./apps/jm'] },
 ]

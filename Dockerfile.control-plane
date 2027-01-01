@@ -1,11 +1,11 @@
-# ---- 前端构建阶段（FR-283 pnpm workspace）：产出 apps/control-plane-web/dist，供 Go 阶段注入 go:embed all:dist ----
-FROM node:20-alpine AS webbuilder
+# 源码构建和 CI 二进制封装共用运行层。仅 CI 显式指定 prepared。
+ARG JM_PAYLOAD=builder
+
+FROM node:22-alpine AS webbuilder
 WORKDIR /repo
-# 先拷 workspace 清单以复用层缓存：清单/锁不变时跳过 pnpm install。
 COPY package.json pnpm-workspace.yaml pnpm-lock.yaml ./
 COPY apps/control-plane-web/package.json apps/control-plane-web/
 COPY packages/ui/package.json packages/ui/
-# workspace 共享包：tsconfig/eslint/devmock 为 tsc 与 mock 入口类型解析所需（FR-354）
 COPY packages/tsconfig/package.json packages/tsconfig/
 COPY packages/eslint-config/package.json packages/eslint-config/
 COPY packages/devmock/package.json packages/devmock/
@@ -15,35 +15,51 @@ COPY packages/ui/ packages/ui/
 COPY packages/tsconfig/ packages/tsconfig/
 COPY packages/eslint-config/ packages/eslint-config/
 COPY packages/devmock/ packages/devmock/
-# vite.config 读取 internal/version/version.go 作为前端版本真源（FR-288）
-COPY internal/version/version.go internal/version/version.go
-RUN pnpm --filter control-plane-web build
+ARG VERSION=0.0.0-dev
+RUN APP_VERSION="${VERSION}" pnpm --filter control-plane-web build
 
-# ---- Go 构建阶段（go.mod: go 1.26.x，镜像须 >= 该版本，否则 toolchain 报错）----
 FROM golang:1.26-alpine AS builder
 WORKDIR /app
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
-# 注入前端构建产物到 go:embed 目录（static.go: //go:embed all:dist）。
-# 探针 jar 若已由 `make embed-probe` 预置于 embed/probe/，则随上面的 COPY . . 一并嵌入；
-# 未预置时 embed/probe/.gitignore 占位保证 go:embed all:probe 不致编译失败，
-# 运行时建服自动部署探针会优雅跳过（FR-010 既有行为）。
 COPY --from=webbuilder /repo/apps/control-plane-web/dist ./internal/controlplane/embed/dist
-# 纯 Go SQLite 驱动（glebarez/modernc），无需 CGO。
-RUN CGO_ENABLED=0 GOOS=linux go build -o control-plane ./apps/control-plane
+ARG VERSION=0.0.0-dev
+# 源码 Compose 也必须携带和控制面同版本的 Worker/jmctl 资产。
+# 正式发布由已验收的 release artifact 注入，源码构建在此生成 amd64
+# 版本供下载端点使用，避免干净 checkout 运行时出现 503 或占位版本。
+RUN mkdir -p internal/controlplane/embed/worker internal/controlplane/embed/jmctl && \
+    GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath \
+      -ldflags "-s -w -X github.com/wcpe/JianManager/internal/version.Version=${VERSION}" \
+      -o internal/controlplane/embed/worker/worker-linux-amd64 ./apps/worker && \
+    GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath \
+      -ldflags "-s -w -X github.com/wcpe/JianManager/internal/version.Version=${VERSION}" \
+      -o internal/controlplane/embed/worker/worker-windows-amd64.exe ./apps/worker && \
+    GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath \
+      -ldflags "-s -w -X github.com/wcpe/JianManager/internal/version.Version=${VERSION}" \
+      -o internal/controlplane/embed/jmctl/jmctl-linux-amd64 ./apps/jmctl && \
+    GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath \
+      -ldflags "-s -w -X github.com/wcpe/JianManager/internal/version.Version=${VERSION}" \
+      -o internal/controlplane/embed/jmctl/jmctl-windows-amd64.exe ./apps/jmctl && \
+    go run ./scripts/embed-worker-manifest.go --dir internal/controlplane/embed/worker --version "${VERSION}" --prefix worker && \
+    go run ./scripts/embed-worker-manifest.go --dir internal/controlplane/embed/jmctl --version "${VERSION}" --prefix jmctl
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath \
+    -ldflags "-s -w -X github.com/wcpe/JianManager/internal/version.Version=${VERSION}" \
+    -o /app/control-plane ./apps/control-plane
+FROM scratch AS prepared
+COPY --chmod=0755 control-plane /app/control-plane
 
-# ---- 运行阶段 ----
-FROM alpine:3.20
+FROM ${JM_PAYLOAD} AS selected
+FROM alpine:3.21
 RUN apk --no-cache add ca-certificates
 WORKDIR /app
-COPY --from=builder /app/control-plane .
-COPY --from=builder /app/configs/control-plane.yml ./configs/
-# SQLite 默认 dsn data/jianmanager.db 相对 WORKDIR；驱动不自建父目录，须预置数据目录。
-# compose 下该路径再挂 cp-data 卷；裸 docker run 也需此目录方能开库。
+COPY --from=selected /app/control-plane .
+COPY configs/control-plane.yml ./configs/
 RUN mkdir -p /app/data
-
+# 样例配置用于本地调试，分发镜像启动时必须使用生产鉴权和会话密钥。
+ENV JIANMANAGER_SERVER_DEV_MODE=false
+ENV JIANMANAGER_CONTAINER_MODE=true
+ENV JIANMANAGER_CLI_SOURCE=container
 EXPOSE 8080 9100
-
-ENTRYPOINT ["./control-plane"]
+ENTRYPOINT ["/app/control-plane"]
 CMD ["configs/control-plane.yml"]

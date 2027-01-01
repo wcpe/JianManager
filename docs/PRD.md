@@ -676,7 +676,7 @@ git show origin/master:docs/PRD.md | grep -c '^| FR-XXX |'   # >0 ⇒ 只能标�
 | FR-564 | jm CLI 重构为 gh 式（feat，增强 FR-385）：**`jm api <method> <path>`** 一条命令覆盖全部 HTTP 路由（含 `--data @file\|-`、`--query`）；保留现有 8 条高频糖且输出格式不变；`jm config set-url/get-url/list/use/remove` 多 host（`~/.config/jm/hosts.yml`）；`--url` 临时覆盖 + `JM_URL` 环境变量；**依赖约束：内部包 ≤5，禁链 service/mcp/model/gRPC/GORM** → `docs/specs/jm-agent-cli/spec.md`（需 spec） | P0 | ✅ 已交付@v0.25.0 |
 | FR-565 | jm auth 与三平台 keyring（feat，净新）：`jm auth login`（device flow）/`status`/`logout`（**本地删除 + 远端吊销**）；token 存系统 keyring（Windows Credential Manager / macOS Keychain / Linux Secret Service），抽象 `internal/platform/keyring`；keyring 不可用时报错不写明文；`JM_TOKEN` 作为 CI 旁路 → `docs/specs/jm-agent-cli/spec.md`（需 spec） | P1 | ✅ 已交付@v0.25.0 |
 | FR-566 | Agent 运维知识双通道分发（feat，净新）：仓库根 `skill/`（SKILL.md + references）作为**权威源**，可直接 clone 或 `npx skills add`；CP 提供 `GET /api/v1/skill/<path>` 匿名静态路由供内网；`jm skill install` 复制到宿主 skills 目录（自动探测 claude/codex/cursor）；skill 不需要鉴权（ADR-111） → `docs/specs/jm-agent-cli/spec.md` | P1 | ✅ 已交付@v0.25.0 |
-| FR-567 | jm 客户端分发与安装（feat，净新）：`make dist-jm` 交叉编译 windows/linux/darwin × amd64/arm64 五件套并经 GitHub Releases 发布；npm 双包分发——主包 `@jianmanager/jm`（启动器，不含二进制）+ 5 个平台分包 `@jianmanager/jm-<platform>`（`os`/`cpu` 限定，经 `optionalDependencies` 自动选用），`npm i -g @jianmanager/jm` 装完即用；`jm skill install` 支持 user / project 两作用域、六个宿主目录（claude/codex/cursor/kiro/copilot/agents），含两个自带技能库应用的原生目录（NarraFork .narrafork/skills、Vantaloom .vantaloom/skills 与 <installDir>/data/skills）；`jm --version` 支持发行烟测；与 FR-565 的 keyring 三平台实现配套 → `docs/specs/jm-agent-cli/spec.md` | P1 | ✅ 已交付@v0.25.0 |
+| FR-567 | jm 客户端分发与安装（feat，净新）：`make dist-jm` 交叉编译 windows/linux/darwin × amd64/arm64 五件套并经 GitHub Releases 发布；npm 双包分发——主包 `@wcpe/jm`（启动器，不含二进制）+ 5 个平台分包 `@wcpe/jm-<platform>`（`os`/`cpu` 限定，经 `optionalDependencies` 自动选用），`npm i -g @wcpe/jm` 装完即用；`jm skill install` 支持 user / project 两作用域、六个宿主目录（claude/codex/cursor/kiro/copilot/agents），含两个自带技能库应用的原生目录（NarraFork .narrafork/skills、Vantaloom .vantaloom/skills 与 <installDir>/data/skills）；`jm --version` 支持发行烟测；与 FR-565 的 keyring 三平台实现配套 → `docs/specs/jm-agent-cli/spec.md` | P1 | ✅ 已交付@v0.25.0 |
 | FR-568 | 节点运行时工作台：节点详情运行时页签重构为工作台形态——就绪带、二级寻址、运行时装扫登记探测操作集中一处、清单表与日志数据流整合 | P1 | ✅ 已交付@v0.25.0 |
 | FR-569 | 日志平台单实例化：节点日志运行时收敛为单 hot 实例形态，冷热双层（cold/rehydrate 命名空间、冷层迁移、归档再水化）整体退役 | P1 | ✅ 已交付@v0.25.0 |
 | FR-570 | 重型任务数据库级单在途队列：同节点同类重型操作在数据库层保证单在途——同参数请求幂等复用在途任务、异参冲突返回占用者信息、失联任务自愈回收、支持就地强停 | P1 | ✅ 已交付@v0.25.0 |
@@ -747,6 +747,7 @@ git show origin/master:docs/PRD.md | grep -c '^| FR-XXX |'   # >0 ⇒ 只能标�
 | 编号 | 需求 | 优先级 | 状态 |
 |---|---|---|---|
 | FR-621 | 用 `jmctl` 在本机安装或导入面板与节点，接入节点，按组件或整套管理服务与版本，维护账号和配置，备份恢复，核对停机影响并救援实例 [规格](specs/jmctl-local-management/spec.md) | P0 | 🔨 开发中·待验收 |
+| FR-627 | 为 `jm` 与 `jmctl` 提供按用户安装和独立升级、`@wcpe` 双注册表分包、npm 可信发布与 GHCR 多架构镜像 [规格](specs/cli-distribution/spec.md) | P1 | 🔨 开发中·待正式发布验收 |
 
 ## 5. 非功能需求（NFR）
 

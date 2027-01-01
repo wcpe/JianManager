@@ -147,18 +147,26 @@ def check_jobs(ci, qodana, config):
             "Qodana JVM 版本不符")
 
 
-def check_targets(build, shipped):
+def check_targets(build, shipped, images):
     full = [(row["os"], row["arch"]) for row in build["strategy"]["matrix"]["include"]]
     expected = [(os, arch, "./apps/" + app) for os, arch in full for app in ("control-plane", "worker")]
     for app in ("jm", "jmctl"):
         key = app.upper() + "_TARGETS"
         values = [s["env"][key] for s in build["steps"] if key in s.get("env", {})]
         require(len(values) == 1 and values[0].split(), f"缺少唯一的 {key}")
-        for target in values[0].split():
-            os, arch = target.split("/")
-            expected.append((os, arch, "./apps/" + app))
+        # 镜像不能补位缺失的原生包。jm 覆盖所有平台，jmctl 跟随原生完整发行版。
+        platforms = {(row["goos"], row["arch"]) for row in shipped} if app == "jm" else set(full)
+        native = [tuple(target.split("/")) for target in values[0].split()]
+        require(set(native) == platforms, f"{key} 与原生发行平台不符")
+        expected.extend((os, arch, "./apps/" + app) for os, arch in native)
+    require(len(expected) == len(set(expected)), "原生发行目标重复")
+    arches = [row["arch"] for row in images["strategy"]["matrix"]["include"]]
+    require(arches and len(arches) == len(set(arches)), "容器镜像架构缺失或重复")
+    # 仅合并不同渠道交付的相同入口，许可清单本身仍须逐项唯一。
+    containers = {("linux", arch, "./apps/" + app) for arch in arches for app in ("control-plane", "worker", "jm")}
+    targets = sorted(set(expected) | containers)
     actual = [(row["goos"], row["arch"], pkg) for row in shipped for pkg in row["pkgs"]]
-    require(sorted(expected) == sorted(actual), f"许可清单发行目标不符，预期 {expected}，实际 {actual}")
+    require(targets == sorted(actual), f"许可清单发行目标不符，预期 {targets}，实际 {actual}")
 
 
 def check_dependencies(package, workspace, lockfile):
@@ -197,7 +205,8 @@ def main():
         "node", "--input-type=module", "-e",
         "import {SHIPPED_TARGETS} from './scripts/gen-licenses.mjs'; console.log(JSON.stringify(SHIPPED_TARGETS))",
     ], cwd=ROOT, text=True)
-    check_targets(jobs["build"], json.loads(targets))
+    images = load(".github/workflows/container-images.yml")["jobs"]["build"]
+    check_targets(jobs["build"], json.loads(targets), images)
     check_cursor_sample(load("configs/control-plane.yml"))
     check_dependencies(load("package.json"), load("pnpm-workspace.yaml"), load("pnpm-lock.yaml"))
     print("工作流、发行矩阵、需求编号和依赖覆盖校验通过")

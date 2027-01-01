@@ -118,6 +118,46 @@ func TestResolveKeyEncryptor_AutogenPersistsAndUsable(t *testing.T) {
 	require.Equal(t, "jmck_autogen", got)
 }
 
+func TestResolveKeyEncryptor_ExistingDataRequiresPersistedKey(t *testing.T) {
+	path := keyEncFilePath(t)
+	dev, src, devErr := ResolveKeyEncryptor("", true, path)
+	require.NoError(t, devErr)
+	require.Equal(t, KeyEncSourceDev, src)
+	_, devErr = dev.Encrypt("legacy-dev-secret")
+	require.NoError(t, devErr)
+
+	enc, src, err := ResolveKeyEncryptorWithExistingData("", false, path, true)
+	require.ErrorIs(t, err, ErrExistingEncryptedDataWithoutKey)
+	require.Nil(t, enc)
+	require.Empty(t, src)
+	_, statErr := os.Stat(path)
+	require.ErrorIs(t, statErr, os.ErrNotExist)
+}
+
+func TestResolveKeyEncryptor_ExistingDataDoesNotAcceptNewEnvKey(t *testing.T) {
+	path := keyEncFilePath(t)
+	_, _, err := ResolveKeyEncryptorWithExistingData("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=", false, path, true)
+	require.ErrorIs(t, err, ErrExistingEncryptedDataWithoutKey)
+	require.NoFileExists(t, path)
+}
+
+func TestResolveKeyEncryptor_ExistingDataReusesPersistedKey(t *testing.T) {
+	path := keyEncFilePath(t)
+	first, src, err := ResolveKeyEncryptor("", false, path)
+	require.NoError(t, err)
+	require.Equal(t, KeyEncSourceGenerated, src)
+	require.NotNil(t, first)
+
+	next, src, err := ResolveKeyEncryptorWithExistingData("", false, path, true)
+	require.NoError(t, err)
+	require.Equal(t, KeyEncSourceGenerated, src)
+	ciphertext, err := first.Encrypt("existing-secret")
+	require.NoError(t, err)
+	plaintext, err := next.Decrypt(ciphertext)
+	require.NoError(t, err)
+	require.Equal(t, "existing-secret", plaintext)
+}
+
 func TestResolveKeyEncryptor_AutogenReuseAcrossRestart(t *testing.T) {
 	// 同一 keyFilePath 两次解析 → 同一密钥（跨重启稳定）。
 	path := keyEncFilePath(t)

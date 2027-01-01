@@ -13,10 +13,7 @@ import (
 
 // `jm doctor`：一次性回答「我现在用的是哪个 jm、配置在哪、能不能连上」。
 //
-// 为什么不做 `jm install`：一个正在运行的程序无法安全替换自身（Windows 下
-// 运行中的 .exe 既不能覆盖也不能删除），而且自行挪动二进制会破坏 npm / pnpm
-// 对它的所有权——升级时又会装出第二份。主流 CLI（gh / kubectl / helm）都不自带
-// install，把安装交给包管理器。
+// 独立程序升级另行核对安装收据，不依据安装渠道猜测替换 npm / pnpm 的文件。
 //
 // 但「我装的是哪个、配置在哪」确实需要能查到，所以这里只做**只读诊断**：
 // 不移动、不删除、不写任何文件。
@@ -199,6 +196,8 @@ func installChannel(exe string) string {
 	// 统一成小写正斜杠便于跨平台匹配。
 	norm := strings.ToLower(strings.ReplaceAll(exe, "\\", "/"))
 	switch {
+	case os.Getenv("JIANMANAGER_CLI_SOURCE") == "container":
+		return "容器镜像"
 	case strings.Contains(norm, "/.pnpm/"):
 		return "pnpm（全局）"
 	case strings.Contains(norm, "/npm-global/"), strings.Contains(norm, "/node_modules/"), strings.Contains(norm, "/npm/"):
@@ -208,9 +207,25 @@ func installChannel(exe string) string {
 	case strings.Contains(norm, "/go/bin/"):
 		return "go install"
 	default:
+		if hasStandaloneReceipt(exe) {
+			return "JianManager 一键安装"
+		}
 		// 仓库内构建的产物（bin/jm.exe）或用户自行放置。
 		return "手动安装或本地构建"
 	}
+}
+
+func hasStandaloneReceipt(exe string) bool {
+	base := strings.TrimSuffix(filepath.Base(exe), filepath.Ext(exe))
+	if base != "jm" {
+		return false
+	}
+	data, err := os.ReadFile(filepath.Join(filepath.Dir(exe), ".jm.install"))
+	if err != nil {
+		return false
+	}
+	fields := strings.Fields(string(data))
+	return len(fields) == 2 && len(fields[1]) == 64 && strings.Trim(fields[1], "0123456789abcdef") == ""
 }
 
 // tokenSourceOf 说明当前令牌从哪来，排查「为什么用的是旧令牌」时的关键信息。

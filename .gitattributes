@@ -1,5 +1,7 @@
 CHANGELOG.md merge=union
 scripts/*.sh text eol=lf
+scripts/container/*.sh text eol=lf
+scripts/install-cli*.ps1 text eol=lf
 scripts/install-worker.* text eol=lf
 internal/controlplane/embed/install-scripts/install-worker.* text eol=lf
 scripts/deploy-*.sh text eol=lf

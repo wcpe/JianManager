@@ -93,24 +93,47 @@ class WorkflowContractTest(unittest.TestCase):
                     check_windows(job, router=router)
 
     def test_licenses(self):
+        def image_build(*arches):
+            return {"strategy": {"matrix": {"include": [{"arch": arch} for arch in arches]}}}
+
         build = {
             "strategy": {"matrix": {"include": [{"os": "linux", "arch": "amd64"}]}},
-            "steps": [{"env": {"JM_TARGETS": "linux/amd64 darwin/arm64"}},
+            "steps": [{"env": {"JM_TARGETS": "linux/amd64 darwin/arm64 linux/arm64"}},
                       {"env": {"JMCTL_TARGETS": "linux/amd64"}}],
         }
+        images = image_build("amd64", "arm64")
         shipped = [{"goos": "darwin", "arch": "arm64", "pkgs": ["./apps/jm"]},
                    {"goos": "linux", "arch": "amd64", "pkgs": [
                        "./apps/control-plane", "./apps/worker", "./apps/jm", "./apps/jmctl",
+                   ]},
+                   {"goos": "linux", "arch": "arm64", "pkgs": [
+                       "./apps/control-plane", "./apps/worker", "./apps/jm",
                    ]}]
-        check_targets(build, shipped)
+        check_targets(build, shipped, images)
         for packages in (["./..."], ["./apps/control-plane"], [], shipped[1]["pkgs"] + ["./apps/testutil"]):
             with self.subTest(packages=packages), self.assertRaises(ValueError):
-                check_targets(build, [shipped[0], {**shipped[1], "pkgs": packages}])
+                check_targets(build, [shipped[0], {**shipped[1], "pkgs": packages}, shipped[2]], images)
+        for packages in (["./apps/jm"], ["./apps/jm", "./apps/worker"], ["./apps/jm", "./apps/control-plane"],
+                         shipped[1]["pkgs"], shipped[2]["pkgs"] + ["./apps/jm"]):
+            with self.subTest(arm64=packages), self.assertRaises(ValueError):
+                check_targets(build, shipped[:2] + [{**shipped[2], "pkgs": packages}], images)
         with self.assertRaises(ValueError):
-            check_targets(build, shipped[1:])
+            check_targets(build, shipped[1:], images)
+        for arches in (("amd64",), ("amd64", "amd64", "arm64")):
+            with self.subTest(arches=arches), self.assertRaises(ValueError):
+                check_targets(build, shipped, image_build(*arches))
+        with self.assertRaises(ValueError):
+            check_targets({**build, "strategy": {"matrix": {"include": []}}}, shipped, images)
+        build["steps"][0]["env"]["JM_TARGETS"] = "linux/amd64 darwin/arm64 linux/arm64 linux/arm64"
+        with self.assertRaises(ValueError):
+            check_targets(build, shipped, images)
+        build["steps"][0]["env"]["JM_TARGETS"] = "linux/amd64 darwin/arm64"
+        with self.assertRaises(ValueError):
+            check_targets(build, shipped, images)
+        build["steps"][0]["env"]["JM_TARGETS"] = "linux/amd64 darwin/arm64 linux/arm64"
         build["steps"][1]["env"]["JMCTL_TARGETS"] = "linux/amd64 darwin/arm64"
         with self.assertRaises(ValueError):
-            check_targets(build, shipped)
+            check_targets(build, shipped, images)
 
     def test_overrides(self):
         workspace = {"overrides": {"a>b": "3", "pkg": "2"}}

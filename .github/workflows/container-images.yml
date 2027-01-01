@@ -1,0 +1,113 @@
+name: 容器镜像构建与验收
+on:
+  workflow_call:
+    inputs:
+      reuse_release:
+        description: 使用当前正式版工作流的二进制和内嵌资产
+        type: boolean
+        default: false
+      version:
+        description: 正式版本号，不含 v
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: image / linux-${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    env:
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: 核对版本与来源
+        env:
+          REUSE: ${{ inputs.reuse_release }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if [[ "$REUSE" == true ]]; then
+            [[ "$GITHUB_REF" == refs/tags/v"$VERSION" && "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+            mode=release
+          else
+            VERSION=$(node scripts/release-metadata.mjs --print-version)
+            mode=ci
+          fi
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "MODE=$mode" >> "$GITHUB_ENV"
+
+      - name: 复用 CI 验证的前端
+        if: '!inputs.reuse_release'
+        uses: actions/download-artifact@v8
+        with:
+          name: jm-image-web
+          path: internal/controlplane/embed/dist
+
+      - name: 复用正式二进制
+        if: inputs.reuse_release
+        uses: actions/download-artifact@v8
+        with:
+          pattern: binaries-*
+          path: dist
+          merge-multiple: true
+      - name: 还原正式面板前端与更新器
+        if: inputs.reuse_release
+        uses: actions/download-artifact@v8
+        with:
+          name: embed-controlplane
+          path: internal/controlplane/embed
+      - name: 还原正式节点 CFR
+        if: inputs.reuse_release
+        uses: actions/download-artifact@v8
+        with:
+          name: embed-worker
+          path: internal/worker/embed/cfr
+
+      - name: 准备镜像输入并在本机架构构建
+        run: |
+          set -euo pipefail
+          context="$RUNNER_TEMP/runtime"
+          bash scripts/container/prepare.sh "$context" "$ARCH" "$VERSION" "$MODE"
+          bash scripts/container/build.sh "$context" "$ARCH" "$VERSION" "$GITHUB_SHA"
+
+      - name: 核对 Compose 配置与真实容器启动
+        run: |
+          set -euo pipefail
+          export JIANMANAGER_JWT_SECRET
+          JIANMANAGER_JWT_SECRET=$(openssl rand -hex 32)
+          docker compose -f docker-compose.ghcr.yml config -q
+          docker compose -f docker-compose.yml config -q
+          unset JIANMANAGER_JWT_SECRET
+          bash scripts/container/smoke.sh "$ARCH" "$VERSION" "$GITHUB_SHA"
+
+      # 只有正式构建才保存镜像。后续发布不重建，两个原生作业必须全部成功。
+      - name: 保存已验收的本地镜像
+        if: inputs.reuse_release
+        run: |
+          set -euo pipefail
+          docker image save -o "$RUNNER_TEMP/images-$ARCH.tar" \
+            jianmanager-{control-plane,worker,jm}:"$GITHUB_SHA-$ARCH"
+      - if: inputs.reuse_release
+        uses: actions/upload-artifact@v7
+        with:
+          name: jm-images-${{ matrix.arch }}
+          path: ${{ runner.temp }}/images-${{ matrix.arch }}.tar
+          if-no-files-found: error
+          retention-days: 1
