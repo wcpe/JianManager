@@ -142,6 +142,32 @@ function npm(args, cwd, env) {
     { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] })
 }
 
+// Windows 上 chmod 不会给 npm pack 写出 POSIX 执行位。只处理刚生成的
+// 本地归档，逐个跳过文件数据，不在二进制内容里搜索文件名。
+function normalizePackedExecutable(file, entry) {
+  const { gunzipSync, gzipSync } = require("node:zlib")
+  const tar = gunzipSync(fs.readFileSync(file))
+  for (let offset = 0; offset + 512 <= tar.length;) {
+    const header = tar.subarray(offset, offset + 512)
+    if (header[0] === 0) break
+    const name = header.toString("utf8", 0, 100).split("\0")[0]
+    const size = Number.parseInt(header.toString("ascii", 124, 136), 8)
+    if (!Number.isSafeInteger(size) || size < 0 || offset + 512 + size > tar.length) break
+    if (name === "package/" + entry.path) {
+      if (header[156] !== 48 || size !== entry.size) break
+      if (Number.parseInt(header.toString("ascii", 100, 108), 8) === 0o755) return
+      header.write("0000755\0", 100, "ascii")
+      header.fill(32, 148, 156)
+      const sum = header.reduce((total, b) => total + b, 0)
+      header.write(sum.toString(8).padStart(6, "0") + "\0 ", 148, "ascii")
+      fs.writeFileSync(file, gzipSync(tar))
+      return
+    }
+    offset += 512 + Math.ceil(size / 512) * 512
+  }
+  throw Error("无法确认归档中的可执行文件：" + entry.path)
+}
+
 function packPackages(packages, output, env) {
   const tarDir = path.join(output, "packs")
   fs.mkdirSync(tarDir, { recursive: true })
@@ -155,11 +181,14 @@ function packPackages(packages, output, env) {
     const bin = fs.readdirSync(path.join(dir, "bin"))
     const entry = info.files.find(f => f.path === "bin/" + bin[0])
     if (info.name !== manifest.name || info.version !== manifest.version || !info.integrity ||
-        bin.length !== 1 || !entry || !entry.size || (process.platform !== "win32" && !(entry.mode & 0o111))) {
+        bin.length !== 1 || !entry || !entry.size) {
       throw Error("归档校验失败：" + manifest.name)
     }
     const file = path.join(tarDir, info.filename)
-    return { name: info.name, version: info.version, integrity: info.integrity, size: info.size, file }
+    if (!entry.path.endsWith(".exe")) normalizePackedExecutable(file, entry)
+    const data = fs.readFileSync(file)
+    const integrity = "sha512-" + createHash("sha512").update(data).digest("base64")
+    return { name: info.name, version: info.version, integrity, size: data.length, file }
   })
   fs.writeFileSync(path.join(tarDir, "manifest.json"), JSON.stringify(packed.map(pkg => ({
     name: pkg.name, version: pkg.version, integrity: pkg.integrity, size: pkg.size,

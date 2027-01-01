@@ -160,7 +160,14 @@ test("使用主包和原生分包归档做离线安装，校验参数、退出�
   const env = { ...process.env, npm_config_cache: path.join(opts.tmp, "cache"), npm_config_offline: "true" }
   const packs = packPackages(buildPackages(opts), opts.output, env)
   assert.equal(packs.length, 9)
-  for (const item of packs) assert.match(item.integrity, /^sha512-/)
+  for (const item of packs) {
+    assert.match(item.integrity, /^sha512-/)
+    if (!item.name.includes("win32")) {
+      const files = execFileSync("tar", ["-tvzf", item.file], { encoding: "utf8" })
+      assert.match(files, /^-rwxr-xr-x.*package\/bin\/jm/m)
+    }
+  }
+  assert.deepEqual(loadPackedPackages(path.dirname(packs[0].file), version), packs)
   for (const [tool, platforms] of Object.entries(matrix)) {
     const name = "@wcpe/" + tool
     const prefix = path.join(opts.tmp, "安装 " + tool)
