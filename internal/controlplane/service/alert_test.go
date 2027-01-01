@@ -210,7 +210,7 @@ func TestAlertService_AcknowledgeAndRead(t *testing.T) {
 	require.NoError(t, db.Create(event).Error)
 
 	// 初始未读。
-	unread, err := svc.UnreadCount()
+	unread, err := svc.UnreadFor(7)
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), unread)
 
@@ -222,10 +222,13 @@ func TestAlertService_AcknowledgeAndRead(t *testing.T) {
 	assert.Equal(t, uint(7), *acked.AcknowledgedBy)
 	assert.True(t, acked.Read)
 
-	unread, err = svc.UnreadCount()
+	unread, err = svc.UnreadFor(7)
 	require.NoError(t, err)
 	assert.Equal(t, int64(0), unread)
 
+	unread, err = svc.UnreadFor(8)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), unread)
 	// 确认不存在的事件。
 	_, err = svc.Acknowledge(99999, 7)
 	require.ErrorIs(t, err, ErrAlertEventNotFound)

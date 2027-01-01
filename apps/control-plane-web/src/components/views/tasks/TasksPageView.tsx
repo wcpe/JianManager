@@ -162,6 +162,7 @@ export interface TasksPageViewProps {
   /** 展开任务的详情（日志 + 加载态）；缺省按「无日志、非加载中」渲染。 */
   detail?: TasksDetailState
   /** 取消在途的任务 id 集合：只禁用并转圈命中的行，其余行照常可点（多个取消可并存）。 */
+  canCancel?: boolean
   cancelingIds?: string[]
   /** 渲染路由链接；缺省渲染原生 `<a href>`（包内不依赖 react-router）。 */
   renderLink?: (args: TasksLinkArgs) => ReactNode
@@ -197,6 +198,7 @@ export function TasksPageView({
   filters,
   expandedId = null,
   detail,
+  canCancel = true,
   cancelingIds = NO_CANCELING_IDS,
   renderLink,
   onChangeFilters,
@@ -283,6 +285,7 @@ export function TasksPageView({
     <PageShell data-page="tasks">
       <PageHeader
         title={t('tasks.title')}
+        actions={renderLink?.({ to: '/pipelines', className: 'text-sm text-primary hover:underline', children: t('nav.pipelines') })}
         help={(
           <PageHelp
             testId="tasks-help"
@@ -367,6 +370,7 @@ export function TasksPageView({
                     isLast={index === tasks.length - 1}
                     rowRef={expandedId === task.taskId ? expandedRef : undefined}
                     detail={detail}
+                    canCancel={canCancel}
                     cancelingIds={cancelingIds}
                     renderLink={renderLink}
                     onToggle={() => onToggleExpand(task.taskId)}
@@ -446,6 +450,7 @@ function TaskRow({
   isLast,
   rowRef,
   detail,
+  canCancel,
   cancelingIds,
   renderLink,
   onToggle,
@@ -460,6 +465,7 @@ function TaskRow({
   /** 展开任务的详情（仅展开行消费）。 */
   detail?: TasksDetailState
   /** 取消在途的任务 id 集合。 */
+  canCancel: boolean
   cancelingIds: string[]
   /** 路由链接渲染插槽（网络失败引导）。 */
   renderLink?: (args: TasksLinkArgs) => ReactNode
@@ -519,7 +525,7 @@ function TaskRow({
           </span>
         </Button>
         <span className="flex w-20 shrink-0 justify-center px-2">
-          {!isTerminalTask(task) && (
+          {canCancel && !isTerminalTask(task) && !['approval_execute', 'gitops_delivery'].includes(task.kind) && (
             <CancelTaskButton
               task={task}
               canceling={cancelingIds.includes(task.taskId)}

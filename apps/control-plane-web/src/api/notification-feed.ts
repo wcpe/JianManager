@@ -1,10 +1,11 @@
+import { useAuthStore } from '@/stores/auth'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import api from '@/api/client'
 
 /** 
  * 统一通知中心 API。
  * 把站内信（定向消息）+ 告警事件（系统警报）合并为一条只读通知流：列表（带来源/筛选/分页）、
- * 未读计数、标记已读。站内信按当前用户归属、告警面向全体（与既有 /alerts 可见性一致）。
+ * 未读计数、标记已读。站内信按收件人查询，告警阅读进度按用户记录。
  */
 
 /** 通知来源判别。message=站内信（定向消息）；alert=告警事件（系统警报）。 */
@@ -60,8 +61,9 @@ export interface FeedPage {
  * 页眉下拉用小 pageSize 拉最近若干条；通知中心页用全量筛选 + 分页。
  */
 export function useNotificationFeed(params?: FeedQuery) {
+  const viewer = useAuthStore(s => s.claimsUserId)
   return useQuery({
-    queryKey: ['notificationFeed', params],
+    queryKey: ['notificationFeed', viewer, params],
     queryFn: async () => {
       const { data } = await api.get<FeedPage>('/notifications/feed', { params })
       return data
@@ -70,10 +72,11 @@ export function useNotificationFeed(params?: FeedQuery) {
   })
 }
 
-/** 统一未读数（本人未读站内信 + 全局未读告警；轮询 30s，用于页眉角标）。 */
+/** 统一未读数（本人未读站内信 + 本人未读告警；轮询 30s，用于页眉角标）。 */
 export function useFeedUnreadCount() {
+  const viewer = useAuthStore(s => s.claimsUserId)
   return useQuery({
-    queryKey: ['notificationFeed', 'unread-count'],
+    queryKey: ['notificationFeed', viewer, 'unread-count'],
     queryFn: async () => {
       const { data } = await api.get<{ unread: number }>('/notifications/feed/unread-count')
       return data.unread
@@ -88,15 +91,15 @@ export function useMarkFeedRead() {
   return useMutation({
     mutationFn: ({ source, id }: { source: FeedSource; id: number }) =>
       api.post(`/notifications/feed/${source}/${id}/read`),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['notificationFeed'] }),
+    onSuccess: () => Promise.all(['notificationFeed', 'inbox', 'notifications', 'alertEvents', 'alertUnread'].map(key => qc.invalidateQueries({ queryKey: [key] }))),
   })
 }
 
-/** 标记全部为已读（本人站内信 + 全局告警）。 */
+/** 标记全部为已读（本人站内信 + 本人告警）。 */
 export function useMarkAllFeedRead() {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: () => api.post('/notifications/feed/read-all'),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['notificationFeed'] }),
+    onSuccess: () => Promise.all(['notificationFeed', 'inbox', 'notifications', 'alertEvents', 'alertUnread'].map(key => qc.invalidateQueries({ queryKey: [key] }))),
   })
 }

@@ -5,6 +5,7 @@ import { Link, useLocation } from 'react-router'
 import { usePageContext } from '@/lib/assistant/page-context'
 import { toast } from 'sonner'
 import { useNodes } from '@/api/nodes'
+import { usePermissionsStore } from '@/stores/permissions'
 import { useTasks, useTask, useCancelTask } from '@/api/tasks'
 import { useDebounced } from '@/lib/hooks/use-debounced'
 import { TASKS_WINDOW_MAX, TASKS_WINDOW_STEP, TasksPageView } from '@/components/views/tasks/TasksPageView'
@@ -35,6 +36,7 @@ function errMessage(err: unknown, fallback: string): string {
  * 保留同路径默认导出，路由表无需改动。
  */
 export default function TasksPage() {
+  const canCancel = usePermissionsStore(s => s.hasPerm('task.manage'))
   const { t } = useTranslation()
   // 通知中心/页眉跳转深链：?task=<taskId> 进页即自动展开该任务，定位上下文。
   const location = useLocation()
@@ -104,9 +106,14 @@ export default function TasksPage() {
     since,
     limit,
   })
-  const tasks = useMemo(() => page?.items ?? [], [page])
   // 详情懒查：仅展开时取；进行中 2s 短轮询（规则在 api/tasks 内）。
   const { data: detail, isLoading: detailLoading } = useTask(expandedId ?? undefined)
+  const tasks = useMemo(() => {
+    const rows = page?.items ?? []
+    if (detail?.task && detail.task.taskId === deepLinkTask && !rows.some(x => x.taskId === deepLinkTask))
+      return [detail.task, ...rows]
+    return rows
+  }, [page, detail, deepLinkTask])
   const cancel = useCancelTask()
   // 在途取消的任务 id 集合：原实现每行各自一个 useCancelTask，多行同时取消时「取消中」并存；
   // 共享单个 mutation 实例后 isPending 只反映最后一次，故在此按任务累计，保住逐行独立反馈。
@@ -134,6 +141,7 @@ export default function TasksPage() {
       expandedId={expandedId}
       detail={{ logs: detail?.logs, isLoading: detailLoading }}
       // 只有容器知道在取消哪些任务；集合为空时所有行都可点。
+      canCancel={canCancel}
       cancelingIds={cancelingIds}
       renderLink={({ to, className, children }) => <Link to={to} className={className}>{children}</Link>}
       onChangeFilters={changeFilters}

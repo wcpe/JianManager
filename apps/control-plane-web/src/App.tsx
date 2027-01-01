@@ -5,6 +5,8 @@ import { Toaster } from 'sonner'
 import { PageSkeleton } from '@jianmanager/ui/components/layout'
 import { TooltipProvider } from '@jianmanager/ui/components/tooltip'
 import { loadDashboard, routePage } from '@/lib/shared/initial-route'
+import { viewerChanged } from '@/api/client'
+import { queryClient } from '@/lib/shared/query-client'
 import { useAuthStore } from '@/stores/auth'
 import { useThemeStore } from '@/stores/theme'
 import { useLinkIntentPrefetch, useSidebarShortcutWarmup } from '@/lib/shared/route-prefetch'
@@ -28,6 +30,18 @@ function AuthGuard({ children }: { children: React.ReactNode }) {
 
 function App() {
   const loadFromStorage = useAuthStore((s) => s.loadFromStorage)
+  useEffect(() => {
+    function onStorage(event: StorageEvent) {
+      if (event.storageArea !== localStorage || (event.key !== null && event.key !== 'accessToken')) return
+      if (!viewerChanged(localStorage.getItem('accessToken'))) return
+      // 另一个标签页换人或退出，清掉缓存及打开的确认框，不覆盖新会话的存储。
+      queryClient.clear()
+      window.location.reload()
+    }
+    window.addEventListener('storage', onStorage)
+    return () => window.removeEventListener('storage', onStorage)
+  }, [])
+
   const loadTheme = useThemeStore((s) => s.loadFromStorage)
   const { t } = useTranslation()
 

@@ -42,6 +42,9 @@
 | [统计分析](observability.md#统计分析) | `/statistics` | 查看资源分布、玩家趋势、服务水平与分发统计 |
 | [日志中心](observability.md#日志中心) | `/logs` | 从多台实例的输出中定位错误，查看上下文与导出 |
 | [告警](observability.md#告警) | `/alerts` | 设置指标阈值，跟进触发和恢复事件 |
+| [待办中心](automation.md#待办中心) | `/inbox` | 按优先级查看需处理事项 |
+| [执行管线](automation.md#执行管线) | `/pipelines` | 跟踪审批、任务和目标步骤 |
+| [审批中心](automation.md#审批中心) | `/approvals` | 查看本人申请，核对待审批操作及最终执行结果 |
 | [任务中心](automation.md#任务中心) | `/tasks` | 跟踪后台操作的步骤、进度和错误 |
 | [定时任务](automation.md#定时任务) | `/schedules` | 为实例安排启停、命令或备份，查询执行记录 |
 | [备份](backups.md#备份) | `/backups` | 创建全量或增量备份，停服恢复，配置世界备份策略 |
@@ -105,7 +108,6 @@
 | [Agent Token](assistant.md#agent-token) | `/agent-tokens` | 为外部自动化分配资源、能力、有效期和策略 |
 | [MCP 活动](assistant.md#mcp-活动) | `/mcp-activity` | 按令牌查看最近调用和错误概况 |
 | [Agent 调用流水](assistant.md#agent-调用流水) | `/agent-call-logs` | 逐次查看客户端、传输方式、结果与耗时 |
-| [审批中心](automation.md#审批中心) | `/approvals` | 查看本人申请，核对待审批操作及最终执行结果 |
 | [审计日志](platform.md#审计日志) | `/audit` | 按人员、操作、目标和时间追溯变更 |
 | [设置](platform.md#设置) | `/settings` | 调整个人外观、系统参数、采集策略和邮件配置 |
 | [AI 助手设置](assistant.md#ai-助手设置) | `/settings/ai` | 配置供应商、模型、默认模型和外部 MCP 连接 |

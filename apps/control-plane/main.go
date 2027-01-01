@@ -1128,6 +1128,7 @@ func runControlPlane(ctx context.Context, shutdown context.CancelFunc) error {
 			"tickets", n, "receipts", r, "note", "动作可能已生效，需人工核对目标状态")
 	}
 	taskSvc.SetNotificationService(notificationSvc)
+	go notificationSvc.ReconcileTasks(ctx)
 	jdkSvc.SetTaskService(taskSvc)
 	// 一键搭建异步化：后端服与代理的下载/配置在后台任务推进，不再受 HTTP 请求取消影响。
 	provisionSvc.SetTaskService(taskSvc)

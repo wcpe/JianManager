@@ -55,6 +55,13 @@ export function isTerminalTask(t: Pick<Task, 'state'>): boolean {
  * 新增 TaskKind 时同步补一行 + zh/en 文案；未知 kind 由消费方回退显示原始值。
  */
 export const TASK_KIND_LABEL_KEYS: Record<string, string> = {
+  gitops_delivery: 'inbox.names.gitops_delivery',
+  approval_execute: 'inbox.names.approval_execute',
+  snapshot_create: 'inbox.names.snapshot_create',
+  snapshot_rollback: 'inbox.names.snapshot_rollback',
+  world_restore: 'inbox.names.world_restore',
+  binary_upgrade: 'inbox.names.binary_upgrade',
+  capacity_run: 'inbox.names.capacity_run',
   jdk_install: 'tasks.kind.jdkInstall',
   runtime_install: 'tasks.kind.runtimeInstall',
   pkg_install: 'tasks.kind.pkgInstall',

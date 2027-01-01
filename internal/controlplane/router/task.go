@@ -78,11 +78,17 @@ func (h *TaskHandler) List(c *gin.Context) {
 // Cancel 强制停止任务；越权/不存在 404，已终态 409。
 func (h *TaskHandler) Cancel(c *gin.Context) {
 	access := getAccess(c)
+	if access == nil || !access.Can("task.manage") {
+		c.AbortWithStatus(http.StatusForbidden)
+		return
+	}
 	taskID := c.Param("taskId")
 	if err := h.svc.Cancel(access, taskID); err != nil {
 		switch {
 		case errors.Is(err, service.ErrTaskNotFound):
 			c.JSON(http.StatusNotFound, gin.H{"error": "NOT_FOUND", "message": "任务不存在"})
+		case errors.Is(err, service.ErrWorkflowTask):
+			c.JSON(http.StatusConflict, gin.H{"error": "WORKFLOW_TASK", "message": service.ErrWorkflowTask.Error()})
 		case errors.Is(err, service.ErrTaskAlreadyTerminal):
 			c.JSON(http.StatusConflict, gin.H{"error": "ALREADY_TERMINAL", "message": "任务已结束，无法停止"})
 		default:

@@ -25,6 +25,7 @@
 import {
   Layers3, BookOpen,
   Activity,
+  Inbox,
   AlertTriangle,
   Archive,
   BarChart3,
@@ -174,7 +175,6 @@ export const WORKSPACES: WorkspaceDef[] = [
         labelKey: 'nav.automationGovernance',
         icon: ListChecks,
         children: [
-          { to: '/tasks', labelKey: 'nav.tasks', icon: ListChecks, perm: 'task.read' },
           { to: '/schedules', labelKey: 'nav.schedules', icon: FileClock, perm: 'schedule.read' },
           { to: '/backups', labelKey: 'nav.backups', icon: Archive, perm: 'backup.read' },
           { to: '/config-baselines', labelKey: 'nav.configBaselines', icon: GitCompareArrows, perm: ['file.read', 'instance.read'] },
@@ -192,12 +192,15 @@ export const WORKSPACES: WorkspaceDef[] = [
         ],
       },
       {
-        // CSV「消息」：通知中心单独成组
         key: 'obsMessages',
-        labelKey: 'nav.messages',
+        labelKey: 'nav.workItems',
         icon: Bell,
         children: [
-          { to: '/notifications', labelKey: 'nav.notifications', icon: Bell, perm: 'notification.read' },
+          { to: '/inbox', labelKey: 'nav.inbox', icon: Inbox, perm: ['notification.read','task.read','alert.read','alert.manage','approval.read','approval.decide','release.read','release.rollback','instance.read'] },
+          { to: '/notifications', labelKey: 'nav.notifications', icon: Bell, perm: ['notification.read', 'alert.read', 'alert.manage'] },
+          { to: '/approvals', labelKey: 'nav.approvals', icon: ShieldCheck, perm: ['approval.read', 'approval.decide'] },
+          { to: '/tasks', labelKey: 'nav.tasks', icon: ListChecks, perm: 'task.read' },
+          { to: '/pipelines', labelKey: 'nav.pipelines', icon: Workflow, perm: ['task.read','approval.read','approval.decide','release.read','release.rollback','instance.read'] },
         ],
       },
     ],
@@ -332,9 +335,6 @@ export const WORKSPACES: WorkspaceDef[] = [
         labelKey: 'nav.systemMaintenance',
         icon: Settings2,
         children: [
-          // 审批中心（493）放在审计旁边：两者都是「平台治理」视角，
-          // 审批读权限 approval.read 与审计读权限 audit.read 独立，各自把关。
-          { to: '/approvals', labelKey: 'nav.approvals', icon: ShieldCheck, perm: 'approval.read' },
           { to: '/audit', labelKey: 'nav.audit', icon: FileClock, perm: 'audit.read' },
           { to: '/settings', labelKey: 'nav.systemSettings', icon: Settings2, perm: 'settings.read' },
           { to: '/database', labelKey: 'nav.database', icon: Database, perm: 'system.db.browse' },
@@ -364,7 +364,7 @@ export const WORKSPACE_I18N_KEYS_TO_ADD: string[] = [
   'nav.resources',
   'nav.groupsWorkbench',
   'nav.automationGovernance',
-  'nav.messages',
+  'nav.workItems', 'nav.inbox', 'nav.pipelines',
   'nav.playersAndLoad',
   'nav.runtimeAndContent',
   // 子路由页面名

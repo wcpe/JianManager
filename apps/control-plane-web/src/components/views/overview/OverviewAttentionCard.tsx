@@ -12,12 +12,12 @@
  * - 三路取数全败 → 整卡错误态（不影响其他卡）；
  * - 只有部分来源失败 → 保留已加载条目，并显示「部分来源未加载」提示；
  *   此时**不得**宣布「一切正常」——没取到不等于没异常；
- * - 三路都成功且为空 → 才显示「一切正常」的正向空态（是结论，不是空白）；
+ * - 三路都成功且为空 → 只说明没有待办，不推断集群健康；
  * - 最多显示前 5 条，超出显示「还有 N 项未显示」，「查看全部」去对应页面处理。
  */
 import { useTranslation } from 'react-i18next'
 import type { TFunction } from 'i18next'
-import { AlertTriangle, CheckCircle2 } from 'lucide-react'
+import { AlertTriangle } from 'lucide-react'
 import type { ReactNode } from 'react'
 
 import { Panel } from '@jianmanager/ui/components/panel'
@@ -86,7 +86,7 @@ export function OverviewAttentionCard({
   isError,
   failedSources = [],
   onOpen,
-  viewAllHref = '/alerts',
+  viewAllHref = '/inbox',
   renderLink,
 }: OverviewAttentionCardProps) {
   const { t, i18n } = useTranslation()
@@ -111,7 +111,7 @@ export function OverviewAttentionCard({
     红色在页面上失去信号价值（用户反馈：没有崩溃就不要红色）。
     局部失败也要用警告橙：它不是「一切正常」，但也不能抢崩溃的红色。
   */
-  const hasCrash = entries.some((e) => e.kind === 'instance')
+  const hasCrash = entries.some((e) => e.rank === 0)
   const hasEntries = entries.length > 0
   const headerTone = hasCrash ? 'danger' : hasEntries || partialFailure ? 'warning' : 'neutral'
   const countColor = hasCrash ? 'text-status-danger' : 'text-status-warning'
@@ -167,14 +167,8 @@ export function OverviewAttentionCard({
             </p>
           )}
           {entries.length === 0 ? (
-            // 只有**三路都成功且确实为空**才宣布「一切正常」；局部失败已在上方给出提示。
             partialFailure ? null : (
-              // 无异常是「结论」不是「空白」：明确告诉用户「此刻没有要动手的事」，
-              // 否则一张空卡会被读成「这块是不是坏了」。
-              <p className="flex items-center justify-center gap-1.5 py-6 text-sm text-status-success">
-                <CheckCircle2 className="size-4" aria-hidden />
-                {t('dashboard.allNormal', '一切正常，没有需要处理的事')}
-              </p>
+              <p className="py-6 text-center text-sm text-muted-foreground">{t('inbox.clear')}</p>
             )
           ) : (
             <>

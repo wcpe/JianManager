@@ -402,6 +402,20 @@ func (s *DeliveryService) reuseDelivery(b *model.DeliveryBatch, in DeliveryInput
 	return b, true, nil
 }
 
+// verifyDeliveryPayload 只比对冻结参数，供发布执行和待办展示共用。
+func verifyDeliveryPayload(b *model.DeliveryBatch, ids []uint, ticket *model.ApprovalTicket) error {
+	payload := deliveryApprovalPayload(b, ids)
+	hash, err := hashApprovalPayload(payload)
+	if err != nil || ticket.PayloadHash != hash {
+		return ErrDeliveryApprovalStale
+	}
+	frozen, err := json.Marshal(payload)
+	if err != nil || ticket.PayloadFrozen != string(frozen) {
+		return ErrDeliveryApprovalStale
+	}
+	return nil
+}
+
 // checkDeliveryTicket 比对服务端实际目标、冻结参数和审批主体。缺票批次不能经幂等重试、恢复或执行放行。
 func (s *DeliveryService) checkDeliveryTicket(b *model.DeliveryBatch) error {
 	return s.validateDeliveryTicket(b, 0, nil)
@@ -440,14 +454,8 @@ func (s *DeliveryService) validateDeliveryTicket(b *model.DeliveryBatch, actor u
 		ticket.TargetType != "delivery_batch" || ticket.TargetID != fmt.Sprint(b.ID) {
 		return ErrDeliveryApprovalStale
 	}
-	payload := deliveryApprovalPayload(b, ids)
-	hash, err := hashApprovalPayload(payload)
-	if err != nil || ticket.PayloadHash != hash {
-		return ErrDeliveryApprovalStale
-	}
-	frozen, err := json.Marshal(payload)
-	if err != nil || ticket.PayloadFrozen != string(frozen) {
-		return ErrDeliveryApprovalStale
+	if err := verifyDeliveryPayload(b, ids, ticket); err != nil {
+		return err
 	}
 	switch {
 	case b.State == model.DeliveryBatchAwaitingApproval && claimed == nil:
@@ -462,7 +470,7 @@ func (s *DeliveryService) validateDeliveryTicket(b *model.DeliveryBatch, actor u
 		}
 		actor = *ticket.DecidedByUserID
 		if claimed != nil && (ticket.ConsumedAt == nil || claimed.DecidedByUserID == nil || *claimed.DecidedByUserID != actor ||
-			claimed.ApplicantUserID != b.CreatedBy || claimed.PayloadHash != hash || claimed.PayloadFrozen != ticket.PayloadFrozen ||
+			claimed.ApplicantUserID != b.CreatedBy || claimed.PayloadHash != ticket.PayloadHash || claimed.PayloadFrozen != ticket.PayloadFrozen ||
 			claimed.TargetID != ticket.TargetID || claimed.TargetType != ticket.TargetType || claimed.ApplicantKind != ticket.ApplicantKind ||
 			claimed.Action != ticket.Action || claimed.Status != ticket.Status) {
 			return ErrDeliveryApprovalStale

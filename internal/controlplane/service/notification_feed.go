@@ -50,14 +50,25 @@ type FeedFilter struct {
 // 只读聚合：查询时把 notifications（按用户）+ alert_events（全局）合并为一条通知流；
 // 不新建物理表、不双写。标记已读下推到各源既有语义（NotificationService / AlertService）。
 type NotificationFeedService struct {
-	db    *gorm.DB
-	notif *NotificationService
-	alert *AlertService
+	access []*UserAccess
+	db     *gorm.DB
+	notif  *NotificationService
+	alert  *AlertService
 }
 
 // NewNotificationFeedService 创建统一通知流服务。复用既有站内信/告警服务做标记已读。
 func NewNotificationFeedService(db *gorm.DB, notif *NotificationService, alert *AlertService) *NotificationFeedService {
 	return &NotificationFeedService{db: db, notif: notif, alert: alert}
+}
+
+// ForViewer creates a request-local view. Never mutate the shared service.
+func (s *NotificationFeedService) ForViewer(a *UserAccess) *NotificationFeedService {
+	view := *s
+	view.access = []*UserAccess{a}
+	return &view
+}
+func (s *NotificationFeedService) canMessage() bool {
+	return len(s.access) == 0 || s.access[0] != nil && s.access[0].Can("notification.read")
 }
 
 // alertLevelToUnified 把告警三档级别映射到站内信四档统一枚举。
@@ -85,6 +96,9 @@ func (s *NotificationFeedService) Feed(userID uint, f FeedFilter) ([]FeedItem, i
 	if pageSize <= 0 {
 		pageSize = 50
 	}
+	if page > 100000 || pageSize > 200 {
+		return nil, 0, fmt.Errorf("分页参数无效")
+	}
 	upper := page * pageSize // 各源最多需要的候选条数（归并后切片足够）
 
 	wantMessage := f.Source == "" || f.Source == FeedSourceMessage
@@ -93,7 +107,7 @@ func (s *NotificationFeedService) Feed(userID uint, f FeedFilter) ([]FeedItem, i
 	var candidates []FeedItem
 	var total int64
 
-	if wantMessage {
+	if wantMessage && s.canMessage() {
 		items, cnt, err := s.messageCandidates(userID, f, upper)
 		if err != nil {
 			return nil, 0, err
@@ -102,7 +116,7 @@ func (s *NotificationFeedService) Feed(userID uint, f FeedFilter) ([]FeedItem, i
 		total += cnt
 	}
 	if wantAlert {
-		items, cnt, err := s.alertCandidates(f, upper)
+		items, cnt, err := s.alertCandidates(userID, f, upper)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -161,10 +175,10 @@ func (s *NotificationFeedService) messageCandidates(userID uint, f FeedFilter, l
 }
 
 // alertCandidates 取告警源候选（全局，面向全体运维）+ 命中总数。预加载规则名作标题。
-func (s *NotificationFeedService) alertCandidates(f FeedFilter, limit int) ([]FeedItem, int64, error) {
-	q := s.db.Model(&model.AlertEvent{})
+func (s *NotificationFeedService) alertCandidates(userID uint, f FeedFilter, limit int) ([]FeedItem, int64, error) {
+	q := scopedAlerts(s.db, s.access...)
 	if f.Unread {
-		q = q.Where("read = ?", false)
+		q = unseenAlerts(q, userID)
 	}
 	if f.Keyword != "" {
 		q = q.Where("message LIKE ?", "%"+f.Keyword+"%")
@@ -178,6 +192,9 @@ func (s *NotificationFeedService) alertCandidates(f FeedFilter, limit int) ([]Fe
 		return nil, 0, fmt.Errorf("查询告警事件失败: %w", err)
 	}
 	out := make([]FeedItem, 0, len(rows))
+	if err := s.alert.applyAlertReads(userID, rows); err != nil {
+		return nil, 0, err
+	}
 	for _, e := range rows {
 		title := e.Rule.Name
 		if title == "" {
@@ -199,13 +216,17 @@ func (s *NotificationFeedService) alertCandidates(f FeedFilter, limit int) ([]Fe
 	return out, total, nil
 }
 
-// UnreadCount 返回统一未读数：当前用户未读站内信 + 全局未读告警。
+// UnreadCount 返回统一未读数：当前用户未读站内信 + 本人未读告警。
 func (s *NotificationFeedService) UnreadCount(userID uint) (int64, error) {
-	msgUnread, err := s.notif.UnreadCount(userID)
-	if err != nil {
-		return 0, err
+	var msgUnread int64
+	var err error
+	if s.canMessage() {
+		msgUnread, err = s.notif.UnreadCount(userID)
+		if err != nil {
+			return 0, err
+		}
 	}
-	alertUnread, err := s.alert.UnreadCount()
+	alertUnread, err := s.alert.UnreadFor(userID, s.access...)
 	if err != nil {
 		return 0, err
 	}
@@ -213,32 +234,46 @@ func (s *NotificationFeedService) UnreadCount(userID uint) (int64, error) {
 }
 
 // MarkRead 标记单条通知已读。按 source 下推到各源既有语义：
-// message → NotificationService.MarkRead（按用户归属校验）；alert → AlertService.MarkRead（全局）。
+// message → NotificationService.MarkRead（按用户归属校验）；alert → AlertService.MarkReadFor（按访问范围和用户）。
 func (s *NotificationFeedService) MarkRead(userID uint, source string, id uint) error {
+	if id == 0 {
+		return ErrNotificationNotFound
+	}
 	switch source {
 	case FeedSourceMessage:
+		if !s.canMessage() {
+			return ErrNotificationNotFound
+		}
 		return s.notif.MarkRead(userID, id)
 	case FeedSourceAlert:
-		return s.alert.MarkRead(id)
+		return s.alert.MarkReadFor(userID, id, s.access...)
 	default:
 		return fmt.Errorf("非法通知来源: %s", source)
 	}
 }
 
-// MarkAllRead 全部标记已读：站内信按当前用户全读 + 告警全局全读。
+// MarkAllRead 全部标记已读：站内信按当前用户全读 + 告警按用户全读。
 // 返回受影响合计（站内信精确条数 + 告警以受影响视为全部未读数估算）。
 func (s *NotificationFeedService) MarkAllRead(userID uint) (int64, error) {
-	// 先取告警未读数（MarkRead 后无法回算），站内信由 MarkAllRead 直接返回精确条数。
-	alertUnread, err := s.alert.UnreadCount()
+	var total int64
+	err := s.db.Transaction(func(tx *gorm.DB) error {
+		alerts := NewAlertService(tx)
+		n, err := alerts.UnreadFor(userID, s.access...)
+		if err != nil {
+			return err
+		}
+		total = n
+		if s.canMessage() {
+			m, err := NewNotificationService(tx).MarkAllRead(userID)
+			if err != nil {
+				return err
+			}
+			total += m
+		}
+		return alerts.MarkReadFor(userID, 0, s.access...)
+	})
 	if err != nil {
 		return 0, err
 	}
-	msgUpdated, err := s.notif.MarkAllRead(userID)
-	if err != nil {
-		return 0, err
-	}
-	if err := s.alert.MarkRead(0); err != nil {
-		return 0, err
-	}
-	return msgUpdated + alertUnread, nil
+	return total, nil
 }

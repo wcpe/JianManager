@@ -18,6 +18,8 @@ import OverviewPage from './OverviewPage'
   该语义由 TimeSeriesChart/PlayerTrendChart 各自的单测覆盖）。
 */
 beforeEach(() => {
+  // Exercise the older panel compatibility path in the original source-specific cases.
+  server.use(http.get(API('/inbox'), () => new HttpResponse(null, { status: 404 })))
   vi.stubGlobal(
     'ResizeObserver',
     class MockResizeObserver {
@@ -360,10 +362,22 @@ describe('OverviewPage（mock 假后端）', () => {
     ② 有异常时逐条点名（实例名 / 任务名 / 告警），崩溃 rank 0 排最前；
     ③ 实例维度告警直达实例详情（比跳 /alerts 列表更准）。
   */
-  it('无异常时显示「一切正常」的正向空态，不报错也不留白', async () => {
+  it('首页与铃铛使用同一待办口径，历史失败不会覆盖等待审批', async () => {
+    server.use(http.get(API('/inbox'), () => HttpResponse.json({
+      pending: 1, active: 0, preferences: {}, items: [
+        { key: 'approval-4', kind: 'approval', label: 'approval', state: 'pending', priority: 1, href: '/approvals?ticket=4' },
+      ],
+    })))
     renderWithProviders(<OverviewPage />, { route: '/' })
     const card = await screen.findByTestId('overview-attention')
-    await waitFor(() => expect(within(card).getByText(/一切正常/)).toBeInTheDocument())
+    expect(await within(card).findByText('审批请求')).toBeVisible()
+    expect(within(card).getByRole('link', { name: '查看全部' })).toHaveAttribute('href', '/inbox')
+  })
+
+  it('没有待办时显示中性空态，不报错也不留白', async () => {
+    renderWithProviders(<OverviewPage />, { route: '/' })
+    const card = await screen.findByTestId('overview-attention')
+    await waitFor(() => expect(within(card).getByText(/当前没有需要处理的事项/)).toBeInTheDocument())
     // 无异常时标题不报数（不写「(0)」这种与事实相反的结论）。
     expect(within(card).queryByText(/\(0\)/)).toBeNull()
   })

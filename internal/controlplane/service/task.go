@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -23,6 +25,8 @@ var ErrTaskNotFound = errors.New("任务不存在")
 
 // ErrTaskAlreadyTerminal 任务已终态，无法强制停止。
 var ErrTaskAlreadyTerminal = errors.New("任务已结束，无法停止")
+
+var ErrWorkflowTask = errors.New("请在所属流程处理该任务")
 
 // TaskService 全局任务中心服务。
 // 负责：建任务（被 JDKService 等长任务发起方调用）、按归属列任务/查任务+日志、
@@ -56,7 +60,7 @@ func (s *TaskService) CreateTask(taskID string, nodeID uint, kind, title, detail
 	return s.createTask(taskID, nodeID, 0, kind, title, detail, createdBy)
 }
 
-func (s *TaskService) createTask(taskID string, nodeID, instanceID uint, kind, title, detail string, createdBy uint) (*model.Task, error) {
+func (s *TaskService) createTask(taskID string, nodeID, instanceID uint, kind, title, detail string, createdBy uint, tickets ...uint) (*model.Task, error) {
 	t := &model.Task{
 		TaskID:     taskID,
 		NodeID:     nodeID,
@@ -68,6 +72,9 @@ func (s *TaskService) createTask(taskID string, nodeID, instanceID uint, kind, t
 		Detail:     detail,
 		CreatedBy:  createdBy,
 	}
+	if len(tickets) > 0 {
+		t.ApprovalID = tickets[0]
+	}
 	if err := s.db.Create(t).Error; err != nil {
 		return nil, fmt.Errorf("创建任务失败: %w", err)
 	}
@@ -76,55 +83,60 @@ func (s *TaskService) createTask(taskID string, nodeID, instanceID uint, kind, t
 
 // MarkRunning 把任务置为 running（Worker 受理后由发起方调用）。
 func (s *TaskService) MarkRunning(taskID string) error {
-	return s.db.Model(&model.Task{}).Where("task_id = ?", taskID).
-		Update("state", model.TaskStateRunning).Error
+	r := s.db.Model(&model.Task{}).Where("task_id = ? AND state = ?", taskID, model.TaskStatePending).Update("state", model.TaskStateRunning)
+	if r.Error != nil || r.RowsAffected != 0 {
+		return r.Error
+	}
+	var t model.Task
+	if err := s.db.Select("state").Where("task_id = ?", taskID).First(&t).Error; err != nil {
+		return err
+	}
+	if t.State == model.TaskStateRunning {
+		return nil
+	}
+	if t.State == model.TaskStatePending {
+		return errors.New("任务仍在排队，未取得执行权")
+	}
+	return ErrTaskAlreadyTerminal
 }
 
-// MarkFailed 把任务置为 failed 并记录原因（发起方下发失败时调用，如 Worker RPC 失败）。
-// 同时触发失败站内信（与心跳路径同一副作用，经 finalizeTerminal 保证幂等）。
 func (s *TaskService) MarkFailed(taskID, reason string) error {
+	return s.finishTask(taskID, model.TaskStateFailed, map[string]any{"error": reason})
+}
+
+func (s *TaskService) MarkSucceeded(taskID, result string) error {
+	return s.finishTask(taskID, model.TaskStateSucceeded, map[string]any{"progress": 100, "result": result})
+}
+
+// 只有赢得终态写入的一方能发信或执行其他副作用。
+func (s *TaskService) finishTask(taskID string, state model.TaskState, updates map[string]any) error {
+	updates["state"] = state
+	res := s.activeTask(taskID).Updates(updates)
+	if res.Error != nil {
+		return res.Error
+	}
 	var t model.Task
 	if err := s.db.Where("task_id = ?", taskID).First(&t).Error; err != nil {
 		return err
 	}
-	if t.State.IsTerminal() {
-		return nil
+	if res.RowsAffected > 0 {
+		s.finalizeTerminal(&t)
 	}
-	if err := s.db.Model(&model.Task{}).Where("task_id = ?", taskID).
-		Updates(map[string]any{"state": model.TaskStateFailed, "error": reason}).Error; err != nil {
-		return err
-	}
-	t.State = model.TaskStateFailed
-	t.Error = reason
-	s.finalizeTerminal(&t)
 	return nil
 }
 
-// MarkSucceeded 把任务置为 succeeded（CP 侧执行体完成时调用）。
-// 与 MarkFailed 对称：终态幂等 + 触发 finalizeTerminal 副作用（站内信）。
-func (s *TaskService) MarkSucceeded(taskID, result string) error {
-	var t model.Task
-	if err := s.db.Where("task_id = ?", taskID).First(&t).Error; err != nil {
-		return err
-	}
-	if t.State.IsTerminal() {
-		return nil
-	}
-	if err := s.db.Model(&model.Task{}).Where("task_id = ?", taskID).
-		Updates(map[string]any{"state": model.TaskStateSucceeded, "progress": 100, "result": result}).Error; err != nil {
-		return err
-	}
-	t.State = model.TaskStateSucceeded
-	t.Result = result
-	s.finalizeTerminal(&t)
-	return nil
+func (s *TaskService) activeTask(id string) *gorm.DB {
+	return s.db.Model(&model.Task{}).Where("task_id = ? AND state IN ?", id, []model.TaskState{model.TaskStatePending, model.TaskStateRunning})
 }
 
 // SetStage 更新 CP 侧执行任务的阶段展示（进度百分比 + 详情行）。
 // 同时把阶段行落 TaskLog（绝对序号自增），任务中心日志区可见完整阶段轨迹。
 func (s *TaskService) SetStage(taskID string, progress int, stage string) {
-	_ = s.db.Model(&model.Task{}).Where("task_id = ?", taskID).
-		Updates(map[string]any{"progress": progress, "detail": stage}).Error
+	progress = clampProgress(progress)
+	r := s.activeTask(taskID).Where("progress <= ?", progress).Updates(map[string]any{"progress": progress, "detail": stage})
+	if r.Error != nil || r.RowsAffected == 0 {
+		return
+	}
 	var maxSeq int64
 	_ = s.db.Model(&model.TaskLog{}).Where("task_id = ?", taskID).
 		Select("COALESCE(MAX(seq),0)").Scan(&maxSeq).Error
@@ -133,6 +145,7 @@ func (s *TaskService) SetStage(taskID string, progress int, stage string) {
 
 // RunSpec 一次长操作任务化的参数（共享底座）。
 type RunSpec struct {
+	ApprovalID uint
 	NodeID     uint          // 任务归属节点
 	InstanceID uint          // 关联实例（0=无）；非 0 写 task.instance_id（启动闸/关联展示复用）
 	Kind       string        // TaskKind（import/clone/backup_create/backup_restore/provision）
@@ -153,8 +166,16 @@ func (s *TaskService) RunAsync(spec RunSpec, work func(ctx context.Context, stag
 	if detail == "" {
 		detail = "排队中"
 	}
-	if _, err := s.createTask(taskID, spec.NodeID, spec.InstanceID, spec.Kind, spec.Title, detail, spec.CreatedBy); err != nil {
-		slog.Error("登记长操作任务失败", "kind", spec.Kind, "title", spec.Title, "error", err)
+	// 返回非空编号即表示工作函数一定会被调用。申请执行权失败时整体回滚，
+	// 让备份等调用方沿用登记失败路径，及时释放预占的业务资源。
+	if err := s.db.Transaction(func(tx *gorm.DB) error {
+		tasks := NewTaskService(tx)
+		if _, err := tasks.createTask(taskID, spec.NodeID, spec.InstanceID, spec.Kind, spec.Title, detail, spec.CreatedBy, spec.ApprovalID); err != nil {
+			return err
+		}
+		return tasks.MarkRunning(taskID)
+	}); err != nil {
+		slog.Error("登记长操作任务失败", "kind", spec.Kind, "error", err)
 		return ""
 	}
 	timeout := spec.Timeout
@@ -176,9 +197,6 @@ func (s *TaskService) RunAsync(spec RunSpec, work func(ctx context.Context, stag
 				}
 			}
 		}()
-		if err := s.MarkRunning(taskID); err != nil {
-			slog.Warn("标记长操作任务运行中失败", "taskId", taskID, "error", err)
-		}
 		result, err := work(ctx, func(p int, text string) { s.SetStage(taskID, p, text) })
 		if err != nil {
 			slog.Error("长操作任务失败", "kind", spec.Kind, "taskId", taskID, "error", err)
@@ -231,31 +249,28 @@ func (f TaskListFilter) EffectiveWindow() (limit, offset int) {
 	return limit, offset
 }
 
-// List 列出任务（227/337）。返回 (items, total, error)；
-// total 为同筛选（含归属隔离）的命中总数。倒序 created_at DESC, id DESC（既有稳定序），
-// 分页窗口按 EffectiveWindow 钳制。非平台管理员只见自己发起的（createdBy）；平台管理员见全部。
-func (s *TaskService) List(access *UserAccess, f TaskListFilter) ([]model.Task, int64, error) {
-	limit, offset := f.EffectiveWindow()
-	q := s.db.Model(&model.Task{})
-	if access != nil && !access.IsPlatformAdmin {
+// scopedTasks 收敛任务列表、日志、取消和通知中心的访问范围。
+func scopedTasks(q *gorm.DB, access *UserAccess) *gorm.DB {
+	if access == nil {
+		return q
+	}
+	if !access.IsPlatformAdmin {
 		q = q.Where("created_by = ?", access.UserID)
 	}
+	if access.TokenScopedNodeIDs != nil {
+		q = q.Where("node_id IN ?", slices.Collect(maps.Keys(access.TokenScopedNodeIDs)))
+	}
+	if access.TokenScopedInstanceIDs != nil {
+		q = q.Where("instance_id IN ?", slices.Collect(maps.Keys(access.TokenScopedInstanceIDs)))
+	}
+	return q
+}
+
+func (s *TaskService) List(access *UserAccess, f TaskListFilter) ([]model.Task, int64, error) {
+	limit, offset := f.EffectiveWindow()
+	q := scopedTasks(s.db.Model(&model.Task{}), access)
 	if f.InstanceID != 0 {
 		q = q.Where("instance_id = ?", f.InstanceID)
-		if access != nil {
-			if access.TokenScopedInstanceIDs != nil {
-				if _, ok := access.TokenScopedInstanceIDs[f.InstanceID]; !ok {
-					return []model.Task{}, 0, nil
-				}
-			}
-			if access.TokenScopedNodeIDs != nil {
-				nodeIDs := make([]uint, 0, len(access.TokenScopedNodeIDs))
-				for id := range access.TokenScopedNodeIDs {
-					nodeIDs = append(nodeIDs, id)
-				}
-				q = q.Where("node_id IN ?", nodeIDs)
-			}
-		}
 	}
 	if f.Kind != "" {
 		q = q.Where("kind = ?", f.Kind)
@@ -295,15 +310,13 @@ func (s *TaskService) List(access *UserAccess, f TaskListFilter) ([]model.Task, 
 // Get 查单个任务（含日志）。非平台管理员只能查自己发起的；越权返回 ErrTaskNotFound（不泄露存在性）。
 func (s *TaskService) Get(access *UserAccess, taskID string) (*model.Task, []model.TaskLog, error) {
 	var t model.Task
-	if err := s.db.Where("task_id = ?", taskID).First(&t).Error; err != nil {
+	if err := scopedTasks(s.db, access).Where("task_id = ?", taskID).First(&t).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, nil, ErrTaskNotFound
 		}
 		return nil, nil, err
 	}
-	if access != nil && !access.IsPlatformAdmin && t.CreatedBy != access.UserID {
-		return nil, nil, ErrTaskNotFound
-	}
+
 	var logs []model.TaskLog
 	if err := s.db.Where("task_id = ?", taskID).Order("seq ASC").Find(&logs).Error; err != nil {
 		return nil, nil, err
@@ -316,17 +329,18 @@ func (s *TaskService) Get(access *UserAccess, taskID string) (*model.Task, []mod
 // running 在线 → 置 CancelRequested=true，由心跳下发 cancel_task_ids 真中断、Worker 回报 canceled 落终态。
 func (s *TaskService) Cancel(access *UserAccess, taskID string) error {
 	var t model.Task
-	if err := s.db.Where("task_id = ?", taskID).First(&t).Error; err != nil {
+	if err := scopedTasks(s.db, access).Where("task_id = ?", taskID).First(&t).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return ErrTaskNotFound
 		}
 		return err
 	}
-	if access != nil && !access.IsPlatformAdmin && t.CreatedBy != access.UserID {
-		return ErrTaskNotFound
-	}
+
 	if t.State.IsTerminal() {
 		return ErrTaskAlreadyTerminal
+	}
+	if t.Kind == model.TaskKindApprovalExecute || t.Kind == TaskKindGitOpsDelivery {
+		return ErrWorkflowTask
 	}
 	if t.Kind == model.TaskKindWorldBackup && s.cancelWorldBackup != nil {
 		result := s.db.Model(&model.Task{}).Where("task_id = ? AND state IN ?", taskID, []model.TaskState{model.TaskStatePending, model.TaskStateRunning}).Update("cancel_requested", true)
@@ -341,17 +355,23 @@ func (s *TaskService) Cancel(access *UserAccess, taskID string) error {
 	}
 	if t.State == model.TaskStatePending || !s.nodeOnline(t.NodeID) {
 		// 无运行中 Worker 操作可中断：直接落 canceled 终态 + 触发副作用。
-		if err := s.db.Model(&model.Task{}).Where("task_id = ?", taskID).
-			Updates(map[string]any{"state": model.TaskStateCanceled, "cancel_requested": true}).Error; err != nil {
-			return err
+		r := s.activeTask(taskID).Where("state = ?", t.State).Updates(map[string]any{"state": model.TaskStateCanceled, "cancel_requested": true})
+		if r.Error != nil {
+			return r.Error
+		}
+		if r.RowsAffected == 0 {
+			return ErrTaskAlreadyTerminal
 		}
 		t.State = model.TaskStateCanceled
 		s.finalizeTerminal(&t)
 		return nil
 	}
 	// running 在线：标记取消意图，等心跳下发 cancel_task_ids 真中断、Worker 回报 canceled。
-	return s.db.Model(&model.Task{}).Where("task_id = ?", taskID).
-		Update("cancel_requested", true).Error
+	r := s.activeTask(taskID).Update("cancel_requested", true)
+	if r.Error == nil && r.RowsAffected == 0 {
+		return ErrTaskAlreadyTerminal
+	}
+	return r.Error
 }
 
 // nodeOnline 报告节点是否在线（DB status，由心跳/离线检测维护）。
@@ -385,8 +405,18 @@ func (s *TaskService) IngestSnapshots(nodeUUID string, snaps []*workerpb.TaskSna
 	if len(snaps) == 0 {
 		return nil
 	}
+	var node model.Node
+	if nodeUUID == "" {
+		return nil
+	}
+	if err := s.db.Select("id").Where("uuid = ?", nodeUUID).Take(&node).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil
+		}
+		return err
+	}
 	for _, snap := range snaps {
-		if snap.TaskId == "" {
+		if snap == nil || snap.TaskId == "" {
 			continue
 		}
 		var t model.Task
@@ -400,32 +430,36 @@ func (s *TaskService) IngestSnapshots(nodeUUID string, snaps []*workerpb.TaskSna
 			continue
 		}
 
-		wasTerminal := t.State.IsTerminal()
 		newState := model.TaskState(snap.State)
-
-		// 幂等追加日志（按 task_id + seq 唯一）：以当前已有日志行数为基准编号续接。
-		s.appendLogs(snap.TaskId, snap.RecentLogLines)
-
-		// 已是终态则不再更新状态（避免终态被后续重复快照覆盖）。
-		if wasTerminal {
+		if t.NodeID != node.ID || t.Kind == model.TaskKindApprovalExecute || t.Kind == TaskKindGitOpsDelivery || t.State.IsTerminal() {
 			continue
 		}
-
-		updates := map[string]any{
-			"state":    newState,
-			"progress": clampProgress(int(snap.Progress)),
+		if !newState.IsTerminal() && newState != model.TaskStateRunning && (newState != model.TaskStatePending || t.State != model.TaskStatePending) {
+			continue
 		}
+		progress := clampProgress(int(snap.Progress))
+		if newState == model.TaskStateSucceeded {
+			progress = 100
+		}
+		updates := map[string]any{"state": newState, "progress": gorm.Expr("CASE WHEN progress > ? THEN progress ELSE ? END", progress, progress)}
 		if snap.Error != "" {
 			updates["error"] = snap.Error
 		}
 		if snap.Result != "" {
 			updates["result"] = snap.Result
 		}
-		if err := s.db.Model(&model.Task{}).Where("task_id = ?", snap.TaskId).Updates(updates).Error; err != nil {
-			slog.Warn("更新任务失败", "taskId", snap.TaskId, "error", err)
+		q := s.activeTask(snap.TaskId).Where("node_id = ?", node.ID)
+		if newState == model.TaskStatePending {
+			q = q.Where("state = ?", model.TaskStatePending)
+		}
+		res := q.Updates(updates)
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected == 0 {
 			continue
 		}
-
+		s.appendLogs(snap.TaskId, snap.RecentLogLines)
 		// 首次进入终态：触发副作用。
 		if newState.IsTerminal() {
 			t.State = newState
@@ -450,6 +484,9 @@ func (s *TaskService) finalizeTerminal(t *model.Task) {
 				s.events.refreshInstance(inst.UUID)
 			}
 		}
+	}
+	if s.notifications != nil && s.notifications.delegated(t) {
+		return
 	}
 	// 被强制停止：发中性「已停止」站内信，不落 JDK、不发「失败」。
 	if t.State == model.TaskStateCanceled {

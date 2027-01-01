@@ -1,7 +1,18 @@
 import axios from 'axios'
 import { mockEnabled, mockStartup } from './mock-startup'
-import { isTokenExpired } from '@/lib/auth/jwt'
+import { decodeJwt, isTokenExpired } from '@/lib/auth/jwt'
 import { useAuthStore } from '@/stores/auth'
+
+// 只比较当前界面的用户和即将发送的请求所属用户。最终授权仍由服务端决定。
+export function viewerChanged(token: string | null): boolean {
+  const state = useAuthStore.getState()
+  if (state.accessToken === token) return false
+  return state.claimsUserId !== (decodeJwt(token)?.userId ?? null)
+}
+
+function checkViewer(token: string | null) {
+  if (viewerChanged(token)) throw new Error('VIEWER_CHANGED')
+}
 
 const api = axios.create({
   baseURL: '/api/v1',
@@ -52,6 +63,7 @@ function refreshTokens(): Promise<string> {
       throw new Error('no refresh token')
     }
     const { data } = await axios.post('/api/v1/auth/refresh', { refreshToken })
+    if (refreshToken !== localStorage.getItem('refreshToken')) throw new Error('VIEWER_CHANGED')
     localStorage.setItem('accessToken', data.accessToken)
     localStorage.setItem('refreshToken', data.refreshToken)
     // 同步 zustand store，避免刷新后 store.accessToken 与 localStorage 发散（BUG-011 加固）。
@@ -72,6 +84,7 @@ api.interceptors.request.use(async (config) => {
   if (mockStartup) await mockStartup
   recordMockRequestPath(config.url)
   let token = localStorage.getItem('accessToken')
+  if (!config.url?.startsWith('/auth/')) checkViewer(token)
   if (token && isTokenExpired(token) && localStorage.getItem('refreshToken')) {
     try {
       token = await refreshTokens()
@@ -79,6 +92,7 @@ api.interceptors.request.use(async (config) => {
       // 刷新失败：保留原（过期）token 发出，401 拦截器会接管跳登录。
     }
   }
+  if (!config.url?.startsWith('/auth/')) checkViewer(token)
   if (token) {
     config.headers.Authorization = `Bearer ${token}`
   }
@@ -96,13 +110,18 @@ api.interceptors.response.use(
     const isAuthEndpoint = typeof originalRequest?.url === 'string' && originalRequest.url.includes('/auth/')
 
     if (error.response?.status === 401 && !originalRequest._retry && !isAuthEndpoint) {
+      const requestUser = decodeJwt(originalRequest.headers?.Authorization?.replace(/^Bearer /, ''))?.userId
+      if (requestUser != null && requestUser !== useAuthStore.getState().claimsUserId) return Promise.reject(error)
+      checkViewer(localStorage.getItem('accessToken'))
       originalRequest._retry = true
 
       try {
         const accessToken = await refreshTokens()
         originalRequest.headers.Authorization = `Bearer ${accessToken}`
         return api(originalRequest)
-      } catch {
+      } catch (cause) {
+        if (cause instanceof Error && cause.message === 'VIEWER_CHANGED') return Promise.reject(cause)
+        checkViewer(localStorage.getItem('accessToken'))
         clearAuth()
         const returnTo = `${window.location.pathname}${window.location.search}${window.location.hash}`
         window.location.href = `/login?returnTo=${encodeURIComponent(returnTo)}`

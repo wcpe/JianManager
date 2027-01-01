@@ -1,8 +1,12 @@
 package service
 
 import (
+	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
+	"gorm.io/gorm/clause"
+	"log/slog"
 	"time"
 
 	"gorm.io/gorm"
@@ -33,7 +37,18 @@ func (s *NotificationService) Create(userID uint, level model.NotificationLevel,
 		Body:   body,
 		TaskID: taskID,
 	}
-	if err := s.db.Create(n).Error; err != nil {
+	tx := s.db
+	if taskID != "" {
+		// 升级前已投递的行没有 delivery_key，不能因为补偿任务再发一次。
+		var legacy int64
+		if err := s.db.Model(&model.Notification{}).Where("user_id = ? AND task_id = ? AND delivery_key IS NULL", userID, taskID).Count(&legacy).Error; err != nil || legacy > 0 {
+			return err
+		}
+		key := fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprintf("%d/%s", userID, taskID))))
+		n.DeliveryKey = &key
+		tx = tx.Clauses(clause.OnConflict{DoNothing: true})
+	}
+	if err := tx.Create(n).Error; err != nil {
 		return fmt.Errorf("创建站内信失败: %w", err)
 	}
 	return nil
@@ -95,4 +110,60 @@ func (s *NotificationService) MarkAllRead(userID uint) (int64, error) {
 		return 0, res.Error
 	}
 	return res.RowsAffected, nil
+}
+
+// ReconcileTasks retries missing in-app receipts, never the original operation.
+// A terminal task is the durable record. No second task or external send is issued.
+func (s *NotificationService) ReconcileTasks(ctx context.Context) {
+	ticker := time.NewTicker(time.Minute)
+	defer ticker.Stop()
+	for {
+		if err := s.restoreMissing(ctx); err != nil && ctx.Err() == nil {
+			slog.Warn("站内任务回执待复查")
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+// 同一申请人、审批、交付任务三者都匹配，才由交付任务负责终态通知。
+// 同时用于即时投递和补偿扫描，孤立执行任务仍保留自己的通知。
+const deliveryOwnsNotice = `EXISTS (
+ SELECT 1 FROM delivery_batches b JOIN tasks j ON j.task_id=b.task_id
+ WHERE b.approval_id=tasks.approval_id AND b.created_by=tasks.created_by
+ AND j.created_by=tasks.created_by AND j.kind='gitops_delivery'
+ AND (tasks.state='succeeded' OR j.state=tasks.state)
+)`
+
+func (s *NotificationService) delegated(t *model.Task) bool {
+	if t.Kind != model.TaskKindApprovalExecute || t.ApprovalID == 0 || !s.db.Migrator().HasTable(&model.DeliveryBatch{}) {
+		return false
+	}
+	var n int64
+	return s.db.Model(&model.Task{}).Where("id = ?", t.ID).Where(deliveryOwnsNotice).Count(&n).Error == nil && n != 0
+}
+
+func (s *NotificationService) restoreMissing(ctx context.Context) error {
+	var rows []model.Task
+	q := s.db.WithContext(ctx).Model(&model.Task{})
+	if q.Migrator().HasTable(&model.DeliveryBatch{}) {
+		q = q.Where("kind <> ? OR approval_id IS NULL OR approval_id = 0 OR NOT "+deliveryOwnsNotice, model.TaskKindApprovalExecute)
+	}
+	err := q.Select("id,task_id,created_by,state").
+		Where("created_by > 0 AND state IN ? AND updated_at >= ?", []string{"failed", "succeeded", "canceled"}, time.Now().Add(-24*time.Hour)).
+		Where("NOT EXISTS (SELECT 1 FROM notifications n WHERE n.task_id = tasks.task_id AND n.user_id = tasks.created_by)").
+		Order("updated_at DESC").Limit(100).Find(&rows).Error
+	if err != nil {
+		return err
+	}
+	for _, r := range rows {
+		level := map[model.TaskState]model.NotificationLevel{model.TaskStateSucceeded: model.NotificationLevelSuccess, model.TaskStateFailed: model.NotificationLevelError, model.TaskStateCanceled: model.NotificationLevelInfo}[r.State]
+		if err = s.Create(r.CreatedBy, level, fmt.Sprintf("任务 #%d", r.ID), "", r.TaskID); err != nil {
+			return err
+		}
+	}
+	return nil
 }

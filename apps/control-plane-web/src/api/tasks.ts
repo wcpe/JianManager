@@ -1,3 +1,4 @@
+import { useAuthStore } from '@/stores/auth'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import api from '@/api/client'
 
@@ -38,7 +39,7 @@ export interface TaskListParams {
  * staleTime 置 0（覆盖全局 30s）：任务数据秒级演进，若命中「30s 内看过一眼」的新鲜缓存，
  * 挂载时不重取且缓存里无活跃任务→轮询也不启动，页面会卡死在旧快照（真机「要手动刷新才动」）。
  */
-export function useTasks(params: TaskListParams = {}) {
+export function useTasks(params: TaskListParams = {}, enabled = true) {
   const query: Record<string, string | number> = { limit: params.limit ?? 100 }
   if (params.offset) query.offset = params.offset
   if (params.kind) query.kind = params.kind
@@ -46,15 +47,17 @@ export function useTasks(params: TaskListParams = {}) {
   if (params.nodeId) query.nodeId = params.nodeId
   if (params.keyword) query.keyword = params.keyword
   if (params.since) query.since = params.since
+  const viewer = useAuthStore(s => s.claimsUserId)
   return useQuery({
-    queryKey: ['tasks', query],
+    queryKey: ['tasks', query, viewer],
+    enabled,
     queryFn: async () => {
       const { data } = await api.get<TaskPage>('/tasks', { params: query })
       return data
     },
     staleTime: 0,
     // 「加载更多」扩窗/改筛选时保留旧结果避免列表闪烁（同 useAuditLogs 既有范式）。
-    placeholderData: (prev) => prev,
+    placeholderData: (prev, q) => q?.queryKey.at(-1) === viewer ? prev : undefined,
     refetchInterval: (q) => tasksRefetchInterval(q.state.data?.items),
   })
 }
@@ -62,8 +65,9 @@ export function useTasks(params: TaskListParams = {}) {
 /** 在用的任务排在历史任务之前。切服时不复用前一个实例的标题、链接或进度。 */
 export function useInstanceTask(instanceId: number, enabled: boolean) {
   const params = { instanceId, activeFirst: 1, limit: 1 }
+  const viewer = useAuthStore(s => s.claimsUserId)
   return useQuery({
-    queryKey: ['tasks', params],
+    queryKey: ['tasks', params, viewer],
     enabled: enabled && instanceId > 0,
     queryFn: async ({ signal }) => {
       const { data } = await api.get<TaskPage>('/tasks', { params, signal })
@@ -81,14 +85,15 @@ export function useCancelTask() {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: (taskId: string) => api.post(`/tasks/${taskId}/cancel`, {}),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['tasks'] }),
+    onSuccess: () => Promise.all(['tasks', 'task', 'inbox'].map(key => qc.invalidateQueries({ queryKey: [key] }))),
   })
 }
 
 /** 单个任务详情（含日志）。进行中时短轮询（2s与列表同款启停规则）；终态即停。 */
 export function useTask(taskId: string | undefined) {
+  const viewer = useAuthStore(s => s.claimsUserId)
   return useQuery({
-    queryKey: ['task', taskId],
+    queryKey: ['task', taskId, viewer],
     queryFn: async () => {
       const { data } = await api.get<{ task: Task; logs: TaskLog[] }>(`/tasks/${taskId}`)
       return data

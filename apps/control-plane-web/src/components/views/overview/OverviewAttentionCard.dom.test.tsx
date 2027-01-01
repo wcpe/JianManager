@@ -12,7 +12,7 @@ import type { AttentionEntry } from '@/lib/console/attention'
  * ① 清单含崩溃实例（kind='instance'）→ 头部图标块 danger 红（bg-status-danger/12）；
  * ② 只有告警/失败任务、没有崩溃 → 图标块 warning 橙，不得染红——
  *    红色只留给「有东西崩了」，否则普通告警也红，红色在页面失去信号价值；
- * ③ 空态（一切正常）→ 图标块回落中性色（bg-muted），同样不得染红/橙；
+ * ③ 空态（没有待办）→ 图标块回落中性色（bg-muted），同样不得染红/橙；
  * ④ 清单区不得再有 max-h-[168px] 内滚硬截断（5 条上限本身已是界，
  *    整页滚动态下内滚把可视行压到 3 条，用户实测「被压缩」）。
  *
@@ -107,7 +107,7 @@ describe('OverviewAttentionCard 条件色', () => {
     expect(count.className).not.toContain('text-status-danger')
   })
 
-  it('空态（一切正常）时图标块回落中性色，且给出正向空态文案', () => {
+  it('空态（没有待办）时图标块回落中性色，且给出中性空态文案', () => {
     const { container } = renderWithProviders(
       <OverviewAttentionCard
         entries={[]}
@@ -121,7 +121,7 @@ describe('OverviewAttentionCard 条件色', () => {
     expect(chip?.className).toContain('bg-muted')
     expect(chip?.className).not.toContain('bg-status-danger/12')
     expect(chip?.className).not.toContain('bg-status-warning/12')
-    expect(screen.getByText(/一切正常/)).toBeInTheDocument()
+    expect(screen.getByText(/当前没有需要处理的事项/)).toBeInTheDocument()
   })
 
   it('清单区不再有 max-h-[168px] 内滚硬截断', () => {
@@ -218,7 +218,7 @@ describe('OverviewAttentionCard 局部失败（X2）', () => {
         onOpen={() => {}}
       />,
     )
-    expect(screen.getByText(/一切正常/)).toBeInTheDocument()
+    expect(screen.getByText(/当前没有需要处理的事项/)).toBeInTheDocument()
     expect(screen.queryByTestId('attention-partial-error')).toBeNull()
   })
 })

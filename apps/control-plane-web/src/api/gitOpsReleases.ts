@@ -77,6 +77,8 @@ export function useReleaseAction<T>() {
     retry: false,
     mutationFn: async ({ path, body }: { path: string; body?: object }) =>
       (await api.post<T>(root + path, body, { timeout: 300_000 })).data,
-    onSettled: () => client.invalidateQueries({ queryKey: prefix }),
+    onSettled: () => Promise.all([prefix, ['inbox'], ['approvals'], ['approval'], ['gitops-deliveries'], ['tasks']].map(
+      queryKey => client.invalidateQueries({ queryKey }),
+    )),
   })
 }

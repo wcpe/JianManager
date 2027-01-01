@@ -22,6 +22,8 @@ const SEGMENT_TITLE_KEYS: Record<string, string> = {
   alerts: 'nav.alerts',
   logs: 'nav.logs',
   statistics: 'nav.statistics',
+  inbox: 'nav.inbox',
+  pipelines: 'nav.pipelines',
   tasks: 'nav.tasks',
   notifications: 'nav.notifications',
   users: 'nav.users',

@@ -12,7 +12,7 @@ import (
 
 // NotificationFeedHandler 统一通知中心路由处理器。
 // 把站内信（定向消息）+ 告警（系统警报）合并为一条只读通知流：列表（带来源/筛选/分页）、
-// 未读计数、标记已读。站内信按当前用户归属、告警面向全体（与既有 /alerts 可见性一致）。
+// 未读计数、标记已读。站内信按收件人查询，告警阅读进度按用户记录。
 type NotificationFeedHandler struct {
 	svc *service.NotificationFeedService
 }
@@ -44,7 +44,11 @@ func (h *NotificationFeedHandler) Feed(c *gin.Context) {
 			f.PageSize = n
 		}
 	}
-	items, total, err := h.svc.Feed(userID, f)
+	if f.Page < 0 || f.Page > 100000 || f.PageSize < 0 || f.PageSize > 200 {
+		c.AbortWithStatus(http.StatusBadRequest)
+		return
+	}
+	items, total, err := h.svc.ForViewer(getAccess(c)).Feed(userID, f)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "INTERNAL_ERROR", "message": "查询通知失败"})
 		return
@@ -52,14 +56,14 @@ func (h *NotificationFeedHandler) Feed(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"items": items, "total": total})
 }
 
-// UnreadCount 统一未读数（本人未读站内信 + 全局未读告警）。
+// UnreadCount 统一未读数（本人未读站内信 + 本人未读告警）。
 func (h *NotificationFeedHandler) UnreadCount(c *gin.Context) {
 	userID := currentUserID(c)
 	if userID == 0 {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "UNAUTHORIZED", "message": "未认证"})
 		return
 	}
-	n, err := h.svc.UnreadCount(userID)
+	n, err := h.svc.ForViewer(getAccess(c)).UnreadCount(userID)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "INTERNAL_ERROR", "message": "统计未读失败"})
 		return
@@ -79,7 +83,7 @@ func (h *NotificationFeedHandler) MarkRead(c *gin.Context) {
 	if err != nil {
 		return
 	}
-	if err := h.svc.MarkRead(userID, source, id); err != nil {
+	if err := h.svc.ForViewer(getAccess(c)).MarkRead(userID, source, id); err != nil {
 		if errors.Is(err, service.ErrNotificationNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "NOT_FOUND", "message": "通知不存在"})
 			return
@@ -91,14 +95,14 @@ func (h *NotificationFeedHandler) MarkRead(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"message": "已标记已读"})
 }
 
-// MarkAllRead 全部标记已读（本人站内信 + 全局告警）。
+// MarkAllRead 全部标记已读（本人站内信 + 本人告警）。
 func (h *NotificationFeedHandler) MarkAllRead(c *gin.Context) {
 	userID := currentUserID(c)
 	if userID == 0 {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "UNAUTHORIZED", "message": "未认证"})
 		return
 	}
-	n, err := h.svc.MarkAllRead(userID)
+	n, err := h.svc.ForViewer(getAccess(c)).MarkAllRead(userID)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "INTERNAL_ERROR", "message": "标记全部已读失败"})
 		return

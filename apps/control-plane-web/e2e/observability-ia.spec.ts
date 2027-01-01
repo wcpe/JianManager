@@ -11,6 +11,8 @@ test('通知中心 统一站内信+告警流', async ({ page }) => {
   await login(page)
   await page.goto('/notifications')
   await expect(page.getByRole('heading', { name: '通知中心' })).toBeVisible()
+  await expect(page.getByRole('button', { name: '通知偏好' })).toBeVisible()
+  await page.getByRole('link', { name: '原始通知' }).click()
   await expect(page.getByRole('button', { name: '全部已读' })).toBeVisible()
   await expect(page.getByText('CPU 过载告警').first()).toBeVisible() // 告警并入通知流
   await expect(page.getByRole('button', { name: '标记已读' }).first()).toBeVisible()

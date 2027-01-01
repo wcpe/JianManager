@@ -21,7 +21,7 @@ func newFeedTestDB(t *testing.T) *gorm.DB {
 	if sqlDB, derr := db.DB(); derr == nil {
 		t.Cleanup(func() { _ = sqlDB.Close() })
 	}
-	require.NoError(t, db.AutoMigrate(&model.Notification{}, &model.AlertRule{}, &model.AlertEvent{}))
+	require.NoError(t, db.AutoMigrate(&model.Notification{}, &model.AlertReader{}, &model.AlertRule{}, &model.AlertEvent{}))
 	return db
 }
 

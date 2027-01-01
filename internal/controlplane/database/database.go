@@ -390,7 +390,7 @@ func AutoMigrate(db *gorm.DB) error {
 		// 站内信（Notification）；任务进度经心跳上报、CP 汇聚 upsert，终态发站内信。
 		&model.Task{},
 		&model.TaskLog{},
-		&model.Notification{},
+		&model.Notification{}, &model.InboxMark{}, &model.InboxPreference{}, &model.AlertReader{},
 		// 系统更新页检查结果缓存（增强）：单行覆盖式，存上次成功 CheckResult 的
 		// JSON blob + checkedAt，进页即显 + 后台静默刷新，刷新失败保留旧缓存。
 		&model.SelfUpdateCheckCache{},

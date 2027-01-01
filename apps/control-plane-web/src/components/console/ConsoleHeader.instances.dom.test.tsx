@@ -39,7 +39,7 @@ describe('ConsoleHeader 实例规模化数据源', () => {
       await screen.findByRole('dialog')
       await waitFor(() => expect(requests.paths).toContain('/api/v1/instances/search'))
 
-      expect(requests.paths).toContain('/api/v1/instances/aggregate')
+      expect(requests.paths).not.toContain('/api/v1/instances/aggregate')
       expect(requests.paths).not.toContain('/api/v1/instances')
     } finally {
       requests.stop()

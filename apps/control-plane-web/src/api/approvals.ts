@@ -95,6 +95,12 @@ export function useApproval(id: number | null) {
   })
 }
 
+function invalidateApprovalViews(qc: ReturnType<typeof useQueryClient>) {
+  for (const key of ['approvals', 'approval', 'inbox', 'tasks', 'task', 'gitops-deliveries']) {
+    void qc.invalidateQueries({ queryKey: [key] })
+  }
+}
+
 /** 
  * 批准。
  *
@@ -109,8 +115,7 @@ export function useApproveApproval() {
       return data
     },
     onSettled: () => {
-      void qc.invalidateQueries({ queryKey: ['approvals'] })
-      void qc.invalidateQueries({ queryKey: ['approval'] })
+      invalidateApprovalViews(qc)
     },
   })
 }
@@ -123,8 +128,7 @@ export function useRejectApproval() {
       return data
     },
     onSettled: () => {
-      void qc.invalidateQueries({ queryKey: ['approvals'] })
-      void qc.invalidateQueries({ queryKey: ['approval'] })
+      invalidateApprovalViews(qc)
     },
   })
 }
@@ -147,8 +151,7 @@ export function useWithdrawApproval() {
       }
     },
     onSettled: () => {
-      void qc.invalidateQueries({ queryKey: ['approvals'] })
-      void qc.invalidateQueries({ queryKey: ['approval'] })
+      invalidateApprovalViews(qc)
     },
   })
 }

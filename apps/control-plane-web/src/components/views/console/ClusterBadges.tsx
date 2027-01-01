@@ -11,7 +11,6 @@ import {
 } from '@jianmanager/ui/components/dropdown-menu'
 import { Button } from '@jianmanager/ui/components/button'
 import { cn } from '@jianmanager/ui'
-import { slotVisibility, visibilityClass } from '@/lib/shared/header-layout'
 
 /** 集群统计浮窗行数上限：超出在底部提示「还有 N 个，查看全部」。 */
 export const STAT_POPOVER_MAX_ROWS = 8
@@ -26,7 +25,7 @@ export interface ClusterNodeRow {
   /** 1 在线 / 其它离线。 */
   status: number
   /** 该节点上运行中的实例数。 */
-  runningCount: number
+  runningCount: number | undefined
 }
 
 /** 实例浮窗的一行（运行中 / 崩溃共用；崩溃行带 statusReason）。 */
@@ -41,11 +40,11 @@ export interface ClusterInstanceRow {
 
 export interface ClusterBadgesProps {
   /** 在线节点数。 */
-  online: number
+  online: number | undefined
   /** 运行中实例数。 */
-  running: number
+  running: number | undefined
   /** 崩溃实例数。 */
-  crashed: number
+  crashed: number | undefined
   /** 在线节点浮窗行（外壳取数，已按上限截断）。 */
   nodeRows?: ClusterNodeRow[]
   /** 运行中实例浮窗行。 */
@@ -100,7 +99,7 @@ export function ClusterBadges({
 
   return (
     // `data-slot` 供外壳 CSS 在 lg~xl 之间收起本组（顶栏并回工作区切换后要腾宽度，见 index.css）。
-    <div data-slot="console-header-badges" className={cn('items-center', visibilityClass(slotVisibility('clusterBadges')))}>
+    <div className="flex items-center justify-between gap-3">
       <ClusterStatPopover icon={Server} value={online} label={t('header.onlineNodes')} onToggle={(o) => onSlotToggle('nodes', o)}>
         {() => (
           <NodeStatRows
@@ -127,7 +126,7 @@ export function ClusterBadges({
         icon={AlertTriangle}
         value={crashed}
         label={t('header.crashedInstances')}
-        danger={crashed > 0}
+        danger={!!crashed && crashed > 0}
         onToggle={(o) => onSlotToggle('crashed', o)}
       >
         {() => (
@@ -157,7 +156,7 @@ function ClusterStatPopover({
   children,
 }: {
   icon: typeof Server
-  value: number
+  value: number | undefined
   label: string
   danger?: boolean
   /** 开合上报：外壳据此开关对应查询。 */
@@ -166,6 +165,8 @@ function ClusterStatPopover({
   children: (open: boolean) => ReactNode
 }) {
   const [open, setOpen] = useState(false)
+  const { t } = useTranslation()
+  const displayed = value ?? t('inbox.unknown')
   return (
     <DropdownMenu
       open={open}
@@ -183,12 +184,13 @@ function ClusterStatPopover({
           type="button"
           variant="invisible"
           size="auto"
-          title={`${label}: ${value}`}
-          aria-label={`${label}: ${value}`}
+          disabled={value === undefined}
+          title={`${label}: ${displayed}`}
+          aria-label={`${label}: ${displayed}`}
           className="flex items-center justify-start gap-1 rounded-md px-1.5 py-1 text-xs text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground"
         >
           <Icon className={cn('size-3.5', danger && 'text-status-danger')} />
-          <span className={cn('tabular-nums', danger && 'font-medium text-status-danger')}>{value}</span>
+          <span className={cn('tabular-nums', danger && 'font-medium text-status-danger')}>{value ?? '—'}</span>
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-72">
@@ -244,7 +246,7 @@ function NodeStatRows({
             />
             <span className="min-w-0 flex-1 truncate">{node.name}</span>
             <span className="shrink-0 tabular-nums text-muted-foreground">
-              {t('header.runningOnNode', { count: node.runningCount })}
+              {node.runningCount === undefined ? '—' : t('header.runningOnNode', { count: node.runningCount })}
             </span>
           </DropdownMenuItem>
         ))
