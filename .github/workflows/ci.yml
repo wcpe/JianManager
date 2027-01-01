@@ -66,6 +66,37 @@ env:
   NODE_VERSION: '22'
 
 jobs:
+  cli-install:
+    name: CLI install / ${{ matrix.runner }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, macos-15]
+    env:
+      CGO_ENABLED: '0'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.26.2'
+          cache: true
+      - name: 准备依赖
+        run: go mod download
+      - name: 验证用户目录安装、重复执行及失败恢复
+        run: sh scripts/install-cli.test.sh
+      - name: 验证真实命令的离线安装及自更新
+        run: python3 -B scripts/cli-distribution-smoke.py
+
+  images:
+    needs: web-static
+    permissions:
+      contents: read
+    uses: ./.github/workflows/container-images.yml
+
   # 在一次性 Windows 主机上验证真实 SCM 权限、重连、跨版本切换和停机恢复。
   jmctl-lifecycle-windows:
     runs-on: windows-latest
@@ -84,6 +115,12 @@ jobs:
           cache: true
       - name: 验证临时服务的归属与清理保护
         run: python -B -X utf8 scripts/test_jmctl_lifecycle_windows.py -v
+      - name: 验证 Windows PowerShell 用户安装脚本
+        shell: powershell
+        run: ./scripts/install-cli.test.ps1
+      - name: 验证 PowerShell 7 用户安装脚本
+        shell: pwsh
+        run: ./scripts/install-cli.test.ps1
       - name: 构建两个版本的本机管理制品
         shell: pwsh
         run: |
@@ -91,11 +128,14 @@ jobs:
           foreach ($version in '1.2.3', '1.2.4') {
             $dest = Join-Path $env:RUNNER_TEMP "jmctl-$version"
             New-Item -ItemType Directory -Path $dest | Out-Null
-            foreach ($component in 'worker', 'control-plane', 'jmctl') {
+            foreach ($component in 'worker', 'control-plane', 'jmctl', 'jm') {
               go build -trimpath -ldflags "-s -w -X github.com/wcpe/JianManager/internal/version.Version=$version" -o (Join-Path $dest "$component.exe") "./apps/$component"
               if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             }
           }
+      - name: 验证两个独立命令的安装及自更新
+        shell: pwsh
+        run: python -B -X utf8 scripts/cli-distribution-smoke.py --dist-a "$env:RUNNER_TEMP/jmctl-1.2.3" --dist-b "$env:RUNNER_TEMP/jmctl-1.2.4"
       - name: 验收面板与节点服务生命周期
         shell: pwsh
         run: |
@@ -233,6 +273,13 @@ jobs:
           set -euo pipefail
           pnpm --filter control-plane-web build
           pnpm --filter @jianmanager/ui-museum build
+      - name: 复用已检查的面板前端验证两种架构镜像
+        uses: actions/upload-artifact@v7
+        with:
+          name: jm-image-web
+          path: apps/control-plane-web/dist/
+          if-no-files-found: error
+          retention-days: 1
 
   web-e2e:
     name: Web E2E / Shard ${{ matrix.shard }} of 6
@@ -592,6 +639,9 @@ jobs:
 
       - name: 校验版本解析、TypeScript 配置与许可证识别
         run: node --test scripts/release-metadata.test.mjs scripts/typescript7-compat.test.mjs scripts/gen-licenses.test.mjs
+
+      - name: 验证两个命令的 npm 分包、离线安装及发布权限
+        run: node --test packages/jm-npm/scripts/build-npm-packages.test.js
 
       - name: 校验发行许可证清单与依赖输入一致
         run: node scripts/gen-licenses.mjs --check

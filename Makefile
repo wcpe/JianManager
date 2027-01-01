@@ -165,10 +165,9 @@ dist-jm:
 	GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags "$(DIST_LDFLAGS)" -o dist/jm-darwin-arm64 ./apps/jm
 	GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags "$(DIST_LDFLAGS)" -o dist/jm-linux-arm64 ./apps/jm
 
-# 生成 npm 分发包目录（主包 + 5 个平台分包）到 .tmp/jm-npm-build/（FR-567）。
-# 依赖 dist-jm 的产物；加 PUBLISH=1 才会真正推送到 npm。
-dist-jm-npm: dist-jm
-	node packages/jm-npm/scripts/build-npm-packages.js $(if $(PUBLISH),--publish,)
+# 本地只打包，正式发布使用 release.yml 各自独立的身份。
+dist-jm-npm: dist-jm dist-jmctl
+	JM_VERSION="$(VERSION)" node packages/jm-npm/scripts/build-npm-packages.js --dry-run
 
 # 紧急控制台 CLI jmctl 的发行物（FR-184 / ADR-041）。
 #

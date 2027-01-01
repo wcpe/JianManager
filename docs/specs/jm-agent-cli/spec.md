@@ -105,12 +105,14 @@ jm config remove staging
 由 `release.yml` 的 build 任务产出并随 Release 发布，附 `checksums.txt`。
 `--version` 由 `-ldflags` 注入 `internal/version.Version`，供 smoke 校验。
 
-**通道 B：npm 双包分发**
+**通道 B：npm 平台分包**
+
+现行作用域为 `@wcpe`。两个命令的独立安装、升级和发布边界见 [FR-625](../cli-distribution/spec.md)。
 
 | 包 | 内容 | 作用 |
 |---|---|---|
-| `@jianmanager/jm` | 启动器 `bin/jm.js`（约 2.5 kB） | 定位平台二进制并 `spawn`，透传 stdio 与退出码 |
-| `@jianmanager/jm-<platform>` ×5 | Go 二进制（约 7 MB） | `os`/`cpu` 限定，只装匹配当前平台的那个 |
+| `@wcpe/jm` | 启动器 `bin/jm.js`（约 2.5 kB） | 定位平台二进制并 `spawn`，透传 stdio 与退出码 |
+| `@wcpe/jm-<platform>` ×5 | Go 二进制（约 7 MB） | `os`/`cpu` 限定，只装匹配当前平台的那个 |
 
 平台标识与 npm 的 `process.platform-process.arch` 对齐：
 `linux-x64`、`linux-arm64`、`darwin-x64`、`darwin-arm64`、`win32-x64`。

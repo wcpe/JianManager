@@ -1,0 +1,36 @@
+name: 发布已验收的容器镜像
+on:
+  workflow_call:
+    inputs:
+      version:
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    if: github.repository == 'wcpe/JianManager' && startsWith(github.ref, 'refs/tags/v') && github.ref == format('refs/tags/v{0}', inputs.version) && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    concurrency:
+      group: jianmanager-ghcr-${{ github.ref }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: jm-images-*
+          path: ${{ runner.temp }}/images
+          merge-multiple: true
+      - name: 核对正式标签、提交和来源后发布
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: bash scripts/container/publish.sh "$RUNNER_TEMP/images" "$VERSION"

@@ -8,23 +8,117 @@
 | 开发业务集成 | [API 文档](https://github.com/wcpe/JianManager/blob/master/docs/API.md) | 面板提供的 HTTP 接口 |
 | 外部智能工具读取运维信息 | [Agent 接入](assistant.md) | 面板 MCP 端点或获准的接口 |
 
+## 安装命令行工具
+
+已有面板时，在自己的电脑安装 `jm`。需要管理本机面板和节点时，在对应主机安装 `jmctl`。两者可共存。安装 CLI 不会自动部署服务，也不需要提供面板凭据。`jmagent` 是 `jm` 的旧兼容名称，无需另装。
+
+[一键安装](#一键安装) · [npm 与 GitHub Packages](#npm-与-github-packages) · [升级与移除](#升级与移除-cli) · [登录面板](#安装和登录-jm)
+
+> 请先看 [Releases](https://github.com/wcpe/JianManager/releases) 对应版本的文件和帮助。`v0.26.0` 提供 `jm` 和旧版应急工具 `jmctl`，不包含本机安装和独立自更新命令。新版脚本、npm 包和镜像随各自渠道上线，未发布时请按下表手动下载。
+
+| 平台 | `jm` | `jmctl` 轻量版 |
+|---|---|---|
+| Windows x64 | `jm-windows-amd64.exe` | `jmctl-windows-amd64.exe` |
+| Linux x64 | `jm-linux-amd64` | `jmctl-linux-amd64` |
+| Linux arm64 | `jm-linux-arm64` | 暂无 |
+| macOS Intel / Apple Silicon | `jm-darwin-amd64` / `jm-darwin-arm64` | 暂无 |
+
+手动安装时，在 Windows 用 `Get-FileHash -Algorithm SHA256 文件名`，在 Linux 用 `sha256sum 文件名`，在 macOS 用 `shasum -a 256 文件名` 核对同一发行版的 `checksums.txt`。匹配后改名为 `jm` 或 `jmctl`，Windows 保留 `.exe` 后缀，Linux 和 macOS 赋予执行权限。放进自己的 PATH 目录，再运行相应的 `--version`。每个命令只选择一种安装方式。
+
+### 一键安装
+
+在新的空目录中执行对应命令。以下示例在 Windows x64 或 Linux x64 主机上安装两个独立工具。仅装一个时将 `both` 换为 `jm` 或 `jmctl`，省略工具选项默认只装 `jm`。脚本会校验下载的二进制。生产环境建议先审阅脚本，将 URL 中的 `master` 换为包含该脚本的正式标签，并指定相同制品版本。
+
+**Windows PowerShell 5.1 或 PowerShell 7**，默认目录为 `%LOCALAPPDATA%\Programs\JianManager\bin`。如本机策略禁止执行下载的脚本，请手动安装已核验的二进制。
+
+```powershell
+Invoke-WebRequest -UseBasicParsing -Uri 'https://raw.githubusercontent.com/wcpe/JianManager/master/scripts/install-cli.ps1' -OutFile .\install-cli.ps1 -ErrorAction Stop
+& .\install-cli.ps1 -Tool both
+```
+
+**Linux 或 macOS**，默认目录为 `~/.local/bin`。macOS 和 Linux arm64 请使用 `--tool jm`。
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/wcpe/JianManager/master/scripts/install-cli.sh -o install-cli.sh &&
+  sh ./install-cli.sh --tool both
+```
+
+| 选项 | PowerShell | sh |
+|---|---|---|
+| 选定稳定版，省略则取最新稳定版 | `-Version vX.Y.Z` | `--version vX.Y.Z` |
+| 自选独立 CLI 目录 | `-InstallDir DIR` | `--dir DIR` |
+| 保持 PATH 不变 | `-NoPath` | `--no-path` |
+| 从本地目录取件，必须指定版本 | `-Source DIST` | `--source DIST` |
+
+离线安装时，把同一 Release 的 `checksums.txt` 和上表对应的原名文件放进 `DIST`，另带上安装脚本。将下例中的 `vX.Y.Z` 换成实际标签。在线固定版本时去掉来源选项和目录即可。
+
+```powershell
+& .\install-cli.ps1 -Tool both -Version vX.Y.Z -Source .\dist
+```
+
+```sh
+sh ./install-cli.sh --tool both --version vX.Y.Z --source ./dist
+```
+
+脚本默认更新当前用户的 PATH。Windows 重新打开终端后用 `Get-Command jm,jmctl -All` 检查。Linux 和 macOS 按 `SHELL` 选择 Bash、Zsh 或 `~/.profile` 的启动配置，重新打开相应 shell 或重新登录后用 `command -v jm`、`command -v jmctl` 检查。使用默认目录时，当前 sh 会话也可先执行 `export PATH="$HOME/.local/bin:$PATH"`。如果程序已安装但 PATH 写入失败，先通过安装目录运行，再检查配置权限并用原参数重试。
+
+若找到多个 `jmctl`，注意区分独立工具、面板安装根的工具和节点版本目录的应急副本。安装独立工具时请选单独目录，升级前核对实际命中路径。要安装面板或节点，继续看[本机安装](installation.md#用-jmctl-安装)。
+
+### npm 与 GitHub Packages
+
+原生程序不需要 Node.js。包管理方式需要 Node.js 18 或以上及 npm，使用上表支持的平台。先用 `npm view @wcpe/jm version` 或 `npm view @wcpe/jmctl version` 确认注册源已有目标包。以下示例安装两个主包，按需保留其中一个。平台分包由 npm 自动选择，请保留可选依赖。
+
+```sh
+npm install -g --include=optional @wcpe/jm@latest @wcpe/jmctl@latest
+```
+
+如果要从 GitHub Packages 安装同名包，准备一份独立的 `jm.npmrc`，使用下面两行配置。保留环境变量占位符，用密钥管理工具向当前会话的 `NODE_AUTH_TOKEN` 注入可读取这些包的 GitHub 个人访问令牌（classic，`read:packages`）。不要将令牌写入配置或命令历史。
+
+```ini
+@wcpe:registry=https://npm.pkg.github.com
+//npm.pkg.github.com/:_authToken=${NODE_AUTH_TOKEN}
+```
+
+```sh
+npm --userconfig ./jm.npmrc install -g --include=optional @wcpe/jm@latest @wcpe/jmctl@latest
+```
+
+固定版本时，将 `latest` 换成不带 `v` 的版本号。出现 `E404` 时核对注册源、包的发布状态和读取权限。没有匹配平台的二进制时检查架构及 `optionalDependencies`，也可手动下载。
+
+### 升级与移除 CLI
+
+用一键脚本安装的独立工具可先检查再更新。`jm upgrade` 是 `jm self-update` 的别名。`jmctl upgrade` 用于[受管部署升级](#升级与回退)，只更新独立命令时使用 `jmctl self-update`。
+
+```sh
+jm self-update --check
+jm self-update
+jmctl self-update --check
+jmctl self-update
+```
+
+只运行需要升级的工具，更新后用 `jm --version` 或 `jmctl --version` 复核。指定版本加 `--version vX.Y.Z`，离线再加 `--source DIST`，脚本可加 `--json` 读取结果。若旧版没有 `self-update`，且已由一键脚本安装，可重跑原脚本更新。脚本与自更新均拒绝降级和同版摘要不符的文件。不要覆盖来源不明的文件或强行替换受管入口。
+
+- 一键脚本在程序旁保留 `.jm.install` 或 `.jmctl.install`，用于核对版本和文件摘要。若遇到遗留锁，先检查是否仍在安装或升级，保留现场并核对制品与安装记录，不要直接删锁重试。
+- npm 和 GitHub Packages 用原安装命令升级，卸载用 `npm uninstall -g @wcpe/jm @wcpe/jmctl`。手动安装的独立工具需自行校验、替换或移除。
+- 移除脚本安装的独立工具前，先确认程序位置和归属，再删除对应的程序和安装记录。若目录已无其他命令需要，可从 Windows 用户 PATH 中移除该项，或从 shell 启动配置中移除对应的 `# JianManager CLI PATH` 行。保留部署目录、服务和数据。
+
 ## 安装和登录 jm
 
-从 [Releases](https://github.com/wcpe/JianManager/releases) 下载对应平台的 `jm`，核对摘要后将其以 `jm` 或 `jm.exe` 放入自己的命令搜索路径。已有 Node.js 的机器也可运行 `npm install -g @jianmanager/jm`。避免重复安装不同来源的同名命令。
-
-将示例地址替换为面板基址，保留 HTTPS，不加 `/api/v1`。在终端执行以下只读验证。
+选一种方式[安装 `jm`](#安装命令行工具) 后，将示例地址替换为面板基址，保留 HTTPS，不加 `/api/v1`。
 
 ```bash
+jm --version
 jm config set-url https://panel.example.com
 jm auth login
 jm auth status
+jm whoami
 jm list nodes
 jm list instances
 ```
 
-登录时到 [设备授权](access.md) 确认代码。根据列表中的实际实例 ID 执行 `jm instance status 42` 或 `jm instance metrics 42`。需要原始接口响应时可用 `jm api GET /api/v1/instances`。浏览器可访问但命令返回空列表时检查账号和资源范围。
+登录时到[设备授权](access.md)确认代码。`jm auth status` 检查本地凭据，`jm whoami` 向面板核对实际身份。认证或连接失败时用 `jm doctor` 检查环境。令牌来自个人账号，不能用 Worker 首次注册凭据代替。根据列表中的实际实例 ID 执行 `jm instance status 42` 或 `jm instance metrics 42`。需要原始接口响应时可用 `jm api GET /api/v1/instances`。浏览器可访问但命令返回空列表时检查账号和资源范围。
 
-设备停用前执行 `jm auth logout`，并在「我的令牌」核对吊销状态。无图形环境或系统凭据存储不可用时，检查 [CLI 包说明](https://github.com/wcpe/JianManager/blob/master/packages/jm-npm/README.md)，不要把个人令牌写入公共脚本。
+设备停用前执行 `jm auth logout`，并在「我的令牌」核对吊销状态。无系统钥匙串或在容器中运行时，可用 `JM_URL` 和 `JM_TOKEN` 注入面板地址与个人令牌。详见 [CLI 包说明](https://github.com/wcpe/JianManager/blob/master/packages/jm-npm/README.md)，不要把个人令牌写入公共脚本。
 
 ## 本机管理 jmctl
 

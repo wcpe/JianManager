@@ -4,6 +4,8 @@
 
 > 本手册跟随 `master`。已安装发布版时，请从 [Releases](https://github.com/wcpe/JianManager/releases) 打开相应标签下的说明。升级前先看 [更新日志](https://github.com/wcpe/JianManager/blob/master/CHANGELOG.md)。
 
+已有面板时，直接[安装并登录 `jm`](wiki/cli.md#安装命令行工具) 做远程运维。需要托管服务时，先安装命令行工具，再按[本机向导](wiki/installation.md#用-jmctl-安装)执行 `jmctl install --apply`。也可使用 [Docker Compose](DEPLOY.md#11-docker-compose)。以下步骤适用于手动启动面板，已有部署请勿重复初始化。
+
 ## 1. 下载并校验
 
 打开 [最新发布](https://github.com/wcpe/JianManager/releases/latest)，下载对应平台的完整版面板与同一版本的 `checksums.txt`。完整版内嵌 Worker，首次接入时可以由面板分发。运行面板无需安装 Go、Node.js 或单独的数据库。

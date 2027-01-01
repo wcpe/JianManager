@@ -18,6 +18,8 @@
 
 ## 索引（最近新增）
 
+- [ADR-126](126-cli-distribution.md) 独立 CLI、npm 可信发布与容器发行（FR-625，提议）
+
 - [ADR-124](124-plugin-configuration.md) 插件配置的继承和节点写入范围（FR-592，提议）
 - [ADR-123](123-jmctl-local-management.md) jmctl 本机安装、系统服务与节点停机检查（提议，部分修订 ADR-041）
 - [ADR-125](125-guarded-daemon-stop.md) 受控停服使用独立的节点动作（提议）

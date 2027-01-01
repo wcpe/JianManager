@@ -10,11 +10,12 @@
 |---|---|
 | `control-plane`(`.exe`) | Control Plane：唯一面向浏览器的 HTTP 入口，已内嵌前端 UI（单二进制） |
 | `worker`(`.exe`) | Worker Node：受 Control Plane 通过 gRPC 调度，管理本机游戏服进程、终端、指标、Bot |
-| `jm` | 人类侧命令行客户端：经 CP HTTPS + 用户令牌（`jmut_`）做日常运维；可直接使用 Release 中的 Go 二进制，也可通过 `npm install -g @jianmanager/jm` 安装 |
+| `jm` (`.exe`) | 在操作机上通过面板 HTTPS 和个人令牌执行日常运维 |
 | `jmctl`(`.exe`) | 本机部署与服务管理（第 3.1 节），以及面板和节点不可用时的实例救援（第 13 节） |
 | `checksums.txt` | 各平台二进制的 SHA-256 摘要 |
 
-`jm` 是独立的 Go CLI。直接运行 Release 二进制无需 Node.js；npm 安装的 `jm` 由本地 Node.js 启动器调用同一平台二进制，Worker 不使用这个启动器。
+`jm` 与 `jmctl` 是两个独立的 Go CLI。参阅[一键安装、离线安装与包管理](wiki/cli.md#安装命令行工具)。直接使用 Release 程序不需要 Node.js。npm 或 GitHub Packages 安装时选 `@wcpe/jm` 或 `@wcpe/jmctl`，由 Node.js 启动器调用对应平台程序。
+
 CP 内嵌轻量版 `jmctl`。原有 Worker 安装脚本及升级流程可通过 CP 的 `/downloads/jmctl-*` 路由取得同版救援工具。
 
 三进程模型：`浏览器 →(HTTP/WS)→ Control Plane →(gRPC)→ Worker Node →(spawn)→ Go mcbot`。
@@ -515,21 +516,45 @@ Control Plane 一台，Worker 多台：各 Worker 设相同 `JIANMANAGER_CONTROL
 
 ## 11. Docker Compose
 
-用仓库根目录的 `Dockerfile.control-plane`、`Dockerfile.worker` 与 `docker-compose.yml` 在本机构建并启动 **CP + 一个 Worker**（开发/试用；生产请改密钥并评估数据卷备份）。
+以下两种方式都运行一个面板和一个 Worker。需要 Docker Engine、Compose v2 和 Linux 容器环境。命令示例使用 Bash。请从同一版本选用 Compose 文件和镜像，保留同一个工作目录及 Compose 项目名。
 
-> **Worker 镜像**基于 Alpine 3.21，含 `openjdk21-jre` 和默认的 Linux amd64 静态 `mcbot`（v0.17.0，构建时按 SHA-256 校验），不含 Node.js。默认 amd64 Compose 路径可直接启用 Bot；arm64 或自定义版本请在构建时覆盖 `MCBOT_URL`/`MCBOT_SHA256`，或把对应架构的静态 `mcbot` 只读挂载到 `/app/mcbot` 并设置 `JIANMANAGER_BOT_WORKER_BINARY=/app/mcbot`。
+### 使用预构建镜像
 
-### 前置
+先在 [GitHub Packages](https://github.com/wcpe?tab=packages) 核对所选版本已提供相应镜像。`v0.26.0` 没有这组镜像。没有对应版本时使用下一节的源码构建流程。
 
-- Docker Engine + Compose v2（`docker compose version`）
-- 构建需拉取 Go/Node 基础镜像与依赖，首次较慢
+| Linux amd64 / arm64 镜像 | 用法 |
+|---|---|
+| `ghcr.io/wcpe/jianmanager-control-plane` | Compose 服务 `control-plane`，提供管理台与 API |
+| `ghcr.io/wcpe/jianmanager-worker` | Compose 服务 `worker-01`，管理游戏实例，内含 JRE 和对应架构的 Go mcbot |
+| `ghcr.io/wcpe/jianmanager-jm` | 可选的独立远程命令行客户端，不需要随面板常驻 |
 
-### 构建与启停
+先通过密钥管理工具注入固定的 `JIANMANAGER_JWT_SECRET`，每次启动沿用同一个值。首次部署时在空目录里下载与镜像同一标签的 [docker-compose.ghcr.yml](https://github.com/wcpe/JianManager/blob/master/docker-compose.ghcr.yml)。请把 `vX.Y.Z` 换成提供此文件和镜像的实际 Release 标签。
 
 ```bash
-# 在 Bash 中预先注入持久会话密钥，再启动面板。
 : "${JIANMANAGER_JWT_SECRET:?请先配置会话密钥}"
+export JM_IMAGE_TAG=vX.Y.Z
+export COMPOSE_FILE=docker-compose.ghcr.yml
+curl -fsSL "https://raw.githubusercontent.com/wcpe/JianManager/$JM_IMAGE_TAG/$COMPOSE_FILE" -o "$COMPOSE_FILE" &&
+  docker compose pull
+```
+
+下载完成后，若希望跟随最新稳定版，可将 `JM_IMAGE_TAG` 改成 `latest` 再执行 `docker compose pull`。预构建版默认只在宿主回环接口映射 HTTP `8080` 与 gRPC `9100`。异机接入前先配置[访问与 TLS](wiki/networking.md)，再按需设置 `JM_BIND_IP`。同一 Compose 项目内，Worker 连接 `control-plane:9100`。
+
+### 从源码构建
+
+在仓库根目录用 `docker-compose.yml` 构建，首次构建需要下载依赖。请先检查该文件的端口映射，限制管理台和 gRPC 的访问范围。
+
+```bash
+: "${JIANMANAGER_JWT_SECRET:?请先配置会话密钥}"
+export COMPOSE_FILE=docker-compose.yml
 docker compose build
+```
+
+### 首次启动和接入
+
+选择一种来源后，在**同一终端**继续。重新登录时请重新设置 `COMPOSE_FILE`、密钥和所需的镜像标签。
+
+```bash
 docker compose up -d control-plane
 docker compose logs --tail 50 control-plane
 ```
@@ -546,13 +571,25 @@ docker compose logs --tail 50 control-plane
 docker compose logs --tail 50 worker-01
 ```
 
-节点在线并写入身份后，在未设置注册凭据的终端执行 `docker compose up -d worker-01`，让 Compose 使用已有身份和空注册凭据重新创建容器。之后可直接执行 `docker compose up -d`。停止服务可用 `docker compose down`。
+节点在线并写入身份后，再执行一次 `docker compose up -d worker-01`，让 Compose 使用已有身份和空注册凭据重新创建容器。请确认父终端和 Compose 环境文件中未保留注册凭据。日常启动用 `docker compose up -d`。停止服务可用 `docker compose down`。
+
+### 升级与独立 CLI
+
+先安排维护窗口并备份数据，确认游戏已保存退出。预构建部署改为目标 `JM_IMAGE_TAG` 后运行 `docker compose pull`，本机构建部署切到目标源码后运行 `docker compose build`。再执行 `docker compose up -d` 和 `docker compose ps`，核对登录、节点身份、隧道和日志。切换镜像不会撤销已执行的数据库迁移。
+
+只需远程运维时可单独运行 `jm` 镜像。将容器可访问的面板 HTTPS 基址和个人令牌分别注入当前终端的 `JM_URL`、`JM_TOKEN`，以下命令只引用变量名。
+
+```bash
+docker run --rm -e JM_URL -e JM_TOKEN ghcr.io/wcpe/jianmanager-jm:latest whoami
+```
+
+宿主机的服务管理和应急操作请在对应主机上使用 `jmctl`。
 
 ### 环境变量要点
 
 | 变量 | 服务 | 说明 |
 |---|---|---|
-| `JIANMANAGER_JWT_SECRET` | control-plane | **生产必改**；compose 默认仅为开发占位 |
+| `JIANMANAGER_JWT_SECRET` | control-plane | 首次部署设置并妥善保存，预构建配置要求显式提供 |
 | `JIANMANAGER_CONTROL_PLANE_GRPC` | worker | **正式键**，compose 内为 `control-plane:9100` |
 | `JIANMANAGER_NODE_NAME` | worker | 节点显示名 |
 | `JIANMANAGER_ENROLL_TOKEN` | worker | 新节点首次注册必填，后续保留数据卷即可 |
@@ -568,9 +605,7 @@ docker compose logs --tail 50 worker-01
 
 示例只映射面板端口，未发布游戏端口。需要从宿主机外连接游戏服时，先在 `worker-01` 下按实际监听端口添加 `ports`，例如 `["25565:25565/tcp"]`，再在维护窗口重建该服务。核对游戏服在容器内的监听地址和宿主机的访问范围。
 
-### 不做的范围
-
-不推 GHCR 官方镜像、不提供 Kubernetes 清单；实例「用 Docker 跑游戏服」见 ADR-019，与本节平台自身容器化部署无关。
+本节仅说明平台容器部署，未提供 Kubernetes 清单。实例的 Docker 运行方式见 [ADR-019](adr/019-docker-containerized-instances.md)。
 
 ## 12. Control Plane 一键安装脚本（FR-355）
 

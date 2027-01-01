@@ -1,0 +1,142 @@
+#!/usr/bin/env bash
+# 正式发版才允许写入 GHCR。清单直接引用已在两个原生 runner 上验收过的镜像摘要。
+set -euo pipefail
+dir=${1:?缺少镜像制品目录}
+version=${2:?缺少正式版本}
+repo=wcpe/JianManager
+[[ ${GITHUB_ACTIONS:-} == true && ${GITHUB_REPOSITORY:-} == "$repo" ]]
+[[ ${GITHUB_EVENT_NAME:-} == push || ${GITHUB_EVENT_NAME:-} == workflow_dispatch ]]
+[[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && ${GITHUB_REF:-} == refs/tags/v"$version" ]]
+[[ ${GITHUB_SHA:-} =~ ^[0-9a-f]{40}$ && $(git rev-parse HEAD) == "$GITHUB_SHA" ]]
+[[ -n ${GH_TOKEN:-} && -n ${GITHUB_ACTOR:-} ]]
+gh api "repos/$repo/releases/tags/v$version" |
+    jq -e --arg tag "v$version" '.tag_name == $tag and .draft == false and .prerelease == false' >/dev/null
+test "$(gh api "repos/$repo/commits/v$version" --jq .sha)" = "$GITHUB_SHA"
+
+roles=(control-plane worker jm)
+platforms=(amd64 arm64)
+for arch in "${platforms[@]}"; do
+    test -s "$dir/images-$arch.tar"
+    docker image load --input "$dir/images-$arch.tar"
+done
+for role in "${roles[@]}"; do
+    for arch in "${platforms[@]}"; do
+        docker image inspect "jianmanager-$role:$GITHUB_SHA-$arch" |
+            jq -e --arg arch "$arch" --arg version "$version" --arg sha "$GITHUB_SHA" --arg role "$role" '
+              length == 1 and .[0].Os == "linux" and .[0].Architecture == $arch and
+              (.[0].Config.Labels | ."org.opencontainers.image.source" == "https://github.com/wcpe/JianManager" and
+               ."org.opencontainers.image.revision" == $sha and ."org.opencontainers.image.version" == $version and
+               ."org.opencontainers.image.title" == ("jianmanager-" + $role))' >/dev/null
+    done
+done
+
+export DOCKER_CONFIG
+DOCKER_CONFIG=$(mktemp -d)
+trap 'rm -f "$DOCKER_CONFIG/config.json"' EXIT
+printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+
+verify_manifest() {
+    docker buildx imagetools inspect "$1" --raw |
+        jq -e --arg amd64 "$2" --arg arm64 "$3" '
+          (.manifests | length) == 2 and
+          ([.manifests[] | select(.platform.os == "linux") | {key: .platform.architecture, value: .digest}]
+           | from_entries) == {amd64:$amd64, arm64:$arm64}' >/dev/null
+}
+
+# 只有明确的缺少清单才视为首次发布。认证、网络和协议错误都不能触发覆盖。
+lookup() {
+    local ref=$1 data
+    if data=$(docker buildx imagetools inspect "$ref" --format '{{json .Manifest}}' 2>"$dir/lookup.log"); then
+        # 单平台返回描述符，多平台返回索引，两者都必须有 digest。
+        jq -ce 'select(.digest | test("^sha256:[a-f0-9]{64}$"))' <<<"$data"
+    elif grep -qiE 'manifest unknown|manifest_unknown|: not found$|404 Not Found' "$dir/lookup.log"; then
+        echo null
+    else
+        echo "无法确认 $ref 的归属，停止发布" >&2
+        return 1
+    fi
+}
+
+declare -A digests aliases
+retain() {
+    local role=$1 arch=$2 digest=$3 image="ghcr.io/wcpe/jianmanager-$1"
+    [[ $digest =~ ^sha256:[a-f0-9]{64}$ ]]
+    if [[ -n ${digests[$role-$arch]:-} ]]; then
+        [[ ${digests[$role-$arch]} == "$digest" ]] || { echo "已存在的镜像版本标签之间摘要冲突" >&2; exit 1; }
+        return 0
+    fi
+    local payload
+    payload=$(docker image inspect "jianmanager-$role:$GITHUB_SHA-$arch" --format '{{index .Config.Labels "io.jianmanager.payload.sha256"}}')
+    [[ $payload =~ ^[0-9a-f]{64}$ ]]
+    docker buildx imagetools inspect "$image@$digest" --format '{{json .Image}}' |
+        jq -e --arg arch "$arch" --arg version "$version" --arg sha "$GITHUB_SHA" --arg role "$role" --arg payload "$payload" '
+          .os == "linux" and .architecture == $arch and
+          (.config.Labels | ."org.opencontainers.image.source" == "https://github.com/wcpe/JianManager" and
+           ."io.jianmanager.payload.sha256" == $payload and
+           ."org.opencontainers.image.revision" == $sha and ."org.opencontainers.image.version" == $version and
+           ."org.opencontainers.image.title" == ("jianmanager-" + $role))' >/dev/null
+    digests[$role-$arch]=$digest
+}
+
+# 先复核全部已有版本及其平台，任何冲突都要在首次推送之前失败。
+for role in "${roles[@]}"; do
+    image="ghcr.io/wcpe/jianmanager-$role"
+    for tag in "v$version" "$version"; do
+        data=$(lookup "$image:$tag")
+        if [[ $data == null ]]; then continue; fi
+        jq -e '(.manifests | length) == 2' <<<"$data" >/dev/null
+        for arch in "${platforms[@]}"; do
+            digest=$(jq -er --arg arch "$arch" '.manifests[] | select(.platform.os == "linux" and .platform.architecture == $arch) | .digest' <<<"$data")
+            retain "$role" "$arch" "$digest"
+        done
+        aliases[$role-$tag]=done
+    done
+    for arch in "${platforms[@]}"; do
+        data=$(lookup "$image:v$version-$arch")
+        if [[ $data == null ]]; then continue; fi
+        retain "$role" "$arch" "$(jq -er '.digest' <<<"$data")"
+    done
+done
+
+for role in "${roles[@]}"; do
+    image="ghcr.io/wcpe/jianmanager-$role"
+    for arch in "${platforms[@]}"; do
+        if [[ -n ${digests[$role-$arch]:-} ]]; then continue; fi
+        tag="$image:v$version-$arch"
+        docker tag "jianmanager-$role:$GITHUB_SHA-$arch" "$tag"
+        docker push "$tag" | tee "$dir/$role-$arch.log"
+        digest=$(sed -nE 's/.*digest: (sha256:[0-9a-f]{64}).*/\1/p' "$dir/$role-$arch.log")
+        [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]]
+        expected=$(docker image inspect "$tag" --format '{{.Id}}')
+        docker buildx imagetools inspect "$image@$digest" --raw | jq -e --arg id "$expected" '.config.digest == $id' >/dev/null
+        retain "$role" "$arch" "$digest"
+    done
+    amd64=${digests[$role-amd64]}
+    arm64=${digests[$role-arm64]}
+    for tag in "v$version" "$version"; do
+        if [[ -z ${aliases[$role-$tag]:-} ]]; then
+            docker buildx imagetools create --tag "$image:$tag" "$image@$amd64" "$image@$arm64"
+        fi
+        verify_manifest "$image:$tag" "$amd64" "$arm64"
+    done
+done
+
+# 旧标签的重跑不得把 latest 退回到历史版本。
+for role in "${roles[@]}"; do
+    latest=$(gh api "repos/$repo/releases/latest" --jq .tag_name)
+    if [[ $latest != "v$version" ]]; then
+        echo "当前标签不是 GitHub 最新正式版，保留现有 latest。"
+        break
+    fi
+    image="ghcr.io/wcpe/jianmanager-$role"
+    amd64=${digests[$role-amd64]}
+    arm64=${digests[$role-arm64]}
+    data=$(lookup "$image:latest")
+    if jq -e --arg a "$amd64" --arg b "$arm64" '
+        [.manifests[]?.digest] | sort == ([$a, $b] | sort)' <<<"$data" >/dev/null; then
+        verify_manifest "$image:latest" "$amd64" "$arm64"
+        continue
+    fi
+    docker buildx imagetools create --tag "$image:latest" "$image@$amd64" "$image@$arm64"
+    verify_manifest "$image:latest" "$amd64" "$arm64"
+done

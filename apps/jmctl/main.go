@@ -3,12 +3,14 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
 	"os"
 	"slices"
 
+	"github.com/wcpe/JianManager/internal/platform/cliupdate"
 	"github.com/wcpe/JianManager/internal/version"
 )
 
@@ -27,6 +29,8 @@ func usage() {
   jmctl status|doctor [--dir DIR] [--name NAME] [--json]
   jmctl info|open|users|reset-password [--dir DIR]  本机面板信息与账户维护
   jmctl check-update [--dir DIR] [--source DIR] [--version VERSION]
+  jmctl self-update [--check] [--version vX.Y.Z] [--source DIR] [--json]
+    仅更新一键安装的独立轻量版，受管部署请用 upgrade。
   jmctl upgrade|update|rollback [cp|worker] [--dir DIR] [--name NAME] [--dry-run]
     升级可指定 --source DIR 或 --version VERSION，回滚使用本地保留版本。
   jmctl import --dir OLD [--destination DIR] [--source DIR] [--yes] [--apply]
@@ -77,6 +81,9 @@ var (
 func main() { os.Exit(runCLI(os.Args[1:])) }
 
 func runCLI(args []string) int {
+	if cliupdate.PrintDistributionID(args, "jmctl", hasEmbeddedSource(), os.Stdout) {
+		return 0
+	}
 	if version.Requested(args) {
 		fmt.Println(version.Version)
 		return 0
@@ -100,6 +107,8 @@ func runCLI(args []string) int {
 	var err error
 	legacy := true
 	switch sub {
+	case "self-update":
+		return cliupdate.Command(context.Background(), "jmctl", version.Version, hasEmbeddedSource(), args, os.Stdout, os.Stderr)
 	case "list":
 		err = runList(args)
 	case "emergency":

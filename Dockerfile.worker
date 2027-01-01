@@ -1,47 +1,40 @@
-# go.mod: go 1.26.x，镜像须 >= 该版本，否则 toolchain 报错。
+# 源码构建和 CI 二进制封装共用运行层。仅 CI 显式指定 prepared。
+ARG JM_PAYLOAD=builder
 FROM golang:1.26-alpine AS builder
-
 WORKDIR /app
 COPY go.mod go.sum ./
 RUN go mod download
-
 COPY . .
-
-# 内嵌 CFR 反编译器 jar（FR-075，#14/#20）：下载 + SHA-256 校验注入 go:embed 目录，
-# 使 worker 镜像自带 CFR、首次反编译无需联网。下载/校验失败时显式告警并移除占位 jar
-# （运行时回退按需下载，不静默产出「声称内嵌实则没有」的镜像）。
+# 本地构建缺少 CFR 时仍可运行，正式制品由发布流程显式准备并验证。
 ARG CFR_VERSION=0.152
 ARG CFR_SHA256=f686e8f3ded377d7bc87d216a90e9e9512df4156e75b06c655a16648ae8765b2
 RUN mkdir -p internal/worker/embed/cfr; \
     if wget -q -O internal/worker/embed/cfr/cfr.jar "https://repo1.maven.org/maven2/org/benf/cfr/${CFR_VERSION}/cfr-${CFR_VERSION}.jar" \
        && echo "${CFR_SHA256}  internal/worker/embed/cfr/cfr.jar" | sha256sum -c -; then \
-      echo "OK: CFR ${CFR_VERSION} embedded into worker image"; \
+      echo "已校验并内嵌 CFR"; \
     else \
-      echo "WARN: CFR download/verify failed; image will NOT embed CFR (runtime on-demand download fallback)" >&2; \
+      echo "未能取得或校验 CFR，首次使用时需要下载" >&2; \
       rm -f internal/worker/embed/cfr/cfr.jar; \
     fi
+ARG VERSION=0.0.0-dev
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath \
+    -ldflags "-s -w -X github.com/wcpe/JianManager/internal/version.Version=${VERSION}" \
+    -o /app/worker ./apps/worker
+ARG TARGETARCH
+ARG MCBOT_URL
+ARG MCBOT_SHA256
+RUN sh scripts/container/mcbot.sh "$TARGETARCH" /app/mcbot
 
-RUN CGO_ENABLED=0 GOOS=linux go build -o worker ./apps/worker
+FROM scratch AS prepared
+COPY --chmod=0755 worker mcbot /app/
 
-# 默认随镜像提供 Linux amd64 mcbot，保证官方 Compose 的原生 Bot 路径开箱可用。
-# 其它架构或自建版本可通过 MCBOT_URL / MCBOT_SHA256 覆盖发布资产。
-ARG MCBOT_URL=https://github.com/wcpe/mcbot/releases/download/v0.17.0/mcbot-linux-amd64
-ARG MCBOT_SHA256=9bf7280e5927cfe08ede7c0ac4e649ca7c81ff0af8bfdcfbd6ee4965cac1432c
-RUN wget -q -O /tmp/mcbot "${MCBOT_URL}" \
-    && echo "${MCBOT_SHA256}  /tmp/mcbot" | sha256sum -c - \
-    && chmod 0755 /tmp/mcbot
-
+FROM ${JM_PAYLOAD} AS selected
 FROM alpine:3.21
-RUN apk --no-cache add ca-certificates openjdk21-jre \
-	&& java -version
-
+RUN apk --no-cache add ca-certificates openjdk21-jre && java -version
 WORKDIR /app
-COPY --from=builder /app/worker .
-COPY --from=builder /app/configs/worker.yml ./configs/
-COPY --from=builder /tmp/mcbot ./mcbot
-RUN mkdir -p /app/servers
-
+COPY --from=selected /app/worker /app/mcbot ./
+COPY configs/worker.yml ./configs/
+RUN mkdir -p /app/servers /app/data
 EXPOSE 9101 9102
-
 ENTRYPOINT ["/app/worker"]
 CMD ["configs/worker.yml"]

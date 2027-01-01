@@ -13,6 +13,8 @@
 
 - **节点启动** 升级后，旧守护进程没有记录内存预算时，节点可从核实过的独立进程组读取已有硬限。无法核实或余量不足时继续阻止启动。
 - **Bot 状态** 目标实例删除后，面板会在节点重连或查看 Bot 时核对原 Worker 的运行名单。确认消失的手动 Bot 会显示为已断开，保留配置和运行意愿。
+- **命令行安装与升级**　Windows 和 Linux x64 用户可安装 `jm`、`jmctl` 或两者。macOS 和 Linux arm64 用户可安装 `jm`。独立命令可用 `self-update` 检查和升级，`jmctl upgrade` 继续管理本机部署。npmjs.org 和 GitHub Packages 统一使用 `@wcpe/jm` 与 `@wcpe/jmctl`。
+- **容器部署**　新增面板、节点和 `jm` 的 Linux amd64、arm64 镜像构建与验收。支持 GHCR 镜像和本地源码构建。两份 Compose 均使用生产模式，启动前需配置并保管 `JIANMANAGER_JWT_SECRET`。
 
 - **服务器列表** 桌面和手机的表格视图会按列宽分行显示 PID、端口、CPU 和内存，避免长进程号被省略。代理缺少时序指标时，可见行会补充实时读数。
 

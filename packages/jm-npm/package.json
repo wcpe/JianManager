@@ -1,8 +1,12 @@
 {
-  "name": "@jianmanager/jm",
+  "name": "@wcpe/jm",
   "version": "0.0.0-dev",
   "private": false,
-  "description": "JianManager 命令行客户端（jm）：经 CP HTTPS + 用户令牌管理实例与节点。",
+  "description": "JianManager 远程运维 CLI，通过面板 HTTPS 管理节点和实例。",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/wcpe/JianManager.git"
+  },
   "bin": {
     "jm": "bin/jm.js"
   },
@@ -10,17 +14,14 @@
     "bin",
     "README.md"
   ],
-  "publishConfig": {
-    "access": "public"
-  },
   "engines": {
     "node": ">=18"
   },
   "optionalDependencies": {
-    "@jianmanager/jm-linux-x64": "0.0.0-dev",
-    "@jianmanager/jm-linux-arm64": "0.0.0-dev",
-    "@jianmanager/jm-darwin-x64": "0.0.0-dev",
-    "@jianmanager/jm-darwin-arm64": "0.0.0-dev",
-    "@jianmanager/jm-win32-x64": "0.0.0-dev"
+    "@wcpe/jm-linux-x64": "0.0.0-dev",
+    "@wcpe/jm-linux-arm64": "0.0.0-dev",
+    "@wcpe/jm-darwin-x64": "0.0.0-dev",
+    "@wcpe/jm-darwin-arm64": "0.0.0-dev",
+    "@wcpe/jm-win32-x64": "0.0.0-dev"
   }
 }
