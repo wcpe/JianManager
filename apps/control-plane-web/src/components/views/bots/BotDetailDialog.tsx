@@ -1,14 +1,11 @@
-import { useState, type FormEvent } from 'react'
+import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Send } from 'lucide-react'
-import { Button } from '@jianmanager/ui/components/button'
 import {
   Dialog,
   DialogContent,
   DialogHeader,
   DialogTitle,
 } from '@jianmanager/ui/components/dialog'
-import { Input } from '@jianmanager/ui/components/input'
 import {
   ScrollableDialogBody,
   scrollableDialogContentClass,
@@ -25,82 +22,44 @@ export interface BotDetailDialogProps {
   bot?: BotInfo
   /** 实时状态（容器经 useBotEvents 取数；WS 流由容器持有）。 */
   realtime: BotRealtimeState
-  /** 发送控制台命令（容器注入 mutation）。 */
-  onSendCommand: (command: string) => Promise<void>
-  /** 发送中（禁用按钮）。 */
-  sending?: boolean
-  /** 结果回执（容器注入 toast；组件库不依赖 toast 实现）。 */
-  onNotify?: (level: 'success' | 'error', message: string) => void
+  children: ReactNode
 }
-export function BotDetailDialog({
-  botId,
-  onOpenChange,
-  bot,
-  realtime,
-  onSendCommand,
-  sending = false,
-  onNotify,
-}: BotDetailDialogProps) {
+export function BotDetailDialog({ botId, onOpenChange, bot, realtime, children }: BotDetailDialogProps) {
   const { t } = useTranslation()
-  const [command, setCommand] = useState('')
   const open = botId !== null
-
-  const status = realtime.status || bot?.status || ''
-  const behavior = realtime.behavior || bot?.behavior || ''
-  const health = realtime.health
-  const food = realtime.food
-
-  const submit = async (e: FormEvent) => {
-    e.preventDefault()
-    const text = command.trim()
-    if (!botId || !text) return
-    try {
-      await onSendCommand(text)
-      setCommand('')
-    } catch {
-      onNotify?.('error', t('bots.commandFailed'))
-    }
-  }
+  const offline = bot && ['stopped', 'disconnected', 'error'].includes(bot.status)
+  const status = offline ? bot.status : realtime.status || bot?.status || ''
+  const behavior = bot?.behavior || realtime.behavior || ''
+  const health = offline ? undefined : realtime.health
+  const food = offline ? undefined : realtime.food
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className={`${scrollableDialogContentClass} sm:max-w-2xl`}>
+      <DialogContent className={`${scrollableDialogContentClass} sm:max-w-3xl`} data-testid="bot-console">
         <DialogHeader>
           <DialogTitle>{bot ? bot.name : t('bots.detail')}</DialogTitle>
         </DialogHeader>
         <ScrollableDialogBody className="space-y-4 py-1">
-          <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
             <BotMetric label={t('bots.status')} value={status ? t(`bots.status_${status}`, status) : '—'} />
             <BotMetric label={t('bots.behavior')} value={behavior ? t(`bots.${behavior}`, behavior) : '—'} />
             <BotMetric label={t('bots.health')} value={health == null ? '—' : String(Math.round(health))} />
             <BotMetric label={t('bots.food')} value={food == null ? '—' : String(food)} />
           </div>
 
-          {realtime.position && (
+          {!offline && realtime.position && (
             <div className="rounded-lg border px-3 py-2 text-sm text-muted-foreground">
               {t('bots.position')}: {formatPosition(realtime.position)}
             </div>
           )}
 
-          <form onSubmit={submit} className="flex gap-2">
-            {/* 命令输入框原先只有 placeholder，读屏取不到名字（发送按钮也只叫「发送」）。 */}
-            <Input
-              value={command}
-              onChange={(e) => setCommand(e.target.value)}
-              placeholder={t('bots.commandPlaceholder')}
-              aria-label={t('bots.commandPlaceholder')}
-            />
-            <Button type="submit" disabled={!command.trim() || sending}>
-              <Send className="size-4" />
-              {t('bots.sendCommand')}
-            </Button>
-          </form>
+          {children}
 
           <div className="space-y-2">
             <div className="flex items-center justify-between text-sm">
               <span className="font-medium">{t('bots.realtimeEvents')}</span>
               <span className="text-xs text-muted-foreground">
-                {realtime.connected ? t('bots.streamConnected') : t('bots.streamConnecting')}
+                {offline ? t('botControl.streamEnded') : realtime.connected ? t('bots.streamConnected') : t('bots.streamConnecting')}
               </span>
             </div>
             <div className="max-h-72 overflow-auto rounded-lg border">

@@ -47,6 +47,7 @@ export const GROUP_BY_DIMS: GroupByDim[] = ['instance', 'node', 'status', 'behav
 
 /** 全局工具栏筛选条件（搜索 + 节点 + 状态），分组摘要与批量目标共用。 */
 export interface OverviewFilter {
+  kind?: BotListParams['kind']
   q?: string
   nodeId?: number
   status?: string
@@ -55,6 +56,7 @@ export interface OverviewFilter {
 /** 把工具栏筛选拼成 useBotSummary/useBots 的查询参数（剔除空值）。 */
 export function toListParams(filter: OverviewFilter): BotListParams {
   const params: BotListParams = {}
+  if (filter.kind) params.kind = filter.kind
   if (filter.q) params.q = filter.q
   if (filter.nodeId != null) params.nodeId = filter.nodeId
   if (filter.status) params.status = filter.status

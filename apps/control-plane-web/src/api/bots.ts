@@ -1,3 +1,4 @@
+import type { BotLoadLoadCounts, BotLoadProfile, BotLoadRunState } from '@/lib/bot-load/bot-load-types'
 import { useEffect, useRef, useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 // Bot 域契约已回迁应用侧（受控视图与业务页面共用）；此处原样再导出，调用点无需改动。
@@ -27,6 +28,14 @@ export interface BotStressOrchestrationSummary {
 }
 
 export interface BotStressSession {
+  name?: string
+  instanceName?: string
+  schemaVersion?: number
+  runState?: BotLoadRunState
+  loadCounts?: Partial<BotLoadLoadCounts>
+  commandSchedule?: { commands: Array<{ command: string }> }
+  loadProfile?: BotLoadProfile
+  targetBots?: number
   id: number
   uuid: string
   instanceId: number
@@ -116,6 +125,7 @@ export function useBotSummary(
 export function useBot(id: number) {
   return useQuery({
     queryKey: ['bots', id],
+    refetchInterval: BOT_REFETCH_MS,
     queryFn: async () => {
       const { data } = await api.get<BotInfo>(`/bots/${id}`)
       return data
@@ -160,6 +170,8 @@ export function useBotBatch() {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: async (payload: BotBatchRequest) => {
+      if (payload.ids && !payload.ids.length) throw new Error('Empty bot selection')
+      if (payload.filter) payload = { ...payload, filter: { ...payload.filter, kind: 'persistent' } }
       const { data } = await api.post<BotBatchResult>('/bots/batch', payload)
       return data
     },
@@ -168,9 +180,10 @@ export function useBotBatch() {
 }
 
 /** 查询 Bot 压测会话列表。 */
-export function useBotStressSessions(params?: { page?: number; pageSize?: number }) {
+export function useBotStressSessions(params?: { page?: number; pageSize?: number; q?: string; instanceId?: number; runState?: string }) {
   return useQuery({
     queryKey: ['bots', 'stress-sessions', params],
+    refetchInterval: 10000,
     queryFn: async () => {
       const { data } = await api.get<BotStressSessionListResponse>('/bots/stress-sessions', { params })
       return data
@@ -260,6 +273,7 @@ export function useBotEvents(botId: number | null): BotRealtimeState {
     const url = `${base}/bots/${botId}/events`
 
     const applyEvent = (evt: BotRealtimeEvent) => {
+      if (controller.signal.aborted) return
       setState((cur) => {
         const next: BotRealtimeState = {
           ...cur,
@@ -270,8 +284,9 @@ export function useBotEvents(botId: number | null): BotRealtimeState {
           const data = evt.data
           next.status = typeof data.status === 'string' ? data.status : next.status
           next.behavior = typeof data.behavior === 'string' ? data.behavior : next.behavior
-          next.health = typeof data.health === 'number' ? data.health : next.health
-          next.food = typeof data.food === 'number' ? data.food : next.food
+          next.health = typeof data.health === 'number' ? data.health : undefined
+          next.food = typeof data.food === 'number' ? data.food : undefined
+          next.position = undefined
           if (data.position && typeof data.position === 'object') {
             next.position = data.position as BotRealtimeState['position']
           }
@@ -329,7 +344,7 @@ export function useBotEvents(botId: number | null): BotRealtimeState {
 
     function scheduleReconnect() {
       if (controller.signal.aborted || !mounted.current) return
-      setState((cur) => ({ ...cur, connected: false }))
+      setState(cur => ({ connected: false, events: cur.events }))
       window.setTimeout(connect, 5000)
     }
 

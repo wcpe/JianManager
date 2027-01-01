@@ -698,3 +698,51 @@ func TestBotLoadStop_ReasonAsyncFailureIdempotencyAndAudit(t *testing.T) {
 		assert.Equal(t, 2, applyCalls, "一次 start + 一次 stop")
 	})
 }
+
+func TestBotLoadQuickSession(t *testing.T) {
+	db, _, worker, ctx := setupBotLoadHTTP(t, 50)
+	const base = "/api/v1/bots/stress-sessions"
+	post := func(path string, body map[string]any, want int) map[string]any {
+		t.Helper()
+		w := makeRequest(ctx.router, http.MethodPost, base+path, body, ctx.token)
+		require.Equalf(t, want, w.Code, "%s: %s", path, w.Body.String())
+		return parseJSON(t, w)
+	}
+	created := post("", map[string]any{
+		"instanceId": ctx.instanceID, "name": "Quick check", "namePrefix": "jm01", "count": 5, "behavior": "idle",
+		"config":      map[string]any{"server": "127.0.0.1", "port": 25565, "auth": "offline"},
+		"loadProfile": map[string]any{"type": "stable", "targetBots": 5, "rampUpSeconds": 10, "durationSeconds": 60},
+	}, http.StatusCreated)
+	id := uint(created["id"].(float64))
+	path := "/" + itoa(id)
+	require.EqualValues(t, 2, created["schemaVersion"])
+	post(path+"/start", nil, http.StatusConflict)
+	assertBotLoadStartHasNoRows(t, db, id)
+	for _, query := range []string{"?instanceId=-1", "?runState=unknown", "?instanceId=0"} {
+		w := makeRequest(ctx.router, http.MethodGet, base+query, nil, ctx.token)
+		require.Equal(t, http.StatusBadRequest, w.Code)
+	}
+	list := func(state string) map[string]any {
+		t.Helper()
+		w := makeRequest(ctx.router, http.MethodGet, base+"?q=Quick&instanceId="+itoa(ctx.instanceID)+"&runState="+state, nil, ctx.token)
+		require.Equal(t, http.StatusOK, w.Code)
+		res := parseJSON(t, w)
+		require.EqualValues(t, 1, res["total"])
+		row := res["items"].([]any)[0].(map[string]any)
+		require.NotEmpty(t, row["instanceName"])
+		return row
+	}
+	require.Equal(t, "pending", list("waiting")["runState"])
+	var plan map[string]any
+	for range 2 {
+		plan = post(path+"/preflight", nil, http.StatusOK)
+		require.Equalf(t, true, plan["ready"], "%v", plan["blockers"])
+		require.Equal(t, "ready", list("waiting")["runState"])
+		assertBotLoadStartHasNoRows(t, db, id)
+	}
+	post(path+"/start", map[string]any{"planToken": plan["planToken"]}, http.StatusAccepted)
+	require.EqualValues(t, 5, list("active")["count"])
+	_, calls := worker.counts()
+	require.Equal(t, 1, calls)
+	post(path+"/stop", nil, http.StatusAccepted)
+}

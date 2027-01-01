@@ -11,6 +11,7 @@ import { WIZARD_STEPS, createDefaultDraft, draftTargetBots, isPlanTokenFresh, wi
 import type { BotLoadWizardDraft, WizardStep } from '@/lib/bot-load/bot-load-draft'
 import type { BotLoadNodeCapacity, BotLoadPreflightResult, BotLoadTemplate } from '@/lib/bot-load/bot-load-types'
 import { previewBotNames, validateCommandSchedule, validateConnection, validateLoadProfile, validateThresholds } from '@/lib/bot-load/bot-load-validation'
+import { useFreshPlan } from '@/lib/bot-load/use-fresh-plan'
 import { CapacityPlan } from '@/components/views/bot-load/CapacityPlan'
 import { CommandPlanEditor } from '@/components/views/bot-load/CommandPlanEditor'
 import { LoadProfileEditor } from '@/components/views/bot-load/LoadProfileEditor'
@@ -89,7 +90,9 @@ export function BotLoadWizard({
           : undefined,
       ),
   )
-  const [preflightResult, setPreflightResult] = useState<BotLoadPreflightResult | null>(null)
+  const [lastResult, setPreflightResult] = useState<BotLoadPreflightResult | null>(null)
+  const preflightResult = lastResult?.runId === draft.runId ? lastResult : null
+  const fresh = useFreshPlan(draft.planExpiresAt)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
 
@@ -118,9 +121,10 @@ export function BotLoadWizard({
   const names = previewBotNames(draft.namePrefix, targetBots)
   const stepIndex = WIZARD_STEPS.indexOf(draft.step)
 
-  const canNext = (): boolean => {
-    if (draft.step === 'target') return draft.instanceId !== null && draft.instanceId > 0
-    if (draft.step === 'connection') {
+  const validStep = (step: WizardStep): boolean => {
+    if (step === 'target') return draft.instanceId !== null && draft.instanceId > 0
+      && (draft.executorMode === 'auto' || draft.executorNodeIds.length > 0)
+    if (step === 'connection') {
       return (
         validateConnection({
           server: draft.config.server,
@@ -130,8 +134,8 @@ export function BotLoadWizard({
         }).length === 0
       )
     }
-    if (draft.step === 'commands') return validateCommandSchedule(draft.commandSchedule).length === 0
-    if (draft.step === 'profile') {
+    if (step === 'commands') return validateCommandSchedule(draft.commandSchedule).length === 0
+    if (step === 'profile') {
       return validateLoadProfile(draft.loadProfile).length === 0 && validateThresholds(draft.thresholds).length === 0
     }
     return true
@@ -168,6 +172,8 @@ export function BotLoadWizard({
   }
 
   const runPreflight = async () => {
+    dispatch({ type: 'invalidatePlan' })
+    setPreflightResult(null)
     setError('')
     setBusy(true)
     try {
@@ -232,15 +238,15 @@ export function BotLoadWizard({
     }
   }
 
-  const canStart = !!draft.planToken && isPlanTokenFresh(draft.planExpiresAt) && !!preflightResult?.ready && !busy
+  const canStart = !!draft.planToken && fresh && !!preflightResult?.ready && !busy
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={open => { if (!busy) onOpenChange(open) }}>
       <DialogContent className={`${scrollableDialogContentClass} sm:max-w-3xl`}>
         <DialogHeader>
           <DialogTitle>{t('botsLoad.wizardTitle')}</DialogTitle>
         </DialogHeader>
-        <ScrollableDialogBody className="space-y-4 py-1">
+        <ScrollableDialogBody className="space-y-4 py-1" inert={busy}>
           <nav aria-label={t('botsLoad.wizardSteps')} className="flex flex-wrap gap-1">
             {WIZARD_STEPS.map((s, i) => (
               <Button
@@ -256,6 +262,7 @@ export function BotLoadWizard({
                     : 'text-muted-foreground hover:bg-accent/60 hover:text-foreground',
                 )}
                 aria-current={draft.step === s ? 'step' : undefined}
+                disabled={busy || !WIZARD_STEPS.slice(0, i).every(validStep)}
                 onClick={() => go(s)}
               >
                 {i + 1}. {t(`botsLoad.step_${s}`)}
@@ -263,6 +270,7 @@ export function BotLoadWizard({
             ))}
           </nav>
 
+          {draft.planToken && !fresh && <p role="alert" className="text-sm text-destructive">{t('botsLoad.needFreshPreflight')}</p>}
           {error && <div className="rounded bg-destructive/10 p-2 text-sm text-destructive">{error}</div>}
 
           {draft.step === 'target' && (
@@ -437,7 +445,7 @@ export function BotLoadWizard({
                 nodes={nodes?.items ?? preflightResult?.nodeCapacities}
                 totalCapacity={nodes?.totalCapacity}
                 availableCapacity={preflightResult?.totalAvailable ?? nodes?.availableCapacity}
-                preflight={preflightResult}
+                preflight={preflightResult?.ready && !fresh ? null : preflightResult}
                 selectedNodeIds={draft.executorNodeIds}
                 onToggleNode={toggleNode}
                 executorMode={draft.executorMode}
@@ -455,7 +463,7 @@ export function BotLoadWizard({
           )}
         </ScrollableDialogBody>
         <DialogFooter className="gap-2">
-          <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+          <Button type="button" variant="outline" disabled={busy} onClick={() => onOpenChange(false)}>
             {t('common.cancel')}
           </Button>
           {stepIndex > 0 && (
@@ -464,7 +472,7 @@ export function BotLoadWizard({
             </Button>
           )}
           {stepIndex < WIZARD_STEPS.length - 1 && (
-            <Button type="button" onClick={next} disabled={!canNext() || busy}>
+            <Button type="button" onClick={next} disabled={!validStep(draft.step) || busy}>
               {t('botsLoad.nextStep')}
             </Button>
           )}

@@ -27,6 +27,7 @@ func TestProfileFor_BuiltinProfiles(t *testing.T) {
 	proxy := ProfileFor(model.InstanceTypeMinecraftJava, model.InstanceRoleProxy)
 	assert.False(t, proxy.MCSemantics)
 	assert.Contains(t, proxy.Capabilities, model.CapBCTopology)
+	assert.Contains(t, proxy.Capabilities, model.CapBot)
 	assert.Contains(t, proxy.Capabilities, model.CapProcess)
 	assert.NotContains(t, proxy.Capabilities, model.CapMetrics, "代理无世界/TPS，故无 metrics")
 	assert.NotContains(t, proxy.Capabilities, model.CapBusiness, "代理无业务/世界 Tab")

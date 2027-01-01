@@ -1,15 +1,21 @@
+import { useBotPresence } from '@/lib/bot-load/use-bot-presence'
+import { useBotEntry } from '@/lib/bot-load/use-bot-entry'
 // 分组总览的展示件已回迁应用侧（迁包已撤销）：分组操作区、分组行与成员窥视在包内；
 // 本层保留取数（概览 summary / 窥视 bots / 批量 mutation）、路由跳转与提示。
 import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { useNavigate } from 'react-router'
+import { useNavigate, useSearchParams } from 'react-router'
 import { toast } from 'sonner'
-import { useBots, useBot, useBotEvents, useBotSummary, useBotBatch, useCreateBot, useCreateBotStressSession, useSendBotCommand, type BotBatchAction, type BotListParams, type BotSummaryGroup } from '@/api/bots'
+import { useBots, useBotSummary, useBotBatch, useCreateBot, useCreateBotStressSession, type BotBatchAction, type BotListParams, type BotSummaryGroup } from '@/api/bots'
+import { parseBotConfig, suggestBotServer } from '@/lib/bots/bot-list'
 import { useNodes } from '@/api/nodes'
 import { useDebounced } from '@/lib/hooks/use-debounced'
-import { useTabParam } from '@/lib/hooks/use-tab-param'
-import { BOTS_TABS } from '@/lib/bot-load/bot-load-url-state'
-import type { BotsTab } from '@/lib/bot-load/bot-load-url-state'
+import { parseBotsTab } from '@/lib/bot-load/bot-load-url-state'
+import { useNarrowWorkspace } from '@/lib/hooks/use-narrow-workspace'
+import { usePermissionsStore } from '@/stores/permissions'
+import { QuickLoadButton } from '@/components/bot-load/QuickLoadDialog'
+import { ActiveRuns } from '@/components/bot-load/RunActions'
+import DangerConfirm from '@/components/views/common/DangerConfirm'
 import BotLoadSessionsTab from '@/pages/bots/BotLoadSessionsTab'
 import BotLoadTemplatesTab from '@/pages/bots/BotLoadTemplatesTab'
 import BotLoadWizard from '@/components/bot-load/BotLoadWizard'
@@ -22,36 +28,15 @@ import { BotBatchBar } from '@/components/views/bots/BotBatchBar'
 import { BotGroupOverview } from '@/components/views/bots/BotGroupOverview'
 import { BOT_PEEK_PAGE_SIZE, BotGroupActions, BotGroupPeek, BotGroupRow } from '@/components/views/bots/BotGroupPartsView'
 import { BotStressSessionDialog } from '@/components/views/bots/BotStressSessionDialog'
-import { BotDetailDialog as BotDetailDialogView } from '@/components/views/bots/BotDetailDialog'
+import { BotConsole, SelectionControls } from '@/components/bots/BotControls'
+import { batchReceipt, managed } from '@/lib/bots/bot-control'
 import { BotWorktableCard } from '@/components/views/console/ConsoleLeafParts'
 import type { ViewMode } from '@jianmanager/ui/components/view-toggle'
-import { Plus } from 'lucide-react'
+import { Plus, Terminal, FileCode2 } from 'lucide-react'
 import { Button } from '@jianmanager/ui/components/button'
 import { PageHeader, PageShell } from '@jianmanager/ui/components/layout'
 import { InstancePicker } from '@/components/instances/InstancePicker'
 import CreateBotDialogView from '@/components/views/instances/CreateBotDialog'
-
-/** 
- * Bot 详情弹窗的取数接线层：视图已入包，此处注入元数据、实时流与命令下发。
- */
-function BotDetailDialog({ botId, onOpenChange }: { botId: number | null; onOpenChange: (open: boolean) => void }) {
-  const { data: bot } = useBot(botId ?? 0)
-  const realtime = useBotEvents(botId)
-  const sendCommand = useSendBotCommand()
-  return (
-    <BotDetailDialogView
-      botId={botId}
-      onOpenChange={onOpenChange}
-      bot={bot}
-      realtime={realtime}
-      onSendCommand={async (command) => {
-        await sendCommand.mutateAsync({ id: botId ?? 0, command })
-      }}
-      sending={sendCommand.isPending}
-      onNotify={(level, message) => (level === 'success' ? toast.success(message) : toast.error(message))}
-    />
-  )
-}
 
 /** 
  * 分组窥视的取数接线层：展示件已入包，此处只做参数展开、页码状态与成员取数。
@@ -61,53 +46,72 @@ function BotDetailDialog({ botId, onOpenChange }: { botId: number | null; onOpen
  * 「各窥视件自持页码」的行为一致。
  */
 function BotGroupPeekContainer({ params, onOpenBot }: { params: BotListParams; onOpenBot: (id: number) => void }) {
+  const { t } = useTranslation()
+  const canManage = usePermissionsStore(s => s.hasPerm('bot.manage'))
   const [page, setPage] = useState(1)
+  const [ids, setIds] = useState<number[]>([])
+  const [showBatch, setShowBatch] = useState(false)
   const { data, isLoading } = useBots({ ...params, page, pageSize: BOT_PEEK_PAGE_SIZE })
+  const presence = useBotPresence(!!data?.items.some(bot => bot.status === 'connected' || bot.status === 'connecting'))
+  const selected = data?.items.filter(bot => !managed(bot) && ids.includes(bot.id)) ?? []
   return (
+    <>
+    {canManage && selected.length > 0 && <div className="flex flex-wrap items-center justify-between gap-2 px-4 pt-3">
+      <span className="text-xs">{t('bots.batchScopeSelected', { count: selected.length })}</span>
+      <Button size="sm" onClick={() => setShowBatch(true)}>{t('botControl.batch')}</Button>
+      {showBatch && <SelectionControls bots={selected} onClose={() => setShowBatch(false)} />}
+    </div>}
     <BotGroupPeek
-      items={data?.items}
+      selected={ids}
+      onToggle={canManage ? id => setIds(old => old.includes(id) ? old.filter(x => x !== id) : [...old, id]) : undefined}
+      items={data?.items.map(bot => ({ ...bot, location: presence({ ...bot, username: parseBotConfig(bot.config)?.username }) }))}
       total={data?.total}
       isLoading={isLoading}
       page={page}
-      onPage={setPage}
+      onPage={n => { setPage(n); setIds([]); setShowBatch(false) }}
       onOpenBot={onOpenBot}
     />
+    </>
   )
 }
 
 /** 
  * 全局 Bot 管理页。
  * URL 可寻址 tab：fleet / sessions / templates；旧链接默认 fleet。
- * 舰队 tab 保持聚合优先、永不全量铺开；会话与模板由承接，详情页由。
+ * 舰队 tab 保持聚合优先、永不全量铺开。
  */
 export default function BotsPage() {
   const { t } = useTranslation()
-  const [tab, setTab] = useTabParam<BotsTab>('tab', 'fleet', BOTS_TABS)
+  const [params, setParams] = useSearchParams()
+  const tab = parseBotsTab(params.get('tab'))
+  const navigate = useNavigate()
+  const canManage = usePermissionsStore(s => s.hasPerm('bot.manage'))
   const [showWizard, setShowWizard] = useState(false)
-
+  const [showCreate, setShowCreate] = useState(false)
+  const [showStress, setShowStress] = useState(false)
+  const createStressSession = useCreateBotStressSession()
   return (
-    // 全量对齐：外壳与页头改用布局层原语。原为裸 <div> + 手写页头，且无 data-page。
-    // 「创建运行」按钮按 tab 条件显示（仅 sessions/templates 下有意义）——PageHeader 的
-    // actions 对 falsy 会短路，故该条件可原样保留。
     <PageShell data-page="bots">
-      <PageHeader
-        title={t('bots.title')}
-        description={t('bots.subtitle')}
-        actions={
-          (tab === 'sessions' || tab === 'templates') && (
-            <Button variant="outline" onClick={() => setShowWizard(true)}>
-              {t('botsLoad.createRun')}
-            </Button>
-          )
-        }
-      />
-
-      <Tabs value={tab} onValueChange={setTab} className="w-full">
-        <TabsList className="mb-4">
-          <TabsTrigger value="fleet">{t('botsLoad.tabFleet')}</TabsTrigger>
-          <TabsTrigger value="sessions">{t('botsLoad.tabSessions')}</TabsTrigger>
-          <TabsTrigger value="templates">{t('botsLoad.tabTemplates')}</TabsTrigger>
-        </TabsList>
+      <PageHeader title={t('bots.title')} actions={canManage && (
+        <div className="flex flex-wrap items-center gap-2">
+          {tab === 'fleet' && <Button variant="outline" onClick={() => setShowCreate(true)}>
+            <Plus className="size-4" />{t('bots.createBot')}
+          </Button>}
+          <QuickLoadButton onStarted={id => navigate('/bots/sessions/' + id + '?tab=overview')} />
+        </div>
+      )} />
+      <Tabs value={tab} onValueChange={value => setParams({ tab: value })} className="min-w-0">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <TabsList className="max-sm:w-full">
+            <TabsTrigger value="fleet">{t('botsLoad.tabFleet')}</TabsTrigger>
+            <TabsTrigger value="sessions">{t('botsLoad.tabSessions')}</TabsTrigger>
+            <TabsTrigger value="templates">{t('botsLoad.tabTemplates')}</TabsTrigger>
+          </TabsList>
+          {canManage && <div className="flex items-center gap-1">
+            <Button size="sm" variant="ghost" onClick={() => setShowWizard(true)}><Terminal className="size-4" />{t('botOps.commands')}</Button>
+            <Button size="sm" variant="ghost" onClick={() => setShowStress(true)}><FileCode2 className="size-4" />{t('botOps.yaml')}</Button>
+          </div>}
+        </div>
         <TabsContent value="fleet">
           <BotFleetTab />
         </TabsContent>
@@ -119,6 +123,17 @@ export default function BotsPage() {
         </TabsContent>
       </Tabs>
 
+      {showCreate && <CreateBotDialogContainer open onOpenChange={setShowCreate} />}
+      <BotStressSessionDialog
+        open={showStress}
+        onOpenChange={setShowStress}
+        onCreate={async (body) => {
+          const run = await createStressSession.mutateAsync(body)
+          setParams({ tab: 'sessions', q: '#' + run.id })
+        }}
+        submitting={createStressSession.isPending}
+        renderInstancePicker={(args) => <InstancePicker {...args} />}
+      />
       <BotLoadWizard open={showWizard} onOpenChange={setShowWizard} />
     </PageShell>
   )
@@ -130,10 +145,12 @@ export default function BotsPage() {
  */
 function BotFleetTab() {
   const { t } = useTranslation()
-  // 分组操作区的「在控制台打开」要跳实例深链（原在 GroupActions 内取 navigate，视图入包后上提到容器）。
   const navigate = useNavigate()
-  const [showCreate, setShowCreate] = useState(false)
-  const [showStress, setShowStress] = useState(false)
+  const narrow = useNarrowWorkspace()
+  const canManage = usePermissionsStore(s => s.hasPerm('bot.manage'))
+  const [kind, setKind] = useState<BotListParams['kind']>('persistent')
+  const groupWrites = canManage && kind === 'persistent'
+  const [confirm, setConfirm] = useState<{ group: BotSummaryGroup; action: 'stop' | 'delete' }>()
   const [search, setSearch] = useState('')
   const [nodeId, setNodeId] = useState<number | null>(null)
   const [status, setStatus] = useState<string>('')
@@ -145,22 +162,21 @@ function BotFleetTab() {
   const { data: nodes } = useNodes()
   // 分组总览的批量与门禁（原在 GroupOverview 内，视图入包后上提到容器）。
   const batch = useBotBatch()
-  // 压测会话创建（原在 StressSessionDialog 内，视图入包后上提到容器）。
-  const createStressSession = useCreateBotStressSession()
 
   const debouncedSearch = useDebounced(search, 300)
   const filter: OverviewFilter = useMemo(
     () => ({
+      kind,
       q: debouncedSearch.trim() || undefined,
       nodeId: nodeId ?? undefined,
       status: status || undefined,
     }),
-    [debouncedSearch, nodeId, status],
+    [kind, debouncedSearch, nodeId, status],
   )
   const baseParams = useMemo(() => toListParams(filter), [filter])
 
-  // 全局概览：无 groupBy → total + byStatus（受工具栏筛选影响，便于「筛选后看分布」）
-  const globalSummary = useBotSummary(baseParams)
+  // 状态按钮保留其余状态的总数，切换筛选时仍能比较。
+  const globalSummary = useBotSummary({ ...baseParams, status: undefined })
   // 分布计数 + 实例/节点维度总览（实例/节点两路恒定要用：舰队分布条与两种分组维度）
   const instanceSummary = useBotSummary({ ...baseParams, groupBy: 'instance' })
   const nodeSummary = useBotSummary({ ...baseParams, groupBy: 'node' })
@@ -188,45 +204,60 @@ function BotFleetTab() {
    * 单组批量下发：目标 = 该组筛选，结果经 toast 回执（mutation 与提示都留在应用侧）。
    * 与原页一致：成功回执带成功/失败计数，失败只报动作失败。
    */
-  const runGroupBatch = (group: BotSummaryGroup, action: BotBatchAction, behavior?: string) =>
+  const runGroupBatch = (group: BotSummaryGroup, action: BotBatchAction, behavior?: string, target?: string) =>
     batch.mutate(
-      { action, filter: groupFilter(groupBy, group, filter), behavior },
+      { action, filter: groupFilter(groupBy, group, filter), behavior, target },
       {
-        onSuccess: (res) =>
-          toast.success(t('bots.batchDone', { succeeded: res.succeeded, failed: res.failed })),
+        onSuccess: res => {
+          const receipt = batchReceipt(t, res, group.total)
+          if (receipt.ok) toast.success(receipt.message)
+          else toast.error(receipt.message)
+        },
         onError: () => toast.error(t('bots.batchFailed')),
       },
     )
 
   /** 分组操作区（卡片与行共用）：在控制台打开（仅实例维度）+ 单组批量菜单。 */
   const renderGroupActions = (group: BotSummaryGroup) => (
-    <BotGroupActions
-      groupBy={groupBy}
-      onOpenInConsole={() => navigate(`/instances/${group.key}`)}
-      pending={batch.isPending}
-      onRunBatch={(action, behavior) => runGroupBatch(group, action, behavior)}
-    />
+    <>
+      {canManage && kind !== 'temporary' && groupBy === 'instance' && Number(group.key) > 0 && (
+        <QuickLoadButton group instanceId={Number(group.key)} onStarted={id => navigate('/bots/sessions/' + id + '?tab=overview')} />
+      )}
+      <BotGroupActions
+        groupBy={groupBy}
+        canManage={groupWrites}
+        onOpenInConsole={() => navigate('/instances/' + group.key + (narrow ? '?tab=bot' : '?tab=terminal&side=bot'))}
+        pending={batch.isPending}
+        onRunBatch={(action, behavior, target) => {
+          if (action === 'stop' || action === 'delete') setConfirm({ group, action })
+          else runGroupBatch(group, action, behavior, target)
+        }}
+      />
+    </>
   )
 
   return (
     <div>
-      <div className="mb-3 flex justify-end gap-2">
-        <Button variant="outline" onClick={() => setShowStress(true)}>
-          {t('bots.stressTest')}
-        </Button>
-        <Button onClick={() => setShowCreate(true)}>
-          <Plus className="size-4" /> {t('bots.createBot')}
-        </Button>
+      <div className="mb-4 space-y-3">
+        <ActiveRuns />
+        <SummaryCards
+          status={status}
+          onStatus={setStatus}
+          counts={counts}
+          dist={dist}
+          loading={globalSummary.isLoading}
+          fleetTotal={fleetTotal}
+          byStatus={byStatus}
+        />
       </div>
-
-      <SummaryCards
-        counts={counts}
-        dist={dist}
-        loading={globalSummary.isLoading}
-        fleetTotal={fleetTotal}
-        byStatus={byStatus}
-      />
-
+      <div className="mb-2 flex flex-wrap gap-1">
+        {(['persistent', 'temporary', 'all'] as const).map(value => (
+          <Button key={value} size="sm" variant={(kind || 'all') === value ? 'secondary' : 'ghost'}
+            aria-pressed={(kind || 'all') === value} onClick={() => setKind(value === 'all' ? undefined : value)}>
+            {t('botControl.' + value)}
+          </Button>
+        ))}
+      </div>
       <BotToolbar
         search={search}
         onSearch={setSearch}
@@ -241,15 +272,19 @@ function BotFleetTab() {
         nodes={nodes}
       />
 
-      {/* key=groupBy：维度切换时重挂 BotGroupOverview，自然复位其展开/选择状态（避免 effect 内 setState） */}
+      {activeSummary.isError && <Button variant="outline" onClick={() => void activeSummary.refetch()}>{t('botOps.fleetError')} · {t('common.refresh')}</Button>}
+      {confirm && <DangerConfirm open title={t(confirm.action === 'stop' ? 'bots.batchStopConfirm' : 'bots.batchDeleteConfirm', { count: confirm.group.total })}
+        description={confirm.group.label || confirm.group.key} confirmLabel={t(confirm.action === 'stop' ? 'bots.stop' : 'bots.delete')}
+        scope="group" pending={batch.isPending} onCancel={() => setConfirm(undefined)}
+        onConfirm={() => { runGroupBatch(confirm.group, confirm.action); setConfirm(undefined) }} />}
       <BotGroupOverview
-        key={groupBy}
+        key={JSON.stringify([groupBy, baseParams])}
         groupBy={groupBy}
         groups={groups}
         loading={activeSummary.isLoading}
         view={view}
         renderBatchBar={({ selectedGroups, onClear }) => (
-          <BotBatchBar
+          groupWrites && <BotBatchBar
             groupBy={groupBy}
             groups={selectedGroups}
             baseFilter={filter}
@@ -261,6 +296,7 @@ function BotFleetTab() {
         )}
         renderCard={({ group, checked, onCheck, expanded, onToggleExpand }) => (
           <BotWorktableCard
+            selectable={groupWrites}
             groupBy={groupBy}
             group={group}
             checked={checked}
@@ -274,6 +310,7 @@ function BotFleetTab() {
         )}
         renderRow={({ group, checked, onCheck, expanded, onToggleExpand }) => (
           <BotGroupRow
+            selectable={groupWrites}
             group={group}
             checked={checked}
             onCheck={onCheck}
@@ -288,17 +325,7 @@ function BotFleetTab() {
         )}
       />
 
-      <CreateBotDialogContainer open={showCreate} onOpenChange={setShowCreate} />
-      <BotStressSessionDialog
-        open={showStress}
-        onOpenChange={setShowStress}
-        onCreate={async (body) => {
-          await createStressSession.mutateAsync(body)
-        }}
-        submitting={createStressSession.isPending}
-        renderInstancePicker={(args) => <InstancePicker {...args} />}
-      />
-      <BotDetailDialog botId={detailBotId} onOpenChange={(open) => { if (!open) setDetailBotId(null) }} />
+      {detailBotId && <BotConsole key={detailBotId} id={detailBotId} onClose={() => setDetailBotId(null)} />}
     </div>
   )
 }
@@ -308,24 +335,24 @@ function CreateBotDialogContainer({ open, onOpenChange }: { open: boolean; onOpe
   const { t } = useTranslation()
   const create = useCreateBot()
   const [instanceId, setInstanceId] = useState<number | null>(null)
-  const [suggestedServer, setSuggestedServer] = useState('')
-  const [suggestedPort, setSuggestedPort] = useState(25565)
+  const [target, setTarget] = useState<{ nodeId?: number; serverPort?: number }>()
+  const { data: nodes } = useNodes()
+  const entry = useBotEntry(instanceId, open)
+  const suggested = suggestBotServer(nodes?.find(node => node.id === target?.nodeId), target?.serverPort)
 
   return (
     <CreateBotDialogView
+      entry={entry}
       open={open}
       onOpenChange={onOpenChange}
-      suggestedServer={suggestedServer}
-      suggestedPort={suggestedPort}
+      suggestedServer={instanceId ? suggested.server : ''}
+      suggestedPort={suggested.port}
       creating={create.isPending}
       instanceId={instanceId}
       instanceSelected={instanceId !== null}
       onInstancePick={(id, inst) => {
         setInstanceId(id)
-        if (inst) {
-          setSuggestedServer('127.0.0.1')
-          setSuggestedPort(inst.serverPort && inst.serverPort > 0 ? inst.serverPort : 25565)
-        }
+        setTarget(inst)
       }}
       renderInstancePicker={(args) => (
         <InstancePicker {...args} enabled={open} placeholder={t('bots.selectInstance')} />
@@ -335,7 +362,11 @@ function CreateBotDialogContainer({ open, onOpenChange }: { open: boolean; onOpe
           const bot = await create.mutateAsync({
             instanceId: instanceId ?? 0,
             name: payload.name,
-            config: { server: payload.server, port: payload.port, auth: payload.auth },
+            target: payload.target,
+            config: {
+              server: payload.server, port: payload.port, auth: payload.auth,
+              version: payload.version, proxyId: payload.proxyId, proxyAlias: payload.proxyAlias,
+            },
             behavior: payload.behavior,
           })
           // 创建记录成功 ≠ Bot 起来了：后端可能返回 201 但 status=error（Worker 离线、

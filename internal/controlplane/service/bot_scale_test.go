@@ -246,7 +246,9 @@ func TestBotServiceUpdateBehaviorSeparatesFleetLedger(t *testing.T) {
 	require.NoError(t, db.First(&loadedLegacy, legacy.ID).Error)
 	require.Equal(t, "follow", loadedLegacy.Behavior)
 
-	require.NoError(t, svc.SendCommand(fleetBatch.ID, "/say hello"))
+	require.ErrorIs(t, svc.SendCommand(fleetBatch.ID, "/say hello"), ErrBotFleetManaged)
+	require.Empty(t, worker.commandCalls)
+	require.NoError(t, svc.SendCommand(legacy.ID, "/say hello"))
 	require.Len(t, worker.commandCalls, 1)
 	require.Len(t, worker.setBehaviorCalls, 1)
 }
@@ -404,4 +406,40 @@ func TestBotScaleOrphanReconcileOnWorkerReconnect(t *testing.T) {
 	require.NoError(t, err)
 	require.Zero(t, summary.ByStatus["connecting"])
 	require.EqualValues(t, 1, summary.ByStatus["disconnected"])
+}
+
+func TestBotIndependentControlRejectsManagedTargets(t *testing.T) {
+	db := newBotScaleDB(t)
+	pool := cpgrpc.NewClientPool()
+	svc := NewBotService(db, pool)
+	node := createBotScaleNode(t, db, "test", "node")
+	inst := createBotScaleInstance(t, db, node.ID, "hub", 25565)
+	worker := &fakeBotScaleWorker{setBehaviorSuccess: true}
+	pool.SetWorkerClientForTest(node.UUID, worker)
+	independent := createBotScaleBot(t, db, inst.ID, "solo", model.BotStatusStopped, "idle")
+	for _, field := range []string{"stress_session_id", "load_batch_id"} {
+		managed := createBotScaleBot(t, db, inst.ID, field, model.BotStatusConnected, "roam")
+		require.NoError(t, db.Model(&managed).Update(field, 12).Error)
+		require.ErrorIs(t, svc.SendCommand(managed.ID, "/list"), ErrBotFleetManaged)
+		require.ErrorIs(t, svc.Delete(managed.ID), ErrBotFleetManaged)
+		for _, a := range []BotBatchAction{BotBatchStart, BotBatchStop, BotBatchDelete, BotBatchSetBehavior} {
+			r, err := svc.Batch(BotBatchRequest{Action: a, IDs: []uint{managed.ID, independent.ID}, Behavior: "idle"}, nil, false)
+			require.NoError(t, err)
+			require.Equal(t, 1, r.Failed)
+			require.Equal(t, BotFleetManagedErrorCode, r.Errors[0].ErrorCode)
+			require.Equal(t, managed.ID, r.Errors[0].BotID)
+			if a == BotBatchStart {
+				require.Equal(t, 1, r.Succeeded)
+			}
+			if a == BotBatchDelete {
+				independent = createBotScaleBot(t, db, inst.ID, "next_"+field, model.BotStatusStopped, "idle")
+			}
+		}
+		var after model.Bot
+		require.NoError(t, db.First(&after, managed.ID).Error)
+		require.Equal(t, model.BotStatusConnected, after.Status)
+		require.Equal(t, "roam", after.Behavior)
+	}
+	require.Empty(t, worker.commandCalls)
+	require.Len(t, worker.createBotCalls, 2)
 }

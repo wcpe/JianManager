@@ -41,6 +41,10 @@ test.describe('Bot 规模化后端 API（mock 模式真浏览器）', () => {
 
     await survival.getByRole('combobox').click()
     await page.getByText('设为跟随', { exact: true }).click()
+    const target = page.getByRole('dialog')
+    await expect(target.getByRole('button', { name: '保存' })).toBeDisabled()
+    await target.getByLabel('跟随目标').fill('Steve')
+    await target.getByRole('button', { name: '保存' }).click()
     await expect(page.getByText('成功 2 · 失败 0')).toBeVisible()
     await expect(survival.getByText('GuardBot')).toBeVisible()
     await page.screenshot({ path: path.join(artifactsDir, 'fleet-scale-batch-result.png'), fullPage: true })

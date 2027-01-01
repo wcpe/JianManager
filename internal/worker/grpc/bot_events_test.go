@@ -68,3 +68,12 @@ func TestBotWorkerEventToProtoForwardsErrors(t *testing.T) {
 		t.Fatalf("错误 data 不是 JSON: %s", got[0].Data)
 	}
 }
+
+func TestBotWorkerEventToProtoIncludesConnectedZeroMetrics(t *testing.T) {
+	data := botStateEventData(&bot.BotState{ID: "b", Status: "connected"})
+	for _, key := range []string{"food", "health"} {
+		if _, present := data[key]; !present {
+			t.Fatalf("missing connected %s", key)
+		}
+	}
+}

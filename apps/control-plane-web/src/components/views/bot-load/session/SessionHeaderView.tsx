@@ -100,7 +100,7 @@ export function SessionHeaderView({
                 {t('botLoad.backToBots')}
               </span>
             ),
-            to: '/bots',
+            to: '/bots?tab=sessions',
           },
           {
             label: `${t('botLoad.stream')}: ${t(`botLoad.streamStatus.${streamStatus}`, streamStatus)}`,

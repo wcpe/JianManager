@@ -55,6 +55,7 @@ import (
 	"github.com/wcpe/JianManager/internal/worker/tunnel"
 	"github.com/wcpe/JianManager/internal/worker/worldbackup"
 	"github.com/wcpe/JianManager/internal/worker/ws"
+	"github.com/wcpe/JianManager/proto/botgamepb"
 	"github.com/wcpe/JianManager/proto/workerpb"
 )
 
@@ -1511,6 +1512,7 @@ func runWorker(ctx context.Context, shutdown context.CancelFunc) error {
 			reg = workerServer.ManagedRegistrar(reg)
 		}
 		workerpb.RegisterWorkerServiceServer(reg, workerServer)
+		botgamepb.RegisterBotGameServiceServer(reg, wgrpc.NewBotGameServer(workerServer))
 		workerpb.RegisterSafeLifecycleServiceServer(reg, wgrpc.NewSafeLifecycleServer(workerServer))
 		workerpb.RegisterArtifactCacheServiceServer(reg, wgrpc.NewArtifactCacheReceiver(artifactCache))
 	}, dialer)

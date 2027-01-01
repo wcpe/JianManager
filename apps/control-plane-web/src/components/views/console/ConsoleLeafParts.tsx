@@ -66,6 +66,7 @@ function dimVisual(dim: GroupByDim): { icon: typeof Bot; tone: Tone } {
 }
 
 export interface BotWorktableCardProps {
+  selectable?: boolean
   groupBy: GroupByDim
   group: BotSummaryGroup
   checked: boolean
@@ -84,6 +85,7 @@ export interface BotWorktableCardProps {
  * 健康条对 status 维度卡（单一状态）天然单色；其余维度用分组 online/total 两段。
  */
 export function BotWorktableCard({
+  selectable = true,
   groupBy,
   group,
   checked,
@@ -101,7 +103,7 @@ export function BotWorktableCard({
     <Card className="py-0 transition-[box-shadow] duration-300 ease-ios hover:shadow-lift">
       <div className="flex flex-col gap-3 p-4">
         <div className="flex items-center gap-3">
-          <Checkbox checked={checked} onCheckedChange={onCheck} aria-label={t('bots.select')} />
+          {selectable && <Checkbox checked={checked} onCheckedChange={onCheck} aria-label={t('bots.select')} />}
           <span className={cn('flex size-9 shrink-0 items-center justify-center rounded-xl', toneChipClass(tone))}>
             <Icon className="size-5" />
           </span>
@@ -111,6 +113,7 @@ export function BotWorktableCard({
               variant="invisible"
               size="auto"
               // 分组标题即折叠开关：视觉上是一行文字，无按钮外壳
+              aria-expanded={expanded}
               onClick={onToggleExpand}
               className="flex max-w-full items-center justify-start gap-1 text-left text-sm font-semibold hover:text-primary"
               title={group.label || group.key}
@@ -133,7 +136,7 @@ export function BotWorktableCard({
 
         <BotHealthBar total={group.total} online={group.online} />
 
-        <div className="flex items-center justify-end gap-1 border-t pt-3">{actions}</div>
+        <div className="flex flex-wrap items-center justify-between gap-1 border-t pt-3">{actions}</div>
       </div>
       {expanded && children && <div className="border-t bg-muted/30">{children}</div>}
     </Card>

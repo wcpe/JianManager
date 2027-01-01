@@ -48,16 +48,18 @@ type BotFilter struct {
 
 // BotFilterIn 批量请求体中的筛选 DTO（JSON 可绑定），经 ToFilter 转为内部 BotFilter。
 type BotFilterIn struct {
-	InstanceID *uint   `json:"instanceId"`
-	NodeID     *uint   `json:"nodeId"`
-	Status     *string `json:"status"`
-	Behavior   *string `json:"behavior"`
-	Keyword    string  `json:"q"`
+	Kind       *model.BotKind `json:"kind"`
+	InstanceID *uint          `json:"instanceId"`
+	NodeID     *uint          `json:"nodeId"`
+	Status     *string        `json:"status"`
+	Behavior   *string        `json:"behavior"`
+	Keyword    string         `json:"q"`
 }
 
 // ToFilter 将请求 DTO 转为内部筛选条件。
 func (in BotFilterIn) ToFilter() BotFilter {
 	f := BotFilter{
+		Kind:       in.Kind,
 		InstanceID: in.InstanceID,
 		NodeID:     in.NodeID,
 		Behavior:   in.Behavior,
@@ -128,11 +130,12 @@ const (
 
 // BotBatchRequest 批量操作请求。目标由 IDs 或 Filter 二选一指定。
 type BotBatchRequest struct {
-	Action   BotBatchAction
-	IDs      []uint
-	Filter   *BotFilter
-	Behavior string
-	Target   *string // nil 保留每个 Bot 自己的目标，空字符串显式清空。
+	programID string // 仅由独立 Bot 自动化执行器传递。
+	Action    BotBatchAction
+	IDs       []uint
+	Filter    *BotFilter
+	Behavior  string
+	Target    *string // nil 保留每个 Bot 自己的目标，空字符串显式清空。
 	// AllowFleetOwned 表示这次批量操作由 **Fleet 场景自己**发起（如压测会话 Stop），
 	// 允许处理 load_batch_id / stress_session_id 归属的 Bot。
 	//
@@ -544,8 +547,14 @@ func (s *BotService) Batch(req BotBatchRequest, scopeIDs []uint, scope bool) (*B
 	// 但「委托失败不阻塞账本变更」是既有契约（Worker 失联的幽灵 Bot 必须还能从库里清掉），
 	// 所以这里只把**确定性拒绝**的剔除，网络/未连接等失败仍按原语义处理。
 	batchTargets := bots
-	if !req.AllowFleetOwned && (req.Action == BotBatchStop || req.Action == BotBatchDelete || req.Action == BotBatchSetBehavior) {
+	if !req.AllowFleetOwned {
 		kept := make([]model.Bot, 0, len(bots))
+		var held []uint
+		defer func() {
+			for _, id := range held {
+				s.gameOwners.CompareAndDelete(id, "batch")
+			}
+		}()
 		for i := range bots {
 			if isFleetOwnedBot(&bots[i]) {
 				result.Failed++
@@ -556,6 +565,17 @@ func (s *BotService) Batch(req BotBatchRequest, scopeIDs []uint, scope bool) (*B
 				}
 				continue
 			}
+			id := bots[i].ID
+			owner, busy := s.gameOwners.LoadOrStore(id, "batch")
+			if !busy {
+				held = append(held, id)
+			} else if req.programID == "" || owner != req.programID {
+				result.Failed++
+				if len(result.Errors) < maxBatchErrors {
+					result.Errors = append(result.Errors, BotBatchError{BotID: id, ErrorCode: "BOT_BUSY", Error: ErrGameBusy.Error()})
+				}
+				continue
+			}
 			kept = append(kept, bots[i])
 		}
 		batchTargets = kept
@@ -563,7 +583,9 @@ func (s *BotService) Batch(req BotBatchRequest, scopeIDs []uint, scope bool) (*B
 
 	// set-behavior 必须在 Worker 成功后再落库；其他动作保持既有账本语义（见上）。
 	if req.Action != BotBatchSetBehavior && len(batchTargets) > 0 {
-		s.applyBatchDBChange(req, batchTargets)
+		if err := s.applyBatchDBChange(req, batchTargets); err != nil {
+			return nil, err
+		}
 	}
 
 	// 有界并发委托，按 Bot 各自所属节点路由
@@ -631,7 +653,7 @@ func botBatchErrorCode(err error) string {
 }
 
 // applyBatchDBChange 应用批量停止和删除的数据库变更。
-func (s *BotService) applyBatchDBChange(req BotBatchRequest, bots []model.Bot) {
+func (s *BotService) applyBatchDBChange(req BotBatchRequest, bots []model.Bot) error {
 	ids := make([]uint, 0, len(bots))
 	for _, b := range bots {
 		ids = append(ids, b.ID)
@@ -649,20 +671,21 @@ func (s *BotService) applyBatchDBChange(req BotBatchRequest, bots []model.Bot) {
 			"desired_state_generation": gorm.Expr("desired_state_generation + 1"),
 			"status":                   model.BotStatusStopped,
 		}).Error; err != nil {
-			slog.Warn("批量更新 Bot 状态失败", "error", err)
+			return fmt.Errorf("批量更新 Bot 状态失败: %w", err)
 		}
 	case BotBatchDelete:
 		if err := s.db.Where("id IN ?", ids).Delete(&model.Bot{}).Error; err != nil {
-			slog.Warn("批量删除 Bot 失败", "error", err)
+			return fmt.Errorf("批量删除 Bot 失败: %w", err)
 		}
 	case BotBatchStart:
 		// 状态由委托返回结果回写，见 delegateBatchOne
 	}
+	return nil
 }
 
 // delegateBatchOne 将单个 Bot 的批量动作委托到其所属 Worker（复用既有 per-bot RPC）。
 func (s *BotService) delegateBatchOne(req BotBatchRequest, bot *model.Bot) error {
-	if req.Action == BotBatchSetBehavior && isFleetOwnedBot(bot) {
+	if !req.AllowFleetOwned && isFleetOwnedBot(bot) {
 		return ErrBotFleetManaged
 	}
 	node, instance, err := s.resolver.Resolve(bot)

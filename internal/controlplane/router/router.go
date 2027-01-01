@@ -697,6 +697,9 @@ func setupWithAccessLog(svcs *Services, jwtSecret string, access gin.LoggerConfi
 			botStressSessionHandler := NewBotStressSessionHandler(
 				svcs.BotStressSession, svcs.Authz, svcs.BotLoadPreflight, svcs.BotLoadExecution, svcs.BotLoadReport, svcs.BotLoadMetrics, svcs.BotLoadProjection, svcs.BotLoadActions, svcs.Audit,
 			)
+			if svcs.File != nil {
+				botStressSessionHandler.routeFiles = svcs.File
+			}
 			botStressSessionHandler.RegisterRoutes(permRead("bot.read", "bot.manage"))
 		}
 		if svcs.BotScenarioEvents != nil {
@@ -706,6 +709,10 @@ func setupWithAccessLog(svcs *Services, jwtSecret string, access gin.LoggerConfi
 			NewCapacityHandler(svcs.Capacity).RegisterRoutes(permRead("observability.read"), permRead("observability.write"))
 		}
 
+		if svcs.Bot != nil {
+			game := service.NewBotGameService(svcs.Bot, svcs.BotStressSession, svcs.File, svcs.Player, svcs.Authz)
+			(&BotGameHandler{game: game, auth: svcs.Authz, audit: svcs.Audit}).register(permRead("bot.manage"))
+		}
 		botHandler := NewBotHandler(svcs.Bot, svcs.Authz)
 		botHandler.RegisterRoutes(permRead("bot.read"))
 

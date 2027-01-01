@@ -1,3 +1,4 @@
+import { behaviors, acceptsTarget, validTarget, batchReceipt } from '@/lib/bots/bot-control'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Button } from '@jianmanager/ui/components/button'
@@ -12,7 +13,7 @@ import DangerConfirm from '@/components/views/common/DangerConfirm'
 import { BehaviorConfigDialog } from '@/components/views/bots/BotListParts'
 import { groupFilter } from '@/lib/bots/bots-overview'
 import type { GroupByDim, OverviewFilter } from '@/lib/bots/bots-overview'
-import type { BotBatchAction, BotSummaryGroup } from '@/lib/bots/bot'
+import type { BotBatchAction, BotSummaryGroup, BotBatchResult } from '@/lib/bots/bot'
 
 /** 批量下发请求体（逐组调用时由本组件构造）。 */
 export interface BotBatchBody {
@@ -23,10 +24,10 @@ export interface BotBatchBody {
 }
 
 /** 需目标参数的行为（跟随 / 巡逻）：选到它们时旁置「配置」入口。 */
-const BEHAVIOR_NEEDS_TARGET = new Set(['follow', 'patrol'])
+
 
 /** 批量条可下发的行为集合（与后端 behavior 枚举对齐）。 */
-const BEHAVIOR_OPTIONS = ['idle', 'guard', 'follow', 'patrol'] as const
+const BEHAVIOR_OPTIONS = behaviors
 
 export interface BotBatchBarProps {
   groupBy: GroupByDim
@@ -34,7 +35,7 @@ export interface BotBatchBarProps {
   baseFilter: OverviewFilter
   onClear: () => void
   /** 逐组下发批量（容器注入 mutation）；返回该组的成功/失败计数。 */
-  onBatch: (body: BotBatchBody) => Promise<{ succeeded: number; failed: number }>
+  onBatch: (body: BotBatchBody) => Promise<BotBatchResult>
   /** 批量进行中（容器注入 mutation pending）。 */
   batchPending?: boolean
   /** 结果回执（容器注入 toast；组件库不依赖 toast 实现）。 */
@@ -43,7 +44,7 @@ export interface BotBatchBarProps {
 
 /** 
  * 顶部批量条：对已勾选的多个分组逐组下发批量（每组一次调用，聚合结果）。
- * 删除前 DangerConfirm 二次确认 + 串行进度提示；选 follow/patrol 行为时旁置「配置」入口
+ * 停止或删除前 DangerConfirm 二次确认 + 串行进度提示；选 follow/patrol 行为时旁置「配置」入口
  * 暴露目标参数（跟随目标 / 巡逻路径），随 set-behavior 一并下发。
  */
 export function BotBatchBar({
@@ -59,17 +60,18 @@ export function BotBatchBar({
   const [behavior, setBehavior] = useState<string>('')
   const [target, setTarget] = useState<string>('')
   const [showConfig, setShowConfig] = useState(false)
-  const [confirmDelete, setConfirmDelete] = useState(false)
+  const [confirmAction, setConfirmAction] = useState<'stop' | 'delete'>()
   // 串行进度：已处理组数 / 总组数（null=未在进行）。
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null)
 
   const totalSelected = groups.reduce((sum, g) => sum + g.total, 0)
-  const needsTarget = BEHAVIOR_NEEDS_TARGET.has(behavior)
+  const needsTarget = acceptsTarget(behavior)
 
   // 逐组下发同一动作（后端批量按单一 filter 收敛，多组需多次调用），聚合成功/失败计数，逐组报进度
   const runAll = async (action: BotBatchAction, beh?: string, tgt?: string) => {
     let succeeded = 0
     let failed = 0
+    let skipped = 0
     setProgress({ done: 0, total: groups.length })
     // 用 entries() 逐组下发，既保留序号（进度）又避免下标访问可能取到 undefined
     for (const [i, g] of groups.entries()) {
@@ -82,14 +84,16 @@ export function BotBatchBar({
         })
         succeeded += res.succeeded
         failed += res.failed
+        skipped += res.skipped
       } catch {
         failed += g.total
       }
       setProgress({ done: i + 1, total: groups.length })
     }
     setProgress(null)
-    onNotify?.('success', t('bots.batchDone', { succeeded, failed }))
-    onClear()
+    const receipt = batchReceipt(t, { action, requested: totalSelected, succeeded, failed, skipped, errors: [] })
+    onNotify?.(receipt.ok ? 'success' : 'error', receipt.message)
+    if (receipt.ok) onClear()
   }
 
   const busy = batchPending || progress !== null
@@ -104,13 +108,13 @@ export function BotBatchBar({
           {t('bots.batchProgress', { done: progress.done, total: progress.total })}
         </span>
       )}
-      <div className="ml-auto flex items-center gap-2">
+      <div className="ml-auto flex min-w-0 flex-wrap items-center gap-2 max-sm:w-full max-sm:[&>button]:grow">
         <Select
           value={behavior}
           onValueChange={(v) => {
             setBehavior(v)
             // 切到不需目标的行为时清空已填目标，避免误带。
-            if (!BEHAVIOR_NEEDS_TARGET.has(v)) setTarget('')
+            setTarget('')
           }}
         >
           <SelectTrigger size="sm" className="w-32">
@@ -133,20 +137,21 @@ export function BotBatchBar({
         <Button
           size="sm"
           variant="outline"
-          disabled={!behavior || busy || (needsTarget && !target)}
+          disabled={!behavior || busy || !validTarget(behavior, target)}
           title={needsTarget && !target ? t('bots.behaviorTargetRequired') : undefined}
-          onClick={() => runAll('set-behavior', behavior, target || undefined)}
+          onClick={() => runAll('set-behavior', behavior, target)}
         >
           {t('bots.apply')}
         </Button>
-        <Button size="sm" variant="outline" disabled={busy} onClick={() => runAll('stop')}>
+        <Button size="sm" variant="outline" disabled={busy} onClick={() => setConfirmAction('stop')}>
           {t('bots.batchStop')}
         </Button>
         <Button
           size="sm"
-          variant="destructive"
+          variant="outline"
+          className="text-destructive"
           disabled={busy}
-          onClick={() => setConfirmDelete(true)}
+          onClick={() => setConfirmAction('delete')}
         >
           {t('bots.batchDelete')}
         </Button>
@@ -167,18 +172,18 @@ export function BotBatchBar({
         onClose={() => setShowConfig(false)}
       />
 
-      {/* 多组批量删除二次确认 */}
       <DangerConfirm
-        open={confirmDelete}
-        title={t('bots.batchDeleteTitle')}
-        description={t('bots.batchDeleteConfirm', { count: totalSelected })}
-        confirmLabel={t('bots.batchDelete')}
+        open={!!confirmAction}
+        title={confirmAction === 'stop' ? t('bots.batchStopConfirm', { count: totalSelected }) : t('bots.batchDeleteTitle')}
+        description={confirmAction === 'stop' ? groups.map(g => g.label || g.key).join(' · ') : t('bots.batchDeleteConfirm', { count: totalSelected })}
+        confirmLabel={t(confirmAction === 'stop' ? 'bots.batchStop' : 'bots.batchDelete')}
         scope="group"
+        pending={busy}
         onConfirm={() => {
-          setConfirmDelete(false)
-          runAll('delete')
+          if (confirmAction) void runAll(confirmAction)
+          setConfirmAction(undefined)
         }}
-        onCancel={() => setConfirmDelete(false)}
+        onCancel={() => setConfirmAction(undefined)}
       />
     </div>
   )

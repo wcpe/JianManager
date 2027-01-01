@@ -68,6 +68,7 @@ export function useBotLoadRunBots(
 ) {
   return useQuery({
     queryKey: botLoadQueryKeys(id ?? 0).bots(params),
+    refetchInterval: 5000,
     queryFn: async () => {
       const { data } = await api.get<Page<BotLoadRunBot>>(`${ROOT}/${id}/bots`, { params })
       return data

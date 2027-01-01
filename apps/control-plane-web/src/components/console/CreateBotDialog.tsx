@@ -1,5 +1,6 @@
+import { useBotEntry } from '@/lib/bot-load/use-bot-entry'
 import { useTranslation } from 'react-i18next'
-import { useCreateBot } from '@/api/bots'
+import { useCreateBot, type BotInfo } from '@/api/bots'
 import { useInstance } from '@/api/instances'
 import { useNode } from '@/api/nodes'
 import { suggestBotServer } from '@/lib/bots/bot-list'
@@ -16,13 +17,16 @@ export default function CreateBotDialog({
   open,
   onOpenChange,
   instanceId,
+  onCreated,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
   /** 当前工作区打开的实例 id，新建 Bot 归属于它 */
   instanceId: number
+  onCreated?: (bot: BotInfo) => void
 }) {
   const { t } = useTranslation()
+  const entry = useBotEntry(instanceId, open)
   const create = useCreateBot()
   const { data: instance } = useInstance(instanceId)
   const { data: node } = useNode(instance?.nodeId ?? 0)
@@ -30,8 +34,10 @@ export default function CreateBotDialog({
 
   return (
     <CreateBotDialogView
+      entry={entry}
       open={open}
       onOpenChange={onOpenChange}
+      instanceId={instanceId}
       instanceName={instance?.name ?? `#${instanceId}`}
       suggestedServer={suggested.server}
       suggestedPort={suggested.port}
@@ -41,13 +47,18 @@ export default function CreateBotDialog({
           const bot = await create.mutateAsync({
             instanceId,
             name: payload.name,
-            config: { server: payload.server, port: payload.port, auth: payload.auth },
+            target: payload.target,
+            config: {
+              server: payload.server, port: payload.port, auth: payload.auth,
+              version: payload.version, proxyId: payload.proxyId, proxyAlias: payload.proxyAlias,
+            },
             behavior: payload.behavior,
           })
           // 记录创建成功但委托 Worker 失败（如 bot 依赖未装）：交回视图显示可操作原因。
           if (bot?.status === 'error') {
             return { ok: false as const, error: bot.lastError || t('bots.delegateFailed') }
           }
+          onCreated?.(bot)
           return { ok: true as const }
         } catch (err) {
           const msg =

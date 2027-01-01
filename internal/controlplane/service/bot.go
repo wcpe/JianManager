@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync"
 	"time"
 
 	"gorm.io/gorm"
@@ -20,7 +21,7 @@ const BotFleetManagedErrorCode = "BOT_FLEET_MANAGED"
 
 var (
 	ErrBotNotFound     = errors.New("Bot 不存在")
-	ErrBotFleetManaged = errors.New("Bot 由 Fleet 场景管理，禁止通过旧行为接口修改")
+	ErrBotFleetManaged = errors.New("该 Bot 由压测会话管理，请在对应会话中操作")
 )
 
 // botConnConfig 解析 Bot.Config(JSON)中的连接参数，用于向 Worker 下发 Bot 连接目标。
@@ -117,9 +118,10 @@ func mapWorkerBotStatus(s string) model.BotStatus {
 
 // BotService Bot 管理服务。
 type BotService struct {
-	db       *gorm.DB
-	pool     *grpc.ClientPool
-	resolver *BotExecutorResolver
+	gameOwners sync.Map // Bot ID → 运行编号，手动操作只持有到 RPC 返回。
+	db         *gorm.DB
+	pool       *grpc.ClientPool
+	resolver   *BotExecutorResolver
 }
 
 // NewBotService 创建 Bot 服务。
@@ -194,20 +196,30 @@ func (s *BotService) GetByID(id uint) (*model.Bot, error) {
 
 // Delete 删除 Bot 并委托 Worker 停止连接。
 func (s *BotService) Delete(id uint) error {
+	if _, busy := s.gameOwners.LoadOrStore(id, "manual"); busy {
+		return ErrGameBusy
+	}
+	defer s.gameOwners.Delete(id)
 	var bot model.Bot
 	if err := s.db.First(&bot, id).Error; err != nil {
 		return ErrBotNotFound
 	}
 
-	if err := s.delegateDeleteBot(&bot); err != nil {
-		slog.Warn("委托 Worker 删除 Bot 失败", "botID", id, "error", err)
+	if isFleetOwnedBot(&bot) {
+		return ErrBotFleetManaged
 	}
-
-	return s.db.Delete(&model.Bot{}, id).Error
+	if err := s.delegateDeleteBot(&bot); err != nil {
+		return fmt.Errorf("停止 Bot 失败，已保留记录: %w", err)
+	}
+	return s.db.Where("load_batch_id IS NULL AND stress_session_id IS NULL").Delete(&model.Bot{}, id).Error
 }
 
 // UpdateBehavior 更新 Bot 行为并委托 Worker 切换。
 func (s *BotService) UpdateBehavior(id uint, behavior, target string, targetProvided ...bool) error {
+	if _, busy := s.gameOwners.LoadOrStore(id, "manual"); busy {
+		return ErrGameBusy
+	}
+	defer s.gameOwners.Delete(id)
 	var bot model.Bot
 	if err := s.db.First(&bot, id).Error; err != nil {
 		return ErrBotNotFound
@@ -332,9 +344,17 @@ func (s *BotService) applyBotObservation(bot *model.Bot, status string, present 
 // SendCommand 向 Bot 下发聊天/控制命令（同步委托 Worker，复用 SendBotCommand RPC）。
 // 链路：CP → Worker(SendBotCommand) → mcbot（SendCommand）。
 func (s *BotService) SendCommand(id uint, command string) error {
+	if _, busy := s.gameOwners.LoadOrStore(id, "manual"); busy {
+		return ErrGameBusy
+	}
+	defer s.gameOwners.Delete(id)
 	var bot model.Bot
 	if err := s.db.First(&bot, id).Error; err != nil {
 		return ErrBotNotFound
+	}
+
+	if isFleetOwnedBot(&bot) {
+		return ErrBotFleetManaged
 	}
 
 	client, _, _, err := s.getWorkerClient(&bot)

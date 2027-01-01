@@ -68,7 +68,7 @@ export const CAPABILITY_REGISTRY: Record<string, InstanceCapabilityProfile> = {
     type: 'minecraft_java',
     role: 'proxy',
     mcSemantics: false,
-    capabilities: ['overview', 'terminal', 'files', 'bcTopology', 'players', 'plugins', 'process', 'health', 'config', 'settings', 'backup'],
+    capabilities: ['overview', 'terminal', 'files', 'bcTopology', 'players', 'plugins', 'bot', 'process', 'health', 'config', 'settings', 'backup'],
     sources: { bcTopology: ['node'], players: ['probe', 'direct'], process: ['node'], health: ['direct'], config: ['node'] },
   },
   'generic:beacon': {

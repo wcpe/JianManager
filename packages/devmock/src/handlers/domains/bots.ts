@@ -16,6 +16,8 @@ import { db } from '@jianmanager/devmock/db'
  * config 以 JSON 字符串存储（后端契约，前端解析；见全局记忆「JSON 字符串字段前端解析」）。
  */
 export interface BotRow {
+  loadBatchId?: number
+  target?: string
   id: number
   uuid: string
   instanceId: number
@@ -105,6 +107,7 @@ interface BotLoadTemplateRow {
 
 /** 运行预检计划（mock 内存）。 */
 interface PreflightPlan {
+  allocations: Array<Record<string, unknown>>
   planToken: string
   expiresAt: string
   runId: number
@@ -342,8 +345,8 @@ export function serializeStressSession(row: BotStressSessionRow, counts: { total
   if (row.schemaVersion === 2) {
     const loadCounts = row.loadCounts ?? {
       planned: row.targetBots ?? row.count,
-      accepted: 0,
-      connecting: 0,
+      accepted: counts.total,
+      connecting: counts.byStatus.connecting ?? 0,
       connected: counts.byStatus.connected ?? 0,
       disconnected: 0,
       failed: counts.byStatus.error ?? counts.byStatus.failed ?? 0,
@@ -353,9 +356,11 @@ export function serializeStressSession(row: BotStressSessionRow, counts: { total
       ...row,
       schemaVersion: 2 as const,
       name: row.name ?? row.namePrefix,
+      loadCounts,
       counts: {
-        total: counts.total || loadCounts.planned,
+        total: counts.total || loadCounts.accepted,
         byStatus: {
+          ...counts.byStatus,
           connected: loadCounts.connected,
           connecting: loadCounts.connecting,
           failed: loadCounts.failed,
@@ -390,7 +395,9 @@ function filtered(url: URL): BotRow[] {
   const nodeId = url.searchParams.get('nodeId')
   const status = url.searchParams.get('status')
   const behavior = url.searchParams.get('behavior')
+  const kind = url.searchParams.get('kind')
   return bots.list((b) => {
+    if (kind && kind !== (b.stressSessionId || b.loadBatchId ? 'temporary' : 'persistent')) return false
     if (instanceId && String(b.instanceId) !== instanceId) return false
     if (nodeId && String(b.nodeId) !== nodeId) return false
     if (status && b.status !== status) return false
@@ -519,7 +526,7 @@ export const handlers = [
     const denied = requireAuth(info)
     if (denied) return denied
     // 前端在 useCreateBot 里已 JSON.stringify(config)，故请求体 config 是字符串。
-    const body = (await info.request.json()) as { instanceId: number; name: string; config: string; behavior: string }
+    const body = (await info.request.json()) as { instanceId: number; name: string; config: string; behavior: string; target?: string }
     const created = bots.insert({
       uuid: `bot-${Date.now()}`,
       instanceId: body.instanceId,
@@ -528,6 +535,7 @@ export const handlers = [
       status: 'pending',
       config: typeof body.config === 'string' ? body.config : JSON.stringify(body.config),
       behavior: body.behavior,
+      target: body.target,
       workerId: 'node-1',
       createdAt: NOW,
       updatedAt: NOW,
@@ -541,14 +549,29 @@ export const handlers = [
     const url = new URL(info.request.url)
     const page = Math.max(1, Number(url.searchParams.get('page') ?? 1) || 1)
     const pageSize = Math.min(100, Math.max(1, Number(url.searchParams.get('pageSize') ?? 20) || 20))
-    const rows = stressSessions.list()
+    const names = new Map(db<{ id: number; name: string }>('instances').list().map((i) => [i.id, i.name]))
+    const query = (url.searchParams.get('q') ?? '').trim().toLowerCase()
+    const target = url.searchParams.get('instanceId')
+    const state = url.searchParams.get('runState')
+    const states: Record<string, string[]> = {
+      active: ['starting', 'running', 'degraded', 'stopping', 'cancelling'],
+      waiting: ['pending', 'preflighting', 'ready'],
+      ended: ['completed', 'failed', 'cancelled', 'stopped', 'error'],
+      failed: ['failed', 'error'],
+    }
+    const rows = stressSessions.list().map(row => ({ ...row, instanceName: names.get(row.instanceId) ?? row.instanceName }))
+      .filter(row => (!target || row.instanceId === Number(target))
+        && (!state || states[state]?.includes(row.runState || row.status))
+        && (!query || row.id === Number(query.replace(/^#/, ''))
+          || [row.name, row.namePrefix, row.instanceName].some(name => name?.toLowerCase().includes(query))))
+      .sort((a, b) => b.id - a.id)
     const start = (page - 1) * pageSize
     return HttpResponse.json({
       items: rows.slice(start, start + pageSize).map((row) => {
         const counts = stressCounts(row.id)
         const full = serializeStressSession(row, counts)
         // 列表摘要：去掉大字段
-        const { commandSchedule, thresholds, allocations, verdictReasons, ...summary } = full as Record<string, unknown> & {
+        const { thresholds, allocations, verdictReasons, ...summary } = full as Record<string, unknown> & {
           commandSchedule?: unknown
           thresholds?: unknown
           allocations?: unknown
@@ -598,9 +621,26 @@ export const handlers = [
         }
       : orchestrationSummary
     const row = stressSessions.insert({
+      id: stressSessions.list().reduce((max, session) => Math.max(max, session.id), 0) + 1,
       uuid: `stress-${Date.now()}`,
       instanceId: body.instanceId,
       count: body.count,
+      name: body.name?.trim() || body.namePrefix,
+      ...(hasCommandSchedule || body.loadProfile ? {
+        schemaVersion: 2,
+        runState: 'pending',
+        loadProfile: body.loadProfile,
+        commandSchedule: body.commandSchedule,
+        thresholds: body.thresholds,
+        verdict: 'pending',
+        verdictReasons: [],
+        targetBots: body.count,
+        currentStage: 0,
+        commandCounts: {},
+        failureSummary: {},
+        allocations: [],
+        barrier: { waiting: 0, arrived: 0, released: 0, timedOut: 0 },
+      } : { schemaVersion: 1 }),
       behavior: body.behavior || cmdSummary?.behaviors[0] || 'idle',
       namePrefix: body.namePrefix,
       config: body.config,
@@ -612,20 +652,7 @@ export const handlers = [
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
     })
-    return HttpResponse.json(
-      {
-        ...row,
-        name: body.name || row.namePrefix,
-        schemaVersion: hasCommandSchedule ? 2 : 1,
-        commandSchedule: body.commandSchedule,
-        loadProfile: body.loadProfile,
-        thresholds: body.thresholds,
-        targetBots: body.count,
-        runState: 'pending',
-        counts: stressCounts(row.id),
-      },
-      { status: 201 },
-    )
+    return HttpResponse.json(serializeStressSession(row, stressCounts(row.id)), { status: 201 })
   }),
 
   domainRoute('get', '/bots/stress-sessions/:id', (info) => {
@@ -650,6 +677,9 @@ export const handlers = [
       body = (await info.request.json()) as { planToken?: string }
     } catch {
       body = {}
+    }
+    if (row.schemaVersion === 2 && !body.planToken) {
+      return HttpResponse.json({ error: 'BOT_LOAD_INVALID_STATE', message: '请先预检' }, { status: 409 })
     }
     if (body.planToken) {
       const plan = preflightPlans.get(id)
@@ -687,12 +717,41 @@ export const handlers = [
     } else {
       for (const b of existing) bots.update(b.id, { status: 'connecting' })
     }
-    const updated = stressSessions.update(id, { status: 'running', startedAt: NOW, stoppedAt: null })!
+    const updated = stressSessions.update(id, {
+      status: 'running',
+      ...(row.schemaVersion === 2 ? { runState: 'running', allocations: preflightPlans.get(id)?.allocations } : {}),
+      startedAt: new Date().toISOString(),
+      stoppedAt: null,
+    })!
     preflightPlans.delete(id)
     return HttpResponse.json({ ...updated, counts: stressCounts(id) }, { status: body.planToken ? 202 : 200 })
   }),
 
   // ───load-nodes / load-templates / preflight ───
+
+  domainRoute('get', '/bots/route-check', (info) => {
+    const denied = requireAuth(info)
+    if (denied) return denied
+    const params = new URL(info.request.url).searchParams
+    const instanceId = Number(params.get('instanceId'))
+    const proxyId = Number(params.get('proxyId'))
+    const reg = db<{ id: number; backendId: number; proxyId: number; alias: string; enabled: boolean; restricted: boolean }>('registrations')
+      .find(r => r.backendId === instanceId && r.proxyId === proxyId)
+    if (!reg) return HttpResponse.json({ message: '未找到代理注册' }, { status: 404 })
+    const instances = db<{ id: number; name: string; serverPort: number; status: string }>('instances')
+    const proxy = instances.get(proxyId)
+    const backend = instances.get(instanceId)
+    const blockers = []
+    if (!reg.enabled || reg.restricted) blockers.push('disabled')
+    if (proxy && proxy.status !== 'RUNNING') blockers.push('proxyDown')
+    if (backend?.status !== 'RUNNING') blockers.push('backendDown')
+    return HttpResponse.json({
+      instanceId, proxyId, proxyName: proxy?.name ?? 'BC', instanceName: backend?.name, alias: reg.alias,
+      server: 'mc.example.com', port: proxy?.serverPort || 25565, kind: 'BungeeCord',
+      defaultAlias: 'lobby', ready: !blockers.length, blockers,
+      warnings: reg.alias === 'lobby' ? [] : ['differentDefault'],
+    })
+  }),
 
   domainRoute('get', '/bots/load-nodes', (info) => {
     const denied = requireAuth(info)
@@ -848,10 +907,26 @@ export const handlers = [
         ? Math.max(...profile.stages.map((s) => s.targetBots))
         : Number(profile.targetBots) || 50
     const row = stressSessions.insert({
+      id: stressSessions.list().reduce((max, session) => Math.max(max, session.id), 0) + 1,
       uuid: `stress-${Date.now()}`,
       instanceId: body.instanceId,
       count,
+      schemaVersion: 2,
+      name: body.name || tpl.name,
+      targetBots: count,
+      runState: 'pending',
+      templateId: tpl.id,
+      commandSchedule: body.commandScheduleOverride ?? tpl.commandSchedule,
+      loadProfile: body.loadProfileOverride ?? tpl.loadProfile,
+      thresholds: body.thresholdsOverride ?? tpl.thresholds,
       behavior: 'orchestrated',
+      verdict: 'pending',
+      verdictReasons: [],
+      currentStage: 0,
+      allocations: [],
+      commandCounts: {},
+      failureSummary: {},
+      barrier: { waiting: 0, arrived: 0, released: 0, timedOut: 0 },
       namePrefix: body.namePrefix,
       config: body.config,
       orchestrationYaml: undefined,
@@ -869,21 +944,7 @@ export const handlers = [
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
     })
-    return HttpResponse.json(
-      {
-        ...row,
-        schemaVersion: 2,
-        name: body.name || tpl.name,
-        targetBots: count,
-        runState: 'pending',
-        templateId: tpl.id,
-        commandSchedule: body.commandScheduleOverride ?? tpl.commandSchedule,
-        loadProfile: body.loadProfileOverride ?? tpl.loadProfile,
-        thresholds: body.thresholdsOverride ?? tpl.thresholds,
-        counts: stressCounts(row.id),
-      },
-      { status: 201 },
-    )
+    return HttpResponse.json(serializeStressSession(row, stressCounts(row.id)), { status: 201 })
   }),
 
   domainRoute('post', '/bots/stress-sessions/:id/preflight', async (info) => {
@@ -951,13 +1012,14 @@ export const handlers = [
         ordinal++
       }
       preflightPlans.set(id, {
+        allocations,
         planToken: planToken!,
         expiresAt: expiresAt!,
         runId: id,
         targetBots,
         executorNodeIds: allocations.map((a) => a.executorNodeId),
       })
-      stressSessions.update(id, { status: 'ready', updatedAt: new Date().toISOString() })
+      stressSessions.update(id, { runState: 'ready', updatedAt: new Date().toISOString() })
     }
 
     return HttpResponse.json({
@@ -1126,6 +1188,15 @@ export const handlers = [
     const q = url.searchParams.get('q')?.toLowerCase()
     const status = url.searchParams.get('status') || undefined
     const node = url.searchParams.get('executorNodeId') || undefined
+    if (row.uuid !== 'stress-demo-v2-100') {
+      const data = bots.list(b => b.stressSessionId === id && (!status || b.status === status)
+        && (!q || b.name.toLowerCase().includes(q) || b.uuid.includes(q)) && (!node || String(b.nodeId) === node))
+      const start = (page - 1) * pageSize
+      const items = data.slice(start, start + pageSize).map(b => ({
+        id: b.id, uuid: b.uuid, name: b.name, status: b.status, executorNodeId: b.nodeId, reconnectCount: 0,
+      }))
+      return HttpResponse.json({ items, total: data.length, page, pageSize })
+    }
     const total = Math.min(row.targetBots ?? row.count, 500)
     const all = Array.from({ length: total }, (_, i) => {
       const n = i + 1
@@ -1451,6 +1522,7 @@ export const handlers = [
     if (denied) return denied
     const id = Number(info.params.id)
     if (!bots.get(id)) return HttpResponse.json({ error: 'NOT_FOUND', message: 'Bot 不存在' }, { status: 404 })
+    if (bots.get(id)?.stressSessionId || bots.get(id)?.loadBatchId) return HttpResponse.json({ error: 'BOT_FLEET_MANAGED' }, { status: 409 })
     bots.remove(id)
     return new HttpResponse(null, { status: 204 })
   }),
@@ -1461,8 +1533,9 @@ export const handlers = [
     const id = Number(info.params.id)
     const row = bots.get(id)
     if (!row) return HttpResponse.json({ error: 'NOT_FOUND', message: 'Bot 不存在' }, { status: 404 })
-    const { behavior } = (await info.request.json()) as { behavior: string; target?: string }
-    bots.update(id, { behavior })
+    if (row.stressSessionId || row.loadBatchId) return HttpResponse.json({ error: 'BOT_FLEET_MANAGED' }, { status: 409 })
+    const { behavior, target } = (await info.request.json()) as { behavior: string; target?: string }
+    bots.update(id, { behavior, target: target ?? row.target })
     return HttpResponse.json({ message: '已切换' })
   }),
 
@@ -1471,6 +1544,7 @@ export const handlers = [
     if (denied) return denied
     const id = Number(info.params.id)
     if (!bots.get(id)) return HttpResponse.json({ error: 'NOT_FOUND', message: 'Bot 不存在' }, { status: 404 })
+    if (bots.get(id)?.stressSessionId || bots.get(id)?.loadBatchId) return HttpResponse.json({ error: 'BOT_FLEET_MANAGED' }, { status: 409 })
     const { command } = (await info.request.json()) as { command?: string }
     if (!command) return HttpResponse.json({ error: 'INVALID_REQUEST', message: '缺 command' }, { status: 400 })
     pushBotEvent(id, 'command-sent', { command })
@@ -1483,7 +1557,8 @@ export const handlers = [
     const body = (await info.request.json()) as {
       action: 'set-behavior' | 'start' | 'stop' | 'delete'
       ids?: number[]
-      filter?: { instanceId?: number; nodeId?: number; status?: string; behavior?: string; q?: string }
+      filter?: { instanceId?: number; nodeId?: number; status?: string; behavior?: string; q?: string; kind?: string }
+      target?: string
       behavior?: string
     }
     // 解析目标：ids 优先；否则按 filter 收敛（与 GET /bots 同维度）。
@@ -1493,6 +1568,7 @@ export const handlers = [
     } else if (body.filter) {
       const f = body.filter
       targets = bots.list((b) => {
+        if (f.kind === 'persistent' && (b.stressSessionId || b.loadBatchId)) return false
         if (f.instanceId != null && b.instanceId !== f.instanceId) return false
         if (f.nodeId != null && b.nodeId !== f.nodeId) return false
         if (f.status && b.status !== f.status) return false
@@ -1508,10 +1584,15 @@ export const handlers = [
     }
 
     const requested = targets.length
+    const errors: { botId: number; errorCode: string; error: string }[] = []
     for (const b of targets) {
+      if (b.stressSessionId || b.loadBatchId) {
+        errors.push({ botId: b.id, errorCode: 'BOT_FLEET_MANAGED', error: '压测托管' })
+        continue
+      }
       switch (body.action) {
         case 'set-behavior':
-          bots.update(b.id, { behavior: body.behavior! })
+          bots.update(b.id, { behavior: body.behavior!, target: body.target ?? b.target })
           break
         case 'stop':
           bots.update(b.id, { status: 'stopped' })
@@ -1524,6 +1605,6 @@ export const handlers = [
           break
       }
     }
-    return HttpResponse.json({ action: body.action, requested, succeeded: requested, failed: 0, skipped: 0, errors: [] })
+    return HttpResponse.json({ action: body.action, requested, succeeded: requested - errors.length, failed: errors.length, skipped: (body.ids?.length ?? requested) - requested, errors })
   }),
 ]

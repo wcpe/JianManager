@@ -7,6 +7,10 @@
 
 /** Bot 连接配置。 */
 export interface BotConfig {
+  version?: string
+  proxyId?: number
+  proxyAlias?: string
+  username?: string
   server: string
   port: number
   auth: string
@@ -14,6 +18,15 @@ export interface BotConfig {
 
 /** 一条 Bot。 */
 export interface BotInfo {
+  stressSessionId?: number
+  loadBatchId?: number
+  kind?: 'persistent' | 'temporary'
+  target?: string
+  lastSeenAt?: string
+  connectedAt?: string
+  reconnectCount?: number
+  /** 当前可见探针名册的同名匹配，独立于 Worker 连接状态。 */
+  location?: string
   id: number
   uuid: string
   instanceId: number
@@ -36,6 +49,7 @@ export interface BotInfo {
 
 /** 创建 Bot 请求体。 */
 export interface CreateBotRequest {
+  target?: string
   instanceId: number
   name: string
   config: BotConfig
@@ -44,6 +58,7 @@ export interface CreateBotRequest {
 
 /** Bot 列表筛选条件（分页 + 多维过滤）。 */
 export interface BotListParams {
+  kind?: BotInfo['kind']
   page?: number
   pageSize?: number
   instanceId?: number
@@ -83,6 +98,7 @@ export type BotBatchAction = 'set-behavior' | 'start' | 'stop' | 'delete'
 
 /** 批量操作筛选条件（与列表筛选维度一致）。 */
 export interface BotBatchFilter {
+  kind?: BotInfo['kind']
   instanceId?: number
   nodeId?: number
   status?: string
@@ -106,5 +122,5 @@ export interface BotBatchResult {
   succeeded: number
   failed: number
   skipped: number
-  errors: { botId: number; error: string }[]
+  errors: { botId: number; error: string; errorCode?: string }[]
 }

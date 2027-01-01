@@ -87,9 +87,9 @@ export function TemplatesTabView({
           onChange={(e) => onSearchChange(e.target.value)}
           placeholder={t('botsLoad.searchTemplates')}
           aria-label={t('botsLoad.searchTemplates')}
-          className="h-9 w-56"
+          className="h-9 min-w-36 flex-1"
         />
-        <div className="flex flex-wrap gap-1">
+        <div className="flex flex-wrap gap-1 max-sm:order-last max-sm:basis-full">
           <Button size="xs" variant={!activeTag ? 'default' : 'outline'} onClick={() => onTagChange('')}>
             {t('botsLoad.allTags')}
           </Button>
@@ -124,8 +124,8 @@ export function TemplatesTabView({
         <p className="rounded-lg border py-10 text-center text-muted-foreground">{t('botsLoad.templatesEmpty')}</p>
       ) : (
         <div className="overflow-x-auto rounded-lg border">
-          <Table>
-            <TableHeader className="bg-muted/40">
+          <Table className="max-lg:block">
+            <TableHeader className="bg-muted/40 max-lg:hidden">
               <TableRow>
                 <TableHead>{t('common.name')}</TableHead>
                 <TableHead>{t('botsLoad.tags')}</TableHead>
@@ -135,12 +135,12 @@ export function TemplatesTabView({
                 <TableHead className="text-right">{t('common.actions')}</TableHead>
               </TableRow>
             </TableHeader>
-            <TableBody>
+            <TableBody className="max-lg:block">
               {items.map((tpl) => {
                 const cmd = summarizeCommandSchedule(tpl.commandSchedule)
                 const prof = summarizeLoadProfile(tpl.loadProfile)
                 return (
-                  <TableRow key={tpl.id}>
+                  <TableRow key={tpl.id} className="max-lg:grid max-lg:gap-1 max-lg:border-b max-lg:p-3 max-lg:[&>td]:whitespace-normal max-lg:[&>td]:border-0 max-lg:[&>td]:p-0">
                     <TableCell>
                       <div className="font-medium">{tpl.name}</div>
                       {tpl.description && (
@@ -166,14 +166,14 @@ export function TemplatesTabView({
                       {new Date(tpl.updatedAt).toLocaleString()}
                     </TableCell>
                     <TableCell>
-                      <div className="flex justify-end gap-1">
+                      <div className="flex flex-wrap justify-end gap-1 max-lg:mt-2 max-lg:[&>button]:min-h-9">
                         <Button
                           size="xs"
                           variant="outline"
                           onClick={() => onRunFromTemplate(tpl)}
                           aria-label={t('botsLoad.runFromTemplate')}
                         >
-                          <Play className="size-3.5" />
+                          <Play className="size-3.5" />{t('botsLoad.runFromTemplate')}
                         </Button>
                         <Button
                           size="xs"
