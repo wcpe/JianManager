@@ -58,19 +58,8 @@ const WINDOW_MS = 30_000
 const POLLING_DELTA_UPPER_BOUND = 2
 
 /** 
- * 【为什么要做「对照页」测量，而不是直接要求计数为 0】
- *
- * 实测发现 mock 运行时存在一个**与无关的全站噪声源**：SSE 流（`/instances/events`）
- * 被服务端每 ~5s 关闭一次，客户端按设计自动重连（`api/events.ts`），重连会用
- * `invalidateQueries({queryKey:['instances']})` 失效缓存并伴随一次权限重载，
- * 于是**同一毫秒内**成片端点一起重取（实测 41036ms 一次、46272ms 一次，
- * 波及 nodes / topology / instance-groups / notifications / metrics / tasks 等十余个端点），
- * 首页的私有查询（alerts / conversations / crashed / overview）也会被顺带重取（42255ms、47287ms）。
- *
- * 因此「静置 30s 内某端点计数必须为 0」在该环境下不成立——它会被噪声随机打破，
- * 假红恰恰掩盖真正的结论。可判定的形式是**对照**：
- * 同样时长、同样噪声下，比较「有首页摘要的 /」与「没有首页摘要的 /nodes」，
- * 两者都同幅承受噪声与顶栏轮询，**差值**才等于首页自己多加的轮询。
+ * 摘要请求可能因事件流重连而刷新。保留各端点独立的噪声上界，
+ * 并在没有助手摘要的节点页展开集群详情，确认时钟能驱动实际轮询。
  */
 const CONTROL_PATH = '/nodes'
 
@@ -85,7 +74,7 @@ interface WatchedRequests {
   /** 首页私有摘要端点的发生次数（只计数）。 */
   alertEvents: number
   assistantConversations: number
-  /** 已知的「一定会轮询」对照端点：存在活跃任务时 2s 一拍。 */
+  /** 助手页的近期任务摘要请求次数。 */
   tasksWithLimit5: number
 }
 
@@ -117,7 +106,7 @@ function watchRequests(page: Page, seen: WatchedRequests): void {
         seen.assistantConversations += 1
         break
       case '/api/v1/tasks':
-        // 首页「近期任务」用的是 limit=5；顶栏用的是 limit=100（`useTasks()` 默认）。
+        // 只统计助手页的近期任务，页眉单独使用待办摘要。
         if (url.searchParams.get('limit') === '5') seen.tasksWithLimit5 += 1
         break
       default:
@@ -260,23 +249,11 @@ test.describe('AI 助手页摘要', () => {
       tasksLimit5: seen.tasksWithLimit5 - homeMark.tasksWithLimit5,
     }
 
-    /* 
-      ── 关于「近期任务」为什么不再轮询 ──
-
-      本用例最初把 `/tasks?limit=5` 当**灵敏度对照**：它当时复用 `useTasks`，
-      只要存在非终态任务就 2s 重取，30s 窗口内能数到 13～14 次，
-      正好证明「这个观察窗确实能看见轮询」，从而让「其余端点安静」有意义。
-
-      但那个轮询本身就是缺陷：首页是常开页，长期任务期间等于每 2s 一次全平台任务查询，
-      与本文件另两处摘要（异常实例、集群水位）的取舍理由相悖，也违背 spec §6「摘要不轮询」。
-      修复后「近期任务」改为私有 key 直调、不设 interval，这条对照随之失去参照物——
-      它变红是**预期内的**，不是回归。
-
-      灵敏度改由下面的「对照窗」承担：`/nodes` 上没有首页摘要，但同样挂着顶栏的
-      10s `/metrics/overview` 轮询，断言 `controlDelta >= 1` 即证明观察窗有效。
-      也就是说，这里不需要再有一条「必须有轮询」的断言，只需要确保
-      **首页自己比对照页多出来的部分 ≈0**。
-    */
+    // 摘要区各接口直接检查上界，不扣除展开浮窗后产生的轮询。
+    expect(
+      homeDelta.overview,
+      '助手页集群水位摘要不能自行引入轮询',
+    ).toBeLessThanOrEqual(POLLING_DELTA_UPPER_BOUND)
     expect(
       homeDelta.tasksLimit5,
       `「近期任务」(/tasks?limit=5) 也不得周期重取：它此前复用 useTasks（有在途任务时 2s 一拍），` +
@@ -294,34 +271,31 @@ test.describe('AI 助手页摘要', () => {
         `（2s 轮询器会给 ~15 次、10s 给 ~3 次，噪声最多 2 次）`,
     ).toBeLessThanOrEqual(POLLING_DELTA_UPPER_BOUND)
 
-    /* 
-      ── 观察窗 2（对照页 /nodes，同样 30s）──
-      /nodes 没有任何首页摘要查询，但同样挂着顶栏（10s 轮询 /metrics/overview）并承受同一套噪声。
-      于是「首页窗 − 对照窗」只剩下首页自己多加的那部分轮询：没有轮询时差值 ≈0，
-      若首页给 /metrics/overview 也接了 10s 轮询，差值会到 ~3（=30s/10s）。
-    */
+    // 节点页没有助手摘要，只有展开页眉集群详情才需要请求指标。
     const controlStart = seen.overviewSearches.length
     await page.goto(CONTROL_PATH)
     await expect(
       page.getByRole('heading', { level: 1 }),
       `对照页 ${CONTROL_PATH} 应正常渲染（否则对照窗测的不是同一套外壳）`,
     ).toBeVisible({ timeout: READY_TIMEOUT })
-    // 以同一页面首次概览请求作为计时起点，避免把首屏请求误算成轮询。
-    await expect.poll(() => seen.overviewSearches.length, { timeout: READY_TIMEOUT }).toBeGreaterThan(controlStart)
+    const health = page.getByRole('banner').getByRole('button', { name: /集群状态/ })
+    await expect(health).toBeVisible({ timeout: READY_TIMEOUT })
+    await page.clock.runFor(WINDOW_MS)
+    expect(seen.overviewSearches.length, '收起时不能加载集群详情').toBe(controlStart)
+
+    const initial = page.waitForResponse(response =>
+      new URL(response.url()).pathname === '/api/v1/metrics/overview' && response.ok(),
+    { timeout: READY_TIMEOUT })
+    await health.click()
+    await initial
+    await expect(page.getByRole('dialog').getByRole('button', { name: /运行服务器/ })).toBeEnabled()
     const controlMark = seen.overviewSearches.length
     await page.clock.runFor(WINDOW_MS)
+    await expect.poll(() => seen.overviewSearches.length, {
+      message: '展开期间应能观察到集群指标轮询',
+      timeout: READY_TIMEOUT,
+    }).toBeGreaterThan(controlMark)
     const controlDelta = seen.overviewSearches.length - controlMark
-
-    expect(
-      controlDelta,
-      `对照页 ${CONTROL_PATH} 在 ${WINDOW_MS / 1000}s 内应观察到顶栏的 /metrics/overview 轮询（≥1 次）；` +
-        '若为 0，说明对照窗没测到任何东西，下面的差值比较无效',
-    ).toBeGreaterThanOrEqual(1)
-    expect(
-      homeDelta.overview - controlDelta,
-      `首页比对照页多出的 /metrics/overview 请求数应 ≈0（首页自己不得再接一个 10s 轮询；` +
-        `差值达到 ~3 就说明首页把轮询接回来了）。实测首页 ${homeDelta.overview} 次 / 对照 ${controlDelta} 次`,
-    ).toBeLessThanOrEqual(POLLING_DELTA_UPPER_BOUND)
 
     // 观测值留痕：失败时这几行直接说明「当时的规模与计数」，省掉复现成本。
     console.log(
