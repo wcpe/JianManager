@@ -21,39 +21,53 @@ import (
 // CheckDockerUpgrade 针对旧 Worker 的本机运行记录，在切换程序前检查目标客户端的最低 API。
 // 普通节点不要求安装引擎。在线停机仍须经 Worker 自己的容器归属预检。
 func CheckDockerUpgrade(ctx context.Context, dir string) error {
-	entries, err := os.ReadDir(dir)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
+	_, err := VerifyUpgradeEngine(ctx, dir, "")
+	return err
+}
+
+// VerifyUpgradeEngine 返回已核对的本机端点摘要。停机后即使容器记录已清理，
+// 切换或续办仍须复核预览时的端点，不能临时借用另一台引擎的版本结果。
+func VerifyUpgradeEngine(ctx context.Context, dir, expected string) (string, error) {
+	endpoint := dockerEngineDigest()
+	if expected != "" && expected != endpoint {
+		return "", errors.New("Docker 引擎端点与升级预览不一致")
 	}
+	entries, err := os.ReadDir(dir)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	manager := NewManager(dir)
+	owner, err := manager.dockerOwner()
 	if err != nil {
-		return err
+		return "", err
 	}
 	known := make(map[string]bool)
 	for _, entry := range entries {
 		if strings.HasSuffix(entry.Name(), dockerRunSuffix) {
-			known[entry.Name()] = true
+			run, ok := manager.readDockerRun(entry, owner)
+			if !ok {
+				return "", errors.New("Docker 容器记录、节点归属或引擎端点不一致")
+			}
+			known[run.Instance] = true
 		}
 		if entry.Name() == InstanceIndexFilename {
-			if !entry.Type().IsRegular() || NewManager(dir).legacyDockerHints(known) != nil {
-				return errors.New("无法核对节点 Docker 实例清单")
+			if !entry.Type().IsRegular() || manager.legacyDockerHints(known) != nil {
+				return "", errors.New("无法核对节点 Docker 实例清单")
 			}
 		}
 	}
-	if len(known) == 0 {
-		return nil
+	if len(known) == 0 && expected == "" {
+		return "", nil
 	}
 	if !localDockerEndpoint(os.Getenv(client.EnvOverrideHost)) {
-		return errors.New("不能通过非本机端点确认节点 Docker API 版本")
+		return "", errors.New("不能通过非本机端点确认节点 Docker API 版本")
 	}
-	cli, err := dockerClientFromEnv()
-	if err != nil {
-		return err
-	}
-	defer cli.Close()
 	probe, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	_, err = checkedDockerVersion(probe, cli)
-	return err
+	if _, err := CheckDockerAvailable(probe); err != nil {
+		return "", err
+	}
+	return endpoint, nil
 }
 
 // legacyEngineUnrelated 只在本机旧引擎拒绝版本协商，且节点没有 Docker 记录时调用。

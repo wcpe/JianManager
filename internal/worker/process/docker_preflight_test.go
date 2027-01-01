@@ -320,9 +320,6 @@ func TestOldEngineStopPreflight(t *testing.T) {
 			dir := t.TempDir()
 			require.NoError(t, os.WriteFile(filepath.Join(dir, "direct.log"), []byte("test"), 0600))
 			manager := NewManager(dir)
-			if tc.known {
-				require.NoError(t, manager.saveDockerRun("server-a", "prior"))
-			}
 			engine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Method != http.MethodGet && r.Method != http.MethodHead {
 					t.Error("预检不能写容器")
@@ -351,6 +348,9 @@ func TestOldEngineStopPreflight(t *testing.T) {
 				t.Setenv(k, "")
 			}
 			if tc.known {
+				require.NoError(t, manager.saveDockerRun("server-a", "prior"))
+			}
+			if tc.known {
 				require.ErrorContains(t, CheckDockerUpgrade(t.Context(), dir), "1.40")
 			} else {
 				require.NoError(t, CheckDockerUpgrade(t.Context(), dir))
@@ -361,5 +361,65 @@ func TestOldEngineStopPreflight(t *testing.T) {
 				require.Empty(t, EvaluateStopPreflight(e).Blockers)
 			}
 		})
+	}
+}
+
+func TestUpgradeUsesRecordedEngine(t *testing.T) {
+	dir := t.TempDir()
+	other := t.TempDir()
+	client := NewManager(dir)
+	calls := atomic.Int32{}
+	fakePreflightDocker(t, func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		_, _ = w.Write([]byte("{\"ApiVersion\":\"1.47\",\"Version\":\"test\"}"))
+	})
+	original := os.Getenv("DOCKER_HOST")
+	require.NoError(t, client.saveDockerRun("mine", "prior"))
+	endpoint, err := VerifyUpgradeEngine(t.Context(), dir, "")
+	require.NoError(t, err)
+	require.NotEmpty(t, endpoint)
+	count := calls.Load()
+	require.Positive(t, count)
+	fakePreflightDocker(t, func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		_, _ = w.Write([]byte("{\"ApiVersion\":\"1.47\",\"Version\":\"other\"}"))
+	})
+	require.Error(t, CheckDockerUpgrade(t.Context(), dir))
+	require.Equal(t, count, calls.Load(), "不能改用交互终端指向的另一台引擎")
+	_, err = VerifyUpgradeEngine(t.Context(), other, endpoint)
+	require.ErrorContains(t, err, "端点")
+	t.Setenv("DOCKER_HOST", original)
+	file := dockerRunName("prior")
+	raw, err := os.ReadFile(filepath.Join(dir, file))
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(other, file), raw, 0600))
+	require.Error(t, CheckDockerUpgrade(t.Context(), other))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, file), []byte("{}"), 0600))
+	require.Error(t, CheckDockerUpgrade(t.Context(), dir))
+	require.Equal(t, count, calls.Load())
+}
+
+func TestDockerHintsRequireCompleteIndex(t *testing.T) {
+	dir := t.TempDir()
+	index := filepath.Join(dir, InstanceIndexFilename)
+	fakePreflightDocker(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("[]"))
+	})
+	for _, body := range []string{
+		"{\"instances\":[{\"uuid\":\"x\"}]}", "{\"instances\":[{\"uuid\":\"x\",\"state\":\"STOPPED\"},{\"uuid\":\"x\",\"state\":\"RUNNING\"}]}",
+		"null", "{}", "{\"instances\":null}", "{\"instances\":[null]}",
+		"{\"instances\":[{}]}", "{\"instances\":[{\"uuid\":\"x\",\"processType\":\"unknown\"}]}",
+		"{\"instances\":[]} {\"instances\":[{\"uuid\":\"x\",\"processType\":\"docker\"}]}",
+		"{\"instances\":[]}" + strings.Repeat(" ", 8<<20),
+	} {
+		require.NoError(t, os.WriteFile(index, []byte(body), 0600))
+		require.Error(t, CheckDockerUpgrade(t.Context(), dir))
+		require.Error(t, VerifyOfflineDocker(t.Context(), dir))
+		require.False(t, NewManager(dir).SnapshotStop(t.Context()).LoadKnown)
+	}
+	for _, body := range []string{"{\"instances\":[]}", "{\"instances\":[{\"uuid\":\"old\",\"state\":\"STOPPED\"}]}"} {
+		require.NoError(t, os.WriteFile(index, []byte(body), 0600))
+		require.NoError(t, CheckDockerUpgrade(t.Context(), dir))
+		require.True(t, NewManager(dir).SnapshotStop(t.Context()).LoadKnown)
 	}
 }

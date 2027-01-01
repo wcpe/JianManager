@@ -111,24 +111,30 @@ retain() {
     digests[$role-$arch]=$digest
 }
 
+retain_index() {
+    local role=$1 tag=$2 data=$3 arch digest index
+    local image="ghcr.io/wcpe/jianmanager-$role"
+    jq -e '(.manifests | length) == 2' <<<"$data" >/dev/null
+    for arch in "${platforms[@]}"; do
+        digest=$(jq -er --arg arch "$arch" '.manifests[] | select(.platform.os == "linux" and .platform.architecture == $arch) | .digest' <<<"$data")
+        retain "$role" "$arch" "$digest"
+    done
+    index=$(jq -er '.digest' <<<"$data")
+    if [[ -n ${indexes[$role]:-} && ${indexes[$role]} != "$index" ]]; then
+        echo "不可覆盖的版本标签指向不同索引：$image" >&2
+        exit 1
+    fi
+    indexes[$role]=$index
+    aliases[$role-$tag]=done
+}
+
 # 先复核全部已有版本及其平台，任何冲突都要在首次推送之前失败。
 for role in "${roles[@]}"; do
     image="ghcr.io/wcpe/jianmanager-$role"
     for tag in "v$version" "$version"; do
         data=$(lookup "$image:$tag")
         if [[ $data == null ]]; then continue; fi
-        jq -e '(.manifests | length) == 2' <<<"$data" >/dev/null
-        for arch in "${platforms[@]}"; do
-            digest=$(jq -er --arg arch "$arch" '.manifests[] | select(.platform.os == "linux" and .platform.architecture == $arch) | .digest' <<<"$data")
-            retain "$role" "$arch" "$digest"
-        done
-        index=$(jq -er '.digest' <<<"$data")
-        if [[ -n ${indexes[$role]:-} && ${indexes[$role]} != "$index" ]]; then
-            echo "不可覆盖的版本标签指向不同索引：$image" >&2
-            exit 1
-        fi
-        indexes[$role]=$index
-        aliases[$role-$tag]=done
+        retain_index "$role" "$tag" "$data"
     done
     for arch in "${platforms[@]}"; do
         data=$(lookup "$image:v$version-$arch")
@@ -144,6 +150,12 @@ for role in "${roles[@]}"; do
         tag="$image:v$version-$arch"
         docker tag "jianmanager-$role:$GITHUB_SHA-$arch" "$tag"
         verify_tag
+        # 预查后的并发写入或延迟可见的版本必须重新核对，不能覆盖。
+        data=$(lookup "$tag")
+        if [[ $data != null ]]; then
+            retain "$role" "$arch" "$(jq -er '.digest' <<<"$data")"
+            continue
+        fi
         docker push "$tag" | tee "$dir/$role-$arch.log"
         written+=("$tag")
         verify_tag
@@ -156,7 +168,10 @@ for role in "${roles[@]}"; do
     for tag in "v$version" "$version"; do
         if [[ -z ${aliases[$role-$tag]:-} ]]; then
             verify_tag
-            if [[ -z ${indexes[$role]:-} ]]; then
+            data=$(lookup "$image:$tag")
+            if [[ $data != null ]]; then
+                retain_index "$role" "$tag" "$data"
+            elif [[ -z ${indexes[$role]:-} ]]; then
                 docker buildx imagetools create --tag "$image:$tag" "$image@$amd64" "$image@$arm64"
                 written+=("$image:$tag")
                 data=$(lookup "$image:$tag")

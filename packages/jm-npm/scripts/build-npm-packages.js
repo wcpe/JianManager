@@ -5,6 +5,7 @@
 // 再发布全部平台分包，最后才发布依赖它们的主包。
 const { execFileSync } = require("node:child_process")
 const { createHash } = require("node:crypto")
+const { isDeepStrictEqual } = require("node:util")
 const fs = require("node:fs")
 const os = require("node:os")
 const path = require("node:path")
@@ -90,42 +91,58 @@ function copyExecutable(from, to) {
   fs.chmodSync(to, 0o755)
 }
 
+// 同一份模板同时用于生成和验收，拒绝影响解析、依赖或平台选择的额外字段。
+function mainManifest(tool, version) {
+  const { template, platforms } = tools[tool]
+  const main = JSON.parse(fs.readFileSync(path.join(root, template), "utf8"))
+  const name = "@wcpe/" + tool
+  const names = platforms.map(id => name + "-" + id)
+  if (main.name !== name || main.repository.url !== repository.url ||
+      !isDeepStrictEqual(main.bin, { [tool]: "bin/" + tool + ".js" }) ||
+      Object.keys(main.optionalDependencies).length !== names.length ||
+      !names.every(n => main.optionalDependencies[n] === main.version)) {
+    throw Error(name + " 入口、来源或平台清单与对应模板不一致")
+  }
+  return { ...main, version, optionalDependencies: Object.fromEntries(names.map(n => [n, version])) }
+}
+
+function platformManifest(main, id) {
+  const [platform, arch] = id.split("-")
+  return {
+    name: main.name + "-" + id, version: main.version, repository, os: [platform], cpu: [arch],
+    description: main.name.slice("@wcpe/".length) + " 的 " + id + " 制品，请安装 " + main.name,
+    engines: main.engines, files: ["bin"],
+  }
+}
+
+function launcherBytes() {
+  return Buffer.from(fs.readFileSync(path.join(root, "bin", "jm.js"), "utf8").replace(/\r\n/g, "\n"))
+}
+
 function buildPackages({ dist, output, version }) {
   if (!/^\d+\.\d+\.\d+(?:-dev(?:\+g[0-9a-f]+)?|-rc\.(?:0|[1-9]\d*))?$/.test(version)) throw Error("版本号无效")
   const native = []
   const mains = []
-  for (const [tool, { template, platforms }] of Object.entries(tools)) {
-    const main = JSON.parse(fs.readFileSync(path.join(root, template), "utf8"))
-    const name = "@wcpe/" + tool
-    const names = platforms.map(id => name + "-" + id)
-    if (main.name !== name || main.repository.url !== repository.url ||
-        main.bin[tool] !== "bin/" + tool + ".js" ||
-        Object.keys(main.optionalDependencies).length !== names.length ||
-        !names.every(n => main.optionalDependencies[n] === main.version)) {
-      throw Error(name + " 入口、来源或平台清单与对应模板不一致")
-    }
+  for (const [tool, { platforms }] of Object.entries(tools)) {
+    const main = mainManifest(tool, version)
     for (const id of platforms) {
-      const [platform, arch] = id.split("-")
+      const [platform] = id.split("-")
       const ext = platform === "win32" ? ".exe" : ""
       const file = tool + "-" + id.replace("win32", "windows").replace("x64", "amd64") + ext
       const dir = path.join(output, tool + "-" + id)
-      const manifest = {
-        name: name + "-" + id, version, repository, os: [platform], cpu: [arch],
-        description: tool + " 的 " + id + " 制品，请安装 " + name,
-        engines: main.engines, files: ["bin"],
-      }
+      const manifest = platformManifest(main, id)
       native.push(prepareDir(dir, manifest))
       const source = path.join(dist, file)
       validateExecutable(source, tool, id, version)
       copyExecutable(source, path.join(dir, "bin", tool + ext))
       fs.writeFileSync(path.join(dir, "README.md"),
-        "# " + manifest.name + "\n\n由 npm 按平台自动选择。请安装主包 " + name + "。\n")
+        "# " + manifest.name + "\n\n由 npm 按平台自动选择。请安装主包 " + main.name + "。\n")
     }
     const dir = path.join(output, tool + "-main")
-    mains.push(prepareDir(dir, {
-      ...main, version, optionalDependencies: Object.fromEntries(names.map(n => [n, version])),
-    }))
-    copyExecutable(path.join(root, "bin", "jm.js"), path.join(dir, main.bin[tool]))
+    mains.push(prepareDir(dir, main))
+    const launcher = path.join(dir, main.bin[tool])
+    fs.writeFileSync(launcher, launcherBytes(), { mode: 0o755 })
+    fs.chmodSync(launcher, 0o755)
     fs.copyFileSync(path.join(root, "README.md"), path.join(dir, "README.md"))
   }
   return [...native, ...mains]
@@ -194,20 +211,18 @@ function validatePackageContents(item, archive) {
   const entry = "bin/" + tool + ext
   const program = files.get("package/" + entry)
   const bad = () => { throw Error(item.name + " 归档内部身份、依赖或程序摘要不符") }
-  if (!program || !files.has("package/README.md") || meta.name !== item.name || meta.version !== item.version ||
-      meta.repository?.url !== repository.url || meta.scripts || meta.dependencies || meta.peerDependencies ||
+  const main = mainManifest(tool, item.version)
+  const id = osName && osName + "-" + cpu
+  const expected = id ? platformManifest(main, id) : main
+  if (!program || !files.has("package/README.md") || !isDeepStrictEqual(meta, expected) ||
       (ext !== ".exe" && program.mode !== 0o755) ||
       createHash("sha256").update(program.data).digest("hex") !== item.programSHA256) bad()
-  if (osName) {
-    if (meta.bin || meta.optionalDependencies || !Array.isArray(meta.os) || !Array.isArray(meta.cpu) ||
-        meta.os.length !== 1 || meta.os[0] !== osName || meta.cpu.length !== 1 || meta.cpu[0] !== cpu) bad()
-    validateProgram(program.data, entry, tool, osName + "-" + cpu, item.version)
+  if (id) {
+    validateProgram(program.data, entry, tool, id, item.version)
   } else {
-    const platforms = tools[tool].platforms
-    if (meta.os || meta.cpu || meta.bin?.[tool] !== entry || Object.keys(meta.bin).length !== 1 ||
-        Object.keys(meta.optionalDependencies || {}).length !== platforms.length ||
-        !platforms.every(id => meta.optionalDependencies[item.name + "-" + id] === item.version) ||
-        !program.data.equals(fs.readFileSync(path.join(root, "bin", "jm.js")))) bad()
+    // 已有 Windows 归档仍按原字节验证摘要，只允许同一入口的两种换行。
+    const lf = launcherBytes()
+    if (!program.data.equals(lf) && !program.data.equals(Buffer.from(lf.toString().replace(/\n/g, "\r\n")))) bad()
   }
 }
 

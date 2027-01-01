@@ -239,3 +239,13 @@ func TestServiceSwitchOnlyPendingRecoveryMayDiscardBadSource(t *testing.T) {
 	require.NoError(t, switchManagedServiceBinary(ctx, root, next, original, true))
 	checkSwitchFixture(t, f, s.from)
 }
+
+func TestUpgradePendingKeepsDockerEndpoint(t *testing.T) {
+	t.Setenv("DOCKER_HOST", "tcp://127.0.0.1:0")
+	f := newManagedUpgradeFixture(t)
+	p := upgradePending{Action: "upgrade", Role: "worker", DockerEndpoint: "changed"}
+	target := componentTarget{Root: f.opts.root, Role: "worker", Worker: "lobby"}
+	require.ErrorContains(t, p.verifyEngine(t.Context(), target), "端点")
+	p.Action = "rollback"
+	require.NoError(t, p.verifyEngine(t.Context(), target))
+}

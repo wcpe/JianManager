@@ -128,6 +128,20 @@ test("两个入口从同一个发行目录制包，分包名称与实际制品�
   mutate(0, '@wcpe/jm-linux-x64', '@wcpe/jm-linux-x86')
   mutate(7, '"@wcpe/jm-linux-x64": "1.2.3"', '"@wcpe/jm-linux-x64": "1.2.4"')
   mutate(7, '#!/usr/bin/env node', '#!/usr/bin/env ruby')
+  // 保持文件长度和 tar 头不变，模拟仅包内模块入口发生变化。
+  const replaceMetadata = (index, patch) => {
+    const content = gunzipSync(fs.readFileSync(packed[index].file))
+    const start = content.indexOf('{\n  "name":')
+    assert.ok(start >= 0)
+    const original = content.subarray(start, content.indexOf(0, start)).toString("utf8")
+    const replacement = JSON.stringify({ ...JSON.parse(original), ...patch })
+    assert.ok(replacement.length <= original.length)
+    mutate(index, original, replacement.padEnd(original.length))
+  }
+  replaceMetadata(0, { exports: { ".": "./bin/jm" } })
+  replaceMetadata(0, { libc: ["musl"] })
+  replaceMetadata(0, { main: "stale.js" })
+  replaceMetadata(7, { type: "module" })
   manifest[0].file = "wrong.tgz"
   fs.writeFileSync(manifestPath, JSON.stringify(manifest))
   assert.throws(() => loadPackedPackages(path.join(opts.output, "packs"), version), /格式无效/)
@@ -444,4 +458,26 @@ test("平台程序必须与正式发行文件一一对应", () => {
   for (const assets of [[], [asset, asset], [{ ...asset, digest: "sha256:" + "b".repeat(64) }]]) {
     assert.throws(() => verifyReleasePrograms(packs, assets), /正式 Release/)
   }
+})
+
+test("共享启动器在 LF 与 CRLF 检出时生成相同 LF 字节", t => {
+  const temp = fixture(t)
+  const local = path.join(temp.tmp, "jm-npm")
+  fs.mkdirSync(path.join(local, "scripts"), { recursive: true })
+  fs.writeFileSync(path.join(local, "scripts", "build-npm-packages.js"), fs.readFileSync(path.join(__dirname, "build-npm-packages.js")))
+  fs.mkdirSync(path.join(local, "bin"))
+  for (const name of ["package.json", "jmctl.json", "README.md"]) fs.copyFileSync(path.join(root, name), path.join(local, name))
+  const copy = require(path.join(local, "scripts", "build-npm-packages.js"))
+  const source = path.join(local, "bin", "jm.js")
+  const lf = fs.readFileSync(path.join(root, "bin", "jm.js"), "utf8").replace(/\r\n/g, "\n")
+  fs.writeFileSync(source, lf.replace(/\n/g, "\r\n"))
+  const packs = copy.buildPackages(temp)
+  for (const tool of ["jm", "jmctl"]) {
+    assert.equal(fs.readFileSync(path.join(temp.output, tool + "-main", "bin", tool + ".js"), "utf8"), lf)
+  }
+  copy.packPackages(packs, temp.output, process.env)
+  fs.writeFileSync(source, lf)
+  assert.equal(copy.loadPackedPackages(path.join(temp.output, "packs"), version).length, 9)
+  fs.writeFileSync(source, lf.replace(/\n/g, "\r\n"))
+  assert.equal(copy.loadPackedPackages(path.join(temp.output, "packs"), version).length, 9)
 })

@@ -107,6 +107,14 @@ func (m *jmctlManifest) retainPreviousWorker(t componentTarget) error {
 	return m.retainWorkerImage(p.component(t))
 }
 
+func verifyUpgradeEngine(ctx context.Context, t componentTarget, expected string) (string, error) {
+	dir := filepath.Join(componentDataRoot(t), "var", "servers")
+	if err := rejectInstallLinks(dir); err != nil {
+		return "", err
+	}
+	return workerprocess.VerifyUpgradeEngine(ctx, dir, expected)
+}
+
 func (rt upgradeRuntime) plan(ctx context.Context, t componentTarget, tool jmctlManifestComponent, artifacts map[string]PlannedArtifact, kind string) (upgradeChange, error) {
 	c := t.Component
 	if t.Role == "worker" {
@@ -165,13 +173,11 @@ func (rt upgradeRuntime) plan(ctx context.Context, t componentTarget, tool jmctl
 		return change, nil
 	}
 	if change.Changed && c.Role == "worker" && artifacts != nil {
-		dir := filepath.Join(componentDataRoot(t), "var", "servers")
-		if err := rejectInstallLinks(dir); err != nil {
+		endpoint, err := verifyUpgradeEngine(ctx, t, "")
+		if err != nil {
 			return change, err
 		}
-		if err := workerprocess.CheckDockerUpgrade(ctx, dir); err != nil {
-			return change, err
-		}
+		change.DockerEndpoint = endpoint
 	}
 	if change.Changed {
 		if _, err := existingUpgradeDirectory(t, next); err != nil {

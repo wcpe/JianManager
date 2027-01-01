@@ -70,6 +70,7 @@ func checkUpgradeHealth(t componentTarget, expectedNode string, status overviewS
 // 一次只允许一个组件处于切换过程中。清单中的当前制品保持为旧版本，
 // 新服务通过就绪检查后才与清除待办、记录回退点一起原子提交。
 type upgradePending struct {
+	DockerEndpoint  string            `json:"dockerEndpointSha256,omitempty"`
 	UnconfirmedStop *fleetObservation `json:"unconfirmedStop,omitempty"`
 	ID              string            `json:"id"`
 	Action          string            `json:"action"`
@@ -162,7 +163,7 @@ func (p upgradePending) writeCheckpoint(t componentTarget, phase string, loss *u
 func (rt upgradeRuntime) apply(ctx context.Context, change upgradeChange, action, id string) error {
 	t := change.target
 	p := upgradePending{ID: id, Action: action, Role: t.Role, Worker: t.Worker, Next: change.next, Registered: change.Registered,
-		Running: change.Running, ConfigSHA: change.configSHA, NodeUUID: change.nodeUUID}
+		Running: change.Running, ConfigSHA: change.configSHA, NodeUUID: change.nodeUUID, DockerEndpoint: change.DockerEndpoint}
 	accept := ""
 	if change.Impact != nil {
 		accept = change.Impact.Fingerprint
@@ -187,6 +188,20 @@ func (rt upgradeRuntime) apply(ctx context.Context, change upgradeChange, action
 	return rt.advance(ctx, t, accept)
 }
 
+func (p upgradePending) verifyEngine(ctx context.Context, t componentTarget) error {
+	if t.Role != "worker" || p.Action != "upgrade" {
+		return nil
+	}
+	endpoint, err := verifyUpgradeEngine(ctx, t, p.DockerEndpoint)
+	if err != nil {
+		return err
+	}
+	if endpoint != p.DockerEndpoint {
+		return errors.New("升级预览后新增 Docker 管理记录，请重新核对")
+	}
+	return nil
+}
+
 func (p upgradePending) precheck(ctx context.Context, rt upgradeRuntime, t componentTarget) error {
 	if err := p.verifyFiles(t); err != nil {
 		return err
@@ -200,6 +215,9 @@ func (p upgradePending) precheck(ctx context.Context, rt upgradeRuntime, t compo
 	}
 	if !p.Registered && !errors.Is(err, ErrServiceTargetUnknown) || p.Registered && state.Stopped == p.Running {
 		return fmt.Errorf("%w: 服务注册或运行状态已变化", errRefused)
+	}
+	if err := p.verifyEngine(ctx, t); err != nil {
+		return err
 	}
 	if !p.Running {
 		return checkUpgradeWorkerStopped(t)
@@ -256,6 +274,11 @@ func (p upgradePending) switchBinary(ctx context.Context, rt upgradeRuntime, t c
 	}
 	if err := checkUpgradeWorkerStopped(t); err != nil {
 		return err
+	}
+	if !restore {
+		if err := p.verifyEngine(ctx, t); err != nil {
+			return err
+		}
 	}
 	return rt.switchService(ctx, t.Root, from, to, p.Registered)
 }
@@ -489,6 +512,11 @@ func (rt upgradeRuntime) resume(ctx context.Context, o upgradeOptions, targets [
 			restore = true
 		}
 	}
+	if !restore {
+		if err := p.verifyEngine(ctx, t); err != nil {
+			return result, err
+		}
+	}
 	next := p.Next
 	if restore {
 		if err := p.verifyOriginal(t); err != nil {
@@ -497,7 +525,7 @@ func (rt upgradeRuntime) resume(ctx context.Context, o upgradeOptions, targets [
 		next = upgradeRecord(t.Component, "")
 	}
 	change := upgradeChange{target: t, upgradeComponentResult: upgradeComponentResult{
-		Role: p.Role, NodeName: p.Worker, Previous: t.Component.Version, Version: next.Version, SHA256: next.SHA256,
+		DockerEndpoint: p.DockerEndpoint, Role: p.Role, NodeName: p.Worker, Previous: t.Component.Version, Version: next.Version, SHA256: next.SHA256,
 		EmergencySHA256: next.EmergencySHA256, Changed: true, Registered: p.Registered, Running: p.Running,
 	}}
 	switch p.Phase {

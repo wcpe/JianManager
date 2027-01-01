@@ -38,6 +38,7 @@ type upgradeResult struct {
 }
 
 type upgradeComponentResult struct {
+	DockerEndpoint  string         `json:"dockerEndpointSha256,omitempty"`
 	Role            string         `json:"role"`
 	NodeName        string         `json:"nodeName,omitempty"`
 	Previous        string         `json:"previous"`

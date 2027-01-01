@@ -54,14 +54,20 @@ func ResolveMigrationTarget(cfg config.DatabaseConfig, workDir string) (Migratio
 			if !filepath.IsAbs(workDir) || filepath.VolumeName(path) != "" {
 				return target, errors.New("相对数据库路径必须用 --work-dir 指定原服务的绝对工作目录")
 			}
-			path = filepath.Join(workDir, path)
+			// Join 会先消去“链接/..”，与 SQLite 逐段跟随目录链接的结果不同。
+			// 保留原始层级直到 EvalSymlinks，再对照文件系统实际打开的目标。
+			path = workDir + string(filepath.Separator) + path
 		}
-		path, err := filepath.EvalSymlinks(path)
+		original, err := os.Stat(path)
+		if err != nil || !original.Mode().IsRegular() || original.Size() == 0 {
+			return target, invalid
+		}
+		path, err = filepath.EvalSymlinks(path)
 		if err != nil {
 			return target, invalid
 		}
 		info, err := os.Stat(path)
-		if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+		if err != nil || !os.SameFile(original, info) {
 			return target, invalid
 		}
 		_, query, _ := strings.Cut(dsn, "?")

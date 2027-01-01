@@ -69,6 +69,11 @@ func (r *upgradeSwitchRecovery) apply(ctx context.Context, rt upgradeRuntime, t 
 	if observed != r.serviceSwitchState {
 		return fmt.Errorf("%w: 服务注册或运行状态已改变，请重新预览", errRefused)
 	}
+	if !restore {
+		if err := p.verifyEngine(ctx, t); err != nil {
+			return err
+		}
+	}
 	if r.stop {
 		live, err := rt.running(ctx, r.active)
 		if err != nil {

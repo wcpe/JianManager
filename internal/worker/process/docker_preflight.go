@@ -26,16 +26,24 @@ func (m *Manager) legacyDockerHints(known map[string]bool) error {
 		return err
 	}
 	defer f.Close()
+	const maxIndexBytes = 8 << 20
+	raw, err := io.ReadAll(io.LimitReader(f, maxIndexBytes+1))
 	var idx InstanceIndex
-	if err := json.NewDecoder(io.LimitReader(f, 8<<20)).Decode(&idx); err != nil {
-		return err
+	if err != nil || len(raw) > maxIndexBytes || json.Unmarshal(raw, &idx) != nil || idx.Instances == nil {
+		return errors.New("节点实例清单不完整")
 	}
+	seen := make(map[string]bool, len(idx.Instances))
 	for _, inst := range idx.Instances {
-		if inst.ProcessType == string(ProcessTypeDocker) {
-			if inst.UUID == "" {
-				return errors.New("清单中的 Docker 实例缺少标识")
-			}
+		if strings.TrimSpace(inst.UUID) == "" || seen[inst.UUID] || strings.TrimSpace(inst.State) == "" {
+			return errors.New("节点实例标识或状态缺失，或标识重复")
+		}
+		seen[inst.UUID] = true
+		switch ProcessType(inst.ProcessType) {
+		case ProcessTypeDocker:
 			known[inst.UUID] = true
+		case "", ProcessTypeDirect, ProcessTypeDaemon, ProcessTypeRCON: // 旧清单允许省略启动方式。
+		default:
+			return errors.New("节点实例启动方式未知")
 		}
 	}
 	return nil
@@ -134,7 +142,6 @@ func (m *Manager) checkDockerStop(ctx context.Context, entries []os.DirEntry, e 
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	hintsComplete := true
 	known := make(map[string]bool)
 	verified := make(map[string]StopTargetEvidence)
 	runs := make(map[string]dockerRun)
@@ -158,13 +165,10 @@ func (m *Manager) checkDockerStop(ctx context.Context, entries []os.DirEntry, e 
 			known[run.Instance] = true
 			runs[run.Container] = run
 		case entry.Name() == InstanceIndexFilename:
-			// 运行中的管理器仍有本代实例表和启动记录。离线时不能忽略损坏的旧版线索。
+			// 不能将受损或截断的旧清单当成没有 Docker 记录。
 			if !entry.Type().IsRegular() || m.legacyDockerHints(known) != nil {
-				hintsComplete = false
-				if offline {
-					e.blockDocker("")
-					return
-				}
+				e.blockDocker("")
+				return
 			}
 		}
 	}
@@ -186,7 +190,7 @@ func (m *Manager) checkDockerStop(ctx context.Context, entries []os.DirEntry, e 
 	list, err := listDockerStopContainers(ctx, cli)
 	if err != nil {
 		// 该节点从未登记过 Docker，且宿主未安装或当前账户无权使用引擎。
-		if !offline && hintsComplete && len(known) == 0 && localDockerEndpoint(host) && errdefs.IsInvalidArgument(err) {
+		if !offline && len(known) == 0 && localDockerEndpoint(host) && errdefs.IsInvalidArgument(err) {
 			if engine, ok := cli.(engineClient); ok && m.legacyEngineUnrelated(ctx, engine) {
 				return
 			}

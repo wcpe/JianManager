@@ -156,6 +156,9 @@ class ContainerDistribution(unittest.TestCase):
                        GITHUB_REF="refs/tags/v1.2.3", GITHUB_SHA="1" * 40, GH_TOKEN="test", GITHUB_ACTOR="example",
                        TMPDIR=d, PATH=d + os.pathsep + os.environ["PATH"])
             for case, ok, pushes, tags in (("retag", False, 1, 0),
+                                           ("late_version", False, 0, 0), ("late_match", True, 0, 0),
+                                           ("late_arch_conflict", False, 0, 0), ("late_arch_match", True, 0, 0),
+                                           ("late_denied", False, 0, 0),
                                            ("split", False, 0, 0), ("stale_index", True, 0, 3),
                                            ("bad_copy", False, 0, 1),
                                            ("switch", False, 6, 7), ("new", True, 6, 9), ("buildx_new", True, 6, 9),
@@ -244,6 +247,26 @@ else:
         else:
             print(json.dumps(dict(manifests=entries)))
     elif args[-1] == "{{json .Manifest}}":
+        # 预查返回缺失，在写入前才看到其他发布者已经创建的标签。
+        late_version = case in ("late_version", "late_match") and ref.endswith("jianmanager-jm:1.2.3")
+        late_arch = case in ("late_arch_conflict", "late_arch_match", "late_denied") and "jianmanager-control-plane:" in ref and not ref.endswith(":latest")
+        if late_version or late_arch:
+            if not copied(ref).exists():
+                copied(ref).write_text("absent")
+                sys.exit("manifest unknown")
+            if late_version:
+                top = "e" if case == "late_version" else "f"
+                print(json.dumps(dict(digest="sha256:"+top*64, manifests=entries)))
+            elif ref.endswith("-amd64") or ref.endswith("-arm64"):
+                if case == "late_denied":
+                    sys.exit("permission denied")
+                if case == "late_arch_conflict" and ref.endswith("-amd64"):
+                    print(json.dumps(dict(digest="sha256:"+"b"*64)))
+                    sys.exit(0)
+                print(json.dumps(dict(digest=entries[int(arch=="arm64")]["digest"])))
+            else:
+                print(json.dumps(dict(digest="sha256:"+"f"*64, manifests=entries)))
+            sys.exit(0)
         if copied(ref).exists():
             index = "e" if case=="bad_copy" else "f"
             print(json.dumps(dict(digest="sha256:"+index*64, manifests=entries)))

@@ -8,7 +8,7 @@
 
 ## 设计要点（详见 ADR-019）
 
-- Worker 经本机 Docker 守护进程（`github.com/moby/moby/client`，FromEnv 自动发现，宿主 Engine API 最低 1.40）管理容器。已登记 Docker 实例的节点升级前检查本机 API。没有管理记录时，停机预检对本机 1.24 至 1.39 只读获取有限的容器清单，遇到归属线索或证据不完整仍阻止停机。手工拉取与启动前拉取都会等待完整响应流，下载或解包错误反馈给调用方。CP 不直连 Docker，容器/镜像操作经 gRPC 委托 Worker。
+- Worker 经本机 Docker 守护进程（`github.com/moby/moby/client`，FromEnv 自动发现，宿主 Engine API 最低 1.40）管理容器。已登记 Docker 实例的节点升级前检查本机 API。有运行记录时还要核对文件名、节点归属和端点摘要，清单必须是单个完整对象且实例标识无重复。没有管理记录时，停机预检对本机 1.24 至 1.39 只读获取有限的容器清单，遇到归属线索或证据不完整仍阻止停机。手工拉取与启动前拉取都会等待完整响应流，下载或解包错误反馈给调用方。CP 不直连 Docker，容器/镜像操作经 gRPC 委托 Worker。
 - 一个实例 ⇄ 一个容器（命名 `jianmanager-<uuid>`）；`tty=false` + 三路 attach，stdout/stderr 经 `stdcopy` 解复用接终端与日志采集。
 - 工作目录（ADR-010 数据根宿主绝对路径）bind-mount 到容器 `/data`；端口经 `PortBindings` 把容器内端口（MC 约定 25565）发布到 FR-032 端口池分配的宿主端口。
 - docker 模式不叠 daemon wrapper（隔离由 Docker 守护进程提供）；JDK 随镜像提供，不注入宿主 JAVA_HOME。
