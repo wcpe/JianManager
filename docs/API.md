@@ -516,6 +516,12 @@ MCP 工具 node_mcbot_check 与 node_mcbot_update 要求 node.operate 及目标�
 - **权限**: `instance:read`（且须可访问该实例）
 - **说明**: 详情/单查响应增 `capabilities` —— 按当前 `(type, role)` 现算的实例能力画像（FR-445/ADR-091，结构见 `model.InstanceCapabilityProfile`：`type`/`role`/`mcSemantics`/有序 `capabilities[]`/各能力 `sources`）。**不落库、不缓存**，仅在详情/单查路径填充（列表响应不带）；前端据此显隐详情页 Tab。Tab 显隐只由 `capabilities` 决定，`mcSemantics` 只影响同一 Tab 内字段取舍。MCP `agent_get_instance` 同源透出。
 
+### MCP 更新 daemon 内存预算
+
+`instance_update_config` 接受可选整数 `daemonMemoryMb`（MiB），沿用 `instance.configure` 和现有实例范围、审批及租约检查。只对 daemon 实例开放。正值不得小于启动命令里可解析的 `-Xmx`。缺省保留原值，零清除显式声明。负数、小数、字符串和溢出值均拒绝。
+
+直接执行成功时返回 `id`、`daemonMemoryMb` 和 `effectiveOnNextStart: true`，不返回其他环境变量。下次启动按声明加四分之一向上取整核算硬限。Docker 仍使用 `memLimitMb`。本字段仅在 MCP 工具中提供。
+
 ### PUT /api/v1/instances/:id
 - 只提交改动的字段。可选的 `name` 不能全为空白，最多 128 个字符。
 - 搬迁中或搬迁失败时拒绝更新，返回 409 `IMPORT_NOT_READY`。
@@ -5233,6 +5239,8 @@ Control Plane 内嵌 MCP 网关（最小 JSON-RPC over HTTP，无第三方 MCP S
 - **FR-467 工具约定**：`instance_quota_status` 为观测聚合读（`observability.read`），不改实例。`V1Allowed=false`、`HTTPInContract=false`（HTTP 侧另有 `/instances/:id/quota`）。**能力面口径（M-2）**：本工具与 `instance_crash_trend` 走 `observability.read`，是其 HTTP 端点权限（`instance.read`）的**有意放宽**，与既有 `instance_list_crash_snapshots` 沿袭同一面——目的是让「纯观测 Token」无需持有实例读写能力即可读取配额与崩溃趋势；HTTP 侧仍按 `instance.read` 收敛，两侧差异以本节为准（不再视为漂移）。
 - **FR-468 工具约定**：读 `instance.read`、升级/回滚 `instance.write`（改可执行内容但可一级回滚，比 destructive 轻）。升级/回滚都要求实例**已停止**（运行中返回中文错误），且都记 `binary_upgrade` 任务。三者均 `V1Allowed=false`、`HTTPInContract=false`（HTTP 侧另有 `/binary-version` 三端点）。
 - **FR-470 工具约定**：`instance_crash_trend` 返回按 (天 × 根因) 聚合的趋势 + 同类聚合，来源是**独立汇总表**（`InstanceCrashStat`，不随 K=5 快照裁剪而丢失历史）；可选 `days` 默认 30、上限 365。`V1Allowed=false`、`HTTPInContract=false`（HTTP 侧另有 `/crash-trend`）。
+- **代理探针检查** `probe_proxy_status` 需要 V2 `plugin.read` 和目标实例范围，参数为 `id` 和 `platform`（`bungeecord` 或 `velocity`）。返回 `instanceId`、`platform`、`jarSha256`、`revision`、`identityState`（`missing`、`present` 或 `invalid`）、`connected`、`changed`、`restartRequired`。磁盘身份与实时桥会话分别检查。
+- **代理托管接入** `probe_proxy_enroll` 需要 V2 `plugin.write` 和目标实例范围，遵循测试租约与生产审批。在检查参数基础上提供 `mode`（`attach` 或 `reissue`）、`confirmInstanceName` 和 `expectedRevision`。后者原样传入检查返回的字符串，状态漂移后应重新检查。只向已有代理的 ServerProbe 数据目录写入托管身份，不上传插件、不重启实例、不向调用者返回凭据。操作后检查 `changed`，申请审批时以最终审批结果为准。
 - **探针诊断**（`observability.read` 且实例在 scope 内）：`probe_tools` 保持 `{tools:[...]}` 形状，返回探针声明与 CP 允许名单（`IsReadOnlyProbeDiagnostic`）的交集。`probe_diagnose` 独立核验工具名在允许名单内（`ProbeInvocationDenial`；当前只按工具名，不按参数拒绝）。**Arthas 全族已放开**（含 `arthas_execute` 的任意命令、`arthas_redefine`/`retransform`/`revert`/`ognl`/`tt`、watch/trace 族的 `expression` 参数）——风险由 `observability.read` 能力 + 实例 scope + 调用流水审计承担；仍排除 `server_command`（任意控制台命令）、`gc_stats`、`jfr_stop`。开发模式（`server.dev_mode=true`）下门禁整体失效：`probe_tools` 不过滤、`probe_diagnose` 不做名单检查。<br>失败流水只记固定结果码，不存参数、回执或未脱敏错误。
 - **tools/list**：按当前 Token 的能力与潜在可用 scope **动态裁剪**（V1 兼容解释器；V2 capability）。空能力 V2 仅见 `agent_whoami`。
 - **tools/call**：无论是否出现在 list，均做最终授权；可信目标由 CP 解析；生命周期写操作使用 expected-node 派发。策略拒绝 → HTTP **200** + MCP `result.isError=true` + 中文 message（**不得 5xx**）。

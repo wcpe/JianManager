@@ -558,6 +558,7 @@ func setupWithAccessLog(svcs *Services, jwtSecret string, access gin.LoggerConfi
 				// 执行面审计（approval.executed / approval.execute_failed）。
 				svcs.ApprovalExec.SetAudit(svcs.Audit)
 				unwired := service.RegisterApprovalAdapters(svcs.ApprovalExec, service.ApprovalAdapterDeps{
+					ProbeUpdate:   svcs.ProbeUpdate,
 					Instance:      svcs.Instance,
 					Node:          svcs.Node,
 					File:          svcs.File,

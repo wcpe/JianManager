@@ -373,6 +373,9 @@ internal/worker/
 
 ### 6.1 gRPC（Control Plane ↔ Worker Node）
 
+已有 BungeeCord 和 Velocity 的探针接入使用 WorkerService.ManageProxyProbe。控制面从授权目标解析实例、节点与本机桥端口，仅经反向隧道发送签发好的身份。Worker 校验平台配置、插件入口、实例归属和当前节点的桥签名，按检查版本原子写入。旧节点不回退到后端部署或通用文件写入。当前连接状态来自插件桥的实例会话表，磁盘写入不代表已建立新会话。
+
+
 #### Worker 日志平台数据面（FR-473～484）
 
 > **2026-11-01 重写**：本节整段按**当前真架构**重写。原表述里「cutover 默认关闭」「冷层搬运驱动器」

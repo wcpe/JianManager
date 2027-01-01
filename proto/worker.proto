@@ -403,6 +403,8 @@ service WorkerService {
   rpc ManageMcbot(ManageMcbotRequest) returns (ManageMcbotResponse);
   // 仅处理控制面解析后的明确插件目标。预览和采样不写盘，应用必须带回本代次逐文件凭据。
   rpc ProcessGitOpsPlugins(PluginConfigRequest) returns (PluginConfigResponse);
+  // 仅检查或写入已安装探针的代理身份，旧节点不回退到通用写文件。
+  rpc ManageProxyProbe(ManageProxyProbeRequest) returns (ManageProxyProbeResponse);
 }
 
 // === 注册 ===
@@ -3449,4 +3451,22 @@ message PluginConfigResponse {
   string backup_id = 4;
   // 仅失败时指出请求中哪一项目标被拒绝，从零开始。
   uint32 failed_index = 5;
+}
+
+// 目标由控制面解析。身份只走反向隧道，禁止回显到响应、错误或日志。
+message ManageProxyProbeRequest {
+  string instance_uuid = 1;
+  string platform = 2; // bungeecord / velocity
+  string operation = 3; // inspect / attach / reissue
+  string expected_revision = 4;
+  string identity_json = 5;
+  uint32 bridge_port = 6; // 来自目标节点登记信息
+}
+
+message ManageProxyProbeResponse {
+  string jar_sha256 = 1;
+  string revision = 2; // 绑定实例、平台、插件与现有身份的不透明版本
+  string identity_state = 3; // missing / present / invalid
+  bool connected = 4; // 当前桥会话，不代表新身份已生效
+  bool changed = 5;
 }

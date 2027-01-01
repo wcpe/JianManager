@@ -45,7 +45,7 @@ func (d ApprovalAdapterDeps) CheckApprovalConfirmation(p *AgentPrincipal, action
 	switch action {
 	case AgentActionInstanceSnapshotRollback:
 		key = "snapshotId"
-	case AgentActionInstanceKill, AgentActionInstanceDelete, AgentActionFileDelete, AgentActionNodePurgeArchived,
+	case AgentActionProxyProbeEnroll, AgentActionInstanceKill, AgentActionInstanceDelete, AgentActionFileDelete, AgentActionNodePurgeArchived,
 		AgentActionFileRollback, AgentActionConfigRollback, AgentActionPluginDelete, AgentActionSecretReveal:
 	default:
 		return nil, nil
@@ -81,6 +81,12 @@ func (d ApprovalAdapterDeps) CheckApprovalConfirmation(p *AgentPrincipal, action
 		target: confirmationTarget{Action: action, ID: inst.ID, UUID: inst.UUID, NodeID: inst.NodeID},
 	}
 	switch action {
+	case AgentActionProxyProbeEnroll:
+		if _, err = ParseProxyProbeOperation(args, true); err != nil {
+			return nil, err
+		}
+		err = exactApprovalConfirmation(args, "confirmInstanceName", inst.Name)
+		c.target.Name = inst.Name
 	case AgentActionInstanceKill, AgentActionInstanceDelete:
 		if d.Instance == nil {
 			return nil, fmt.Errorf("实例服务不可用")
@@ -310,6 +316,12 @@ func (d ApprovalAdapterDeps) confirmedAdapter(action string) ApprovalAdapter {
 			return err
 		}
 		switch action {
+		case AgentActionProxyProbeEnroll:
+			op, e := ParseProxyProbeOperation(args, true)
+			if e != nil {
+				return e
+			}
+			_, err = d.ProbeUpdate.ManageProxyProbe(ctx, c.target.ID, c.target.NodeID, c.target.UUID, c.target.Name, op)
 		case AgentActionInstanceKill:
 			return d.Instance.KillForExpectedNode(c.target.ID, c.target.NodeID)
 		case AgentActionInstanceDelete:

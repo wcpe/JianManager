@@ -302,6 +302,16 @@ func validateBridgeToken(secret, tokenStr, queryInstance string) (string, error)
 	return instanceID, nil
 }
 
+// AcceptsIdentity 复用握手校验，在写盘前核对实例绑定和节点当前使用的插件桥密钥。
+func (s *PluginBridgeServer) AcceptsIdentity(instanceID, credential string) bool {
+	secret := s.currentJWTSecret()
+	if secret == "" || instanceID == "" {
+		return false
+	}
+	_, err := validateBridgeToken(secret, credential, instanceID)
+	return err == nil
+}
+
 // Handler 返回 /ws/plugin-bridge 的 HTTP handler。
 func (s *PluginBridgeServer) Handler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {

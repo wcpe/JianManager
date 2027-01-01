@@ -47,6 +47,7 @@ func TestAdaptersCoverAllRequiredActions(t *testing.T) {
 		InstanceGroup: &InstanceGroupService{}, Network: &NetworkService{},
 		Registration: &RegistrationService{}, Snapshot: &SnapshotService{},
 		BinaryVersion: &BinaryVersionService{},
+		ProbeUpdate:   &ProbeUpdateService{},
 		Provision:     &ProvisionService{},
 		Transfer:      &AgentTransferTicketService{},
 		Plugin:        &PluginService{},
