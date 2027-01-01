@@ -192,7 +192,7 @@ else:
         if case == "inaccessible":
             sys.exit("permission denied")
         if case == "new" or case == "partial" and ref.endswith(":1.2.3"):
-            sys.exit("fixture: not found")
+            sys.exit("manifest unknown")
         if case == "blob_404" and ref.endswith(":1.2.3"):
             sys.exit("config blob sha256:missing: 404 Not Found")
         if ref.endswith("-amd64") or ref.endswith("-arm64"):

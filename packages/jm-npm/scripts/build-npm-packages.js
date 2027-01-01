@@ -129,8 +129,12 @@ function buildPackages({ dist, output, version }) {
 
 // 优先调用 Node 工具链附带的 npm-cli，避免 runner 没有 npm shim 时失败。
 function npm(args, cwd, env) {
-  const npmCli = path.join(path.dirname(process.execPath), "node_modules/npm/bin/npm-cli.js")
-  const bundled = fs.existsSync(npmCli)
+  const npmCli = [
+    path.join(path.dirname(process.execPath), "node_modules/npm/bin/npm-cli.js"),
+    path.join(path.dirname(process.execPath), "../lib/node_modules/npm/bin/npm-cli.js"),
+    path.join(path.dirname(process.execPath), "../node_modules/npm/bin/npm-cli.js"),
+  ].find(fs.existsSync)
+  const bundled = Boolean(npmCli)
   const command = bundled ? process.execPath : "npm"
   const argv = bundled ? [npmCli, ...args] : args
   return execFileSync(command, argv,
