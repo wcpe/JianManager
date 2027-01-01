@@ -6,6 +6,13 @@
 
 ## 1. 系统全景
 
+### GitOps 双面板与发布边界
+
+开发测试和正式安装各自拥有控制面、数据库、数据目录、认证域、制品及 Worker。启动时先核验部署角色、Worker TLS 和数据库安装身份，再进行业务迁移及中断恢复。安装私钥只在本机，数据库记录身份摘要。新注册 Worker 持久化控制面地址及 TLS 信任信息。旧的非托管节点在升级后首次成功重连时固定绑定，升级前必须人工核对目标。详见[双面板安装](wiki/gitops.md#双面板安装)。
+
+开发测试面板用 Ed25519 签署已验证的 test 回执。正式端以本地信任的公钥核验签名、七天有效期、角色、配置变化和制品摘要。再从自己的 Git 绑定读取目标对应的已合入内容。批次持久化顺序、进度及子单，认领时比较摘要和位置，完成首台即暂停。控制面异常退出后，未确认操作须先核实。回退按逆序重建，检查当前文件仍是原单可解释的版本。
+
+
 [停机端口变更](specs/instance-port-update/spec.md)沿用实例操作锁，在端口分配锁内检查同节点占用并按实例状态条件写入，释放分配锁后同步 Worker。文件变更独立使用配置版本接口。
 
 ```
@@ -1126,6 +1133,11 @@ QQGatewayConnection ──1:N──▶ QQDiscoveredGroup  # FR-495（逻辑归�
 | gitops_observations (FR-589) | id, owner, repo, branch(保留大小写), commit_sha, tree_sha, observed_at，UNIQUE(owner,repo,branch,commit_sha) |
 | release_artifact_locks (FR-599) | id(字符串主键), digest, entries(文本，新锁保存 `{schema:2,ownerId,entries}`，最多 60 KiB), available, created_at；旧锁不改写 |
 | release_manifests (FR-599) | id, revision, source_commit, source_tree, environment, artifact_lock_id, config_digest, artifact_lock_digest, target_snapshot_digest, digest, state, created_by, created_at, supersedes_id；UNIQUE(created_by,digest) |
+| delivery_batches (FR-605) | 联合交付在配置批次上增加 jar_lock_id、jar_lock_digest、jar_plugin、jar_version、jar_sha256、jar_baseline、jar_receipt。jar_baseline 仅在控制面内部用于审批后复核 |
+| release_operations (FR-602/605) | 单实例候选和原件、环境、绑定摘要、申请人与复核人、过期时间、父单、终态回执和待回写标记。版本内容不随列表返回 |
+| gitops_workspace_commits (FR-602) | 新增 changed_files、snapshot_digest。仅记录该次提交包含的文本和 JAR 摘要声明，二进制按内容寻址存储 |
+| gitops_rollback_orders (FR-605) | id, created_by, idempotency_key, request_digest, environment, target_ids_json, source_manifest_id, target_manifest_id, history_digest, history_delivery_id, jar_lock_id, jar_lock_digest, git_commit, replay_manifest_id, replay_digest, delivery_id, state, failure_code, approval_state, approval_revision, approved_by, approved_at, approval_comment, cancel_reason, created_at, updated_at。UNIQUE(created_by,idempotency_key) |
+| gitops_rollback_targets (FR-605) | id, order_id, instance_id, state, reason, failure_code, updated_at。UNIQUE(order_id,instance_id) |
 | instance_config_versions (V2) | instance_id(FK), file_path, content, author, created_at |
 | file_versions (V2) | instance_id(FK), file_path, content_hash, content(base64,二进制安全), size, author_id, rollback_of_version_id, created_at；INDEX(instance_id,file_path)（FR-051 通用文件改前快照） |
 | assets | type(core/plugin/image/video/archive/blob/client-file/client-pack/client-core/client-updater-core), name, version, filename, sha256(寻址+去重键), md5, size, content_type, source_url, metadata(JSON), storage_state(hot/archived/external/**lost**；lost=索引存在但外置对象缺失，FR-349), storage_backend(local/s3), storage_channel_id(FK artifact_storage_channels，0=本地/无渠道；位置由记录自述，FR-347), ref_count, rel_path(相对数据根=跨后端存储键), created_at, last_used_at；UNIQUE(type,sha256) |
@@ -1245,7 +1257,8 @@ Control Plane 持有数据库唯一读写入口，浏览器与 Worker/Bot 均不
 └────────────────┴─────────────────────────────────────────┘
 ```
 
-- **左栏（常驻）= 资源主轴侧栏（FR-268，`ConsoleSidebar` / `nav-config.ts`）**：一级分组为 **平台首页 / 服务器 / 群组网络 / 观测 / 平台管理**，分组可展开、激活态使用 A+C Jian 绿主色，高频资源入口在上、平台管理入口沉底。
+- **工作区与侧栏** 使用 `lib/console/workspace-navigation.ts` 描述「服务器运维」「观测与自动化」「GitOps」「运营与分发」「平台管理」。桌面顶栏与手机底栏按权限显示工作区，侧栏与移动端菜单展示对应分组。深链仍受路由和服务端权限检查。
+  - **GitOps** 以 `/gitops` 进入当前账号的首个可见页面。「来源与编辑」包含配置源、工作区、导入预览。「实例配置」包含受管文件、插件配置和配置漂移。「发布与回退」包含制品版本、发布清单、交付批次和历史回退。清单、批次与回退单使用独立详情路由，按单据编号关联，见[页面索引](wiki/pages.md#gitops)。
   - **服务器**组展开 = 全部服务器、跨服玩家、Bot 总览、节点、超级工作台、导播台。服务器选择不依赖常驻实例树，主要走全部服务器页、节点页、命令面板搜索与 `/instances/:id` 深链。
   - **常驻服务器列（FR-293，增强 FR-240，`SidebarServerList`）**：「选择服务器」按钮（`ServerSelector`）下方常驻两区 = 收藏（置顶）+ 最近打开（LRU ≤8，已收藏去重）；行 = 状态点 + 名称（title 含节点名），点击进该服控制台并计入最近，行内星标可收藏/取消。与选择器弹窗共用 localStorage（`server-selector.favorites` / `server-selector.recent`），读写收敛 `components/console/server-selection.ts` 共享 store（模块级订阅 + `useSyncExternalStore`），弹窗、常驻列与直接路由进入实例（`InstanceConsolePage` 记入最近）三路互通；状态点数据走列表内 id 的低频合并查询（60s，复用 `['instances', id]` 同源端点），不为侧栏引入高频轮询；双空显示引导文案，折叠图标轨态不渲染。
   - **群组网络**组展开 = 网络拓扑（`/networks/topology`）与分组管理（`/networks`）。`/networks` 精确匹配，避免拓扑页同时点亮两个入口。
@@ -1536,7 +1549,7 @@ Workspace 将 `/logs` 纳入固定视口路由，`PageShell fixed`、内容区�
 #### 其他页面
 
 - **备份 `/backups`**: 按实例分组的备份列表，支持创建/恢复/删除
-- **GitHub 配置源 `/gitops/source`**（FR-589）位于观测与自动化域的配置管理入口，仅平台管理员可见。页面展示检查状态、触发方式和最近成功版本。更换仓库或分支后清空旧版本，失败时保留同一绑定的历史结果并提示异常。
+- **GitHub 配置源 `/gitops/source`**（FR-589）位于独立的 GitOps 工作区，仅平台管理员可见。页面展示检查状态、触发方式和最近成功版本。更换仓库或分支后清空旧版本，失败时保留同一绑定的历史结果并提示异常。
 - **GitOps 工作区 `/gitops/workspaces`**（FR-590～593）由 Control Plane 持有操作员隔离的工作区元数据、文件草稿、提交链、冲突草稿、环境基线和实例覆盖。工作区根路径独立于实例运行目录；文件写入以 revision 乐观锁保护，主分支推送受保护。密钥只保存环境变量引用，预检仅返回可用性。
 - **配置漂移采样** Worker 在验证配置准入后通过 `GitOpsConfigFile.semantic_sha256` 返回可选语义摘要，普通采样不回传正文。控制面在 `gitops_drift` 保存 `expected_semantic_hash`、`actual_semantic_hash`，仅在确认工作区的原始摘要匹配时为历史记录补齐期望值。交付读回和并发控制仍使用原始字节摘要。
 - **审批边界**（FR-614）默认要求独立复核。受管测试环境首次上线时，可用命名空间、审批单 ID 和计划摘要对管理员本人显式授权。授权与已冻结的申请人、清单、来源提交、首版及 Beacon 端点绑定，失效的批准不得执行。审批请求体不接受授权范围，审计保留真实的申请人和决策人。
@@ -1553,7 +1566,8 @@ Workspace 将 `/logs` 纳入固定视口路由，`PageShell fixed`、内容区�
 - **群组服 `/networks` + `/networks/topology`** (V2): `/networks/topology` 为拓扑视图（代理 + 已注册后端，含各子服在线人数），`/networks` 为群组管理；管理 proxy↔backend 注册（别名/优先级/forced-host）；群组软标签筛选与批量启停；「搭建子服 / 搭建代理」向导入口
 - **玩家管理 `/players`** (V2): 在线玩家（探针事件实时聚合，标注所在子服，BC 跨服感知，FR-066）/封禁记录/白名单三视图；踢出/封禁二次确认 + 原因输入，解封（经探针插件桥 `SendPluginCommand` 执行，FR-067）；探针未连入降级提示。**「实时事件」标签**经 SSE 驱动在线名册 + 事件流
 - **运行时/JDK** (V2): 在节点详情页 `/nodes/:id` 增「JDK」标签——列出已装 JDK、安装指定版本、登记系统已有 JDK、查看被哪些实例占用
-- **运行时与制品全局页 `/runtime-assets`（FR-082 / FR-301）**：系统域平台维护入口，Control Plane 聚合 `nodes`/`node_jdks`/`node_runtimes`/`instances`/`assets` 现有表，不新增 proto 或 Worker RPC。JDK 区按 `instances.jdk_id` 生成 `direct` 引用、按同节点 `java_major_version` 解析到同大版本最大 id JDK 生成 `major` 引用；制品区只展示 FR-045 既有 `ref_count`、类型分组、冷热/归档/外置状态与 `client-file` metadata 路径，不臆造实例级制品连接。FR-301 起 overview 加性携带**JDK 与历史扩展登记矩阵**（`node_jdks`(type=jdk，含引用实例) + `node_runtimes`(历史登记，引用恒空) 读侧拼装）与每节点/整体上次同步时间（`nodes.runtime_synced_at`，JDK syncFromWorker 成功即刷新）；`node_runtimes` 只用于历史资产只读展示，不参与当前 Worker/Bot 运行。`POST /api/v1/runtime-assets/refresh` 强制全节点库存同步——单节点失败容忍（逐节点回报 ok/error，DB 旧数据保留显旧），写审计 `runtime_assets.refresh`。端点均限平台管理员。
+- **运行时与制品全局页 `/runtime-assets`（FR-082 / FR-301）** 默认显示制品文件，`?tab=reconcile` 打开存储对账，`?tab=runtimes` 打开 JDK 运行时。管理员可从核心或插件资产进入 GitOps 下的 `/runtime-assets/versions`，按资产核对版本登记、使用关系与回滚引用。文件查询词通过页面导航状态传递。Control Plane 聚合 `nodes`/`node_jdks`/`node_runtimes`/`instances`/`assets` 现有表，不新增 proto 或 Worker RPC。JDK 区按 `instances.jdk_id` 生成 `direct` 引用、按同节点 `java_major_version` 解析到同大版本最大 id JDK 生成 `major` 引用；制品区只展示 FR-045 既有 `ref_count`、类型分组、冷热/归档/外置状态与 `client-file` metadata 路径，不臆造实例级制品连接。FR-301 起 overview 加性携带**JDK 与历史扩展登记矩阵**（`node_jdks`(type=jdk，含引用实例) + `node_runtimes`(历史登记，引用恒空) 读侧拼装）与每节点/整体上次同步时间（`nodes.runtime_synced_at`，JDK syncFromWorker 成功即刷新）；`node_runtimes` 只用于历史资产只读展示，不参与当前 Worker/Bot 运行。`POST /api/v1/runtime-assets/refresh` 强制全节点库存同步——单节点失败容忍（逐节点回报 ok/error，DB 旧数据保留显旧），写审计 `runtime_assets.refresh`。端点均限平台管理员。
+- **制品与运行查验** 目录版本通过 Control Plane 向指定节点分发，Worker 经既有反向隧道接收并校验缓存。前端逐项验证版本、节点、长度和摘要，不自动重试分发。插件详情按需查询实例的 `plugins/runtime`，核对同一进程的探针清单。缓存落位、实例安装、探针报告的名称与版本、进程实际加载的文件摘要需要分别取证。
 - **配置编辑器** (V2): 位于工作区**资源卡**（文件+配置合一，FR-130/FR-166）——复用资源管理器（`ConfigExplorer`，FR-071）呈现工作目录全部配置（递归自动发现）+ schema 表单/原始双模式 + 一致性校验 + 配置版本 diff/回滚 + 收藏书签（非独立页面）
 
 ### 8.4 核心用户流程
@@ -2111,6 +2125,18 @@ Control Plane 依照 [ADR-118](adr/118-server-artifact-catalog.md) 从目录版�
 建锁、生成清单和复核时，控制面在事务外读取实际制品并核对长度与 SHA-256。进入短事务前，再次核验操作者的实时身份和全部目标授权；事务内锁定并复查目标实例、制品锁、目录版本及其资产绑定，不调用权限服务。对 S3 制品，事务内还须复核资产原渠道的端点、桶、区域、前缀和 SSL 设置是否与实读时一致。这些存储位置参数不参与制品锁或清单的内容摘要。
 
 使用目录制品锁的新清单的规范化摘要使用 `schema: 2`，纳入来源修订 `sourceRevision`，旧清单保留原摘要。新锁须匹配操作员和完整目标集合；复核还须比对清单冻结的锁摘要，失败只记录状态和原因，不改写冻结内容。无主旧制品锁只用于核验历史清单，不认领或用于新建清单。旧锁中的每个制品项须按类型、内容摘要和精确版本唯一定位目录记录并实读验证，否则阻断复核。详见[发布清单规格](specs/release-manifest/spec.md)。
+
+### 14.2b GitOps 历史配置与制品回退（FR-605）
+
+回退单关联历史目标清单与重放清单。Control Plane 先检查申请人名下同环境的已验证历史清单、冻结锁和所选目标的交付读回摘要。当前来源必须是同一绑定修订下的另一份已同步提交，且受管路径和摘要与历史选择一致。复用发布清单服务生成并复核重放清单，保留两份清单各自的摘要。回退单不保存文件正文，不创建 Git 提交。
+
+复核人与申请人必须不同。批准后，控制面将重放清单送入标准交付服务。按回退单生成稳定的交付幂等键，关联批次后按目标同步回执。需要交付审批时保留该步骤。控制面重启时只核对已有批次和读回证据，对未确认的执行暂停处理。普通配置交付保留磁盘核验与激活区别，不自动重启。
+
+联合交付限定为 test 中的单台 Velocity、受管 `velocity.toml` 与一个现有插件 JAR。原生驱动经受管节点的反向隧道使用安全生命周期、文件、插件与探针接口。目标须由守护进程管理，停服前核对实例绑定、进程代次和在线人数。申请时固定目录锁、配置和插件当前摘要及进程代次。控制面按同一交付批次协调缓存分发、授权复核、停稳检查、配置与制品写入和启动后核验。每次变更都要复核目标，两个文件都读回后才允许启动。配置内容与 JAR 分步写盘，不具备跨文件事务。遇到写入结果不明时保留失败阶段，不强制重启或盲目覆盖。
+
+回退单以 `history_delivery_id` 固定原批次，复用其插件锁，配置部分仍以新 Git 提交重建。回退复核和交付审批分别完成。只有新进程代次、运行插件元数据、制品摘要及配置摘要都匹配，才在事务内同时写入批次运行回执和目标激活状态。管理台通过受管配置清单的交付对话框选版，在审批中心展示必要的冻结信息，在回退单和批次详情核对历史与实际证据。
+
+开发、测试环境仍可单独回退基础配置或插件配置。核心 JAR、跨目标联合恢复以及其他环境的插件安装不在联合交付范围。拓扑回滚与世界恢复各走专用流程。范围、失败处理和验收边界见[历史回退规格](specs/release-rollback/spec.md)。
 
 ### 14.3 生命周期与引用保护
 - `storage_state`(hot/archived/external) + `storage_backend`(local/s3) + `storage_channel_id` 驱动归档/外置；**位置由记录自述，不由全局状态推断**（FR-347）。归档只改状态与位置，DB 记录与引用（sha256）不变。
