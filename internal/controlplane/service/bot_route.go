@@ -89,15 +89,28 @@ func (s *BotStressSessionService) CheckBotRoute(files BotRouteFiles, proxyID, in
 		return res.Content
 	}
 	var destination string
-	velocity := proxy.ForwardingSecret != ""
-	var content []byte
-	if !velocity {
-		content = read(proxy.ID, "config.yml")
-		// 手动导入的 Velocity 实例不一定持有 JM 签发的转发密钥。
-		velocity = len(content) == 0
+	path, err := proxyConfigHint(&proxy, "")
+	if err != nil {
+		r.block("config")
+		return r, nil
 	}
+	var content []byte
+	if path == "" {
+		bc, vel := read(proxy.ID, bungeeConfigPath), read(proxy.ID, velocityConfigPath)
+		switch {
+		case len(bc) > 0 && len(vel) == 0:
+			path, content = bungeeConfigPath, bc
+		case len(vel) > 0 && len(bc) == 0:
+			path, content = velocityConfigPath, vel
+		default:
+			r.block("config")
+			return r, nil
+		}
+	} else {
+		content = read(proxy.ID, path)
+	}
+	velocity := path == velocityConfigPath
 	if velocity {
-		content = read(proxy.ID, "velocity.toml")
 		if len(content) > 0 {
 			r.Kind = "Velocity"
 		}

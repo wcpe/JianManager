@@ -75,6 +75,14 @@ try=["zone"]
 	require.True(t, v.Ready, v.Blockers)
 	require.Equal(t, proxy.NodeID, v.LocalNodeID)
 	require.Equal(t, "zone", v.DefaultAlias)
+	// 旧版误写的 BC 文件不得盖过显式标记的 Velocity。
+	f["config.yml"] = "listeners: [{host: '0.0.0.0:25565'}]"
+	require.Contains(t, check().Blockers, "config")
+	require.NoError(t, db.Model(&proxy).Update("tags", `["platform:velocity"]`).Error)
+	selected := check()
+	require.True(t, selected.Ready, selected.Blockers)
+	require.Equal(t, "Velocity", selected.Kind)
+	require.Equal(t, "127.0.0.1", selected.Server)
 	require.NoError(t, db.Model(&reg).Update("enabled", false).Error)
 	require.Contains(t, check().Blockers, "disabled")
 }

@@ -71,7 +71,18 @@ Velocity modern 转发的 secret 自动下发到所注册后端的 paper 配置�
 - 重新把注册关系与 secret 推到代理配置与各后端（代理离线/重启后手动重推）。
 - **响应** (200): `{ synced: true, secretConsistent: bool, warnings: [...] }`
 
-## 自动配置生成
+## 已有代理的注册同步
+
+新增、修改、删除注册和重新同步共用同一逻辑。在同一代理内串行读取注册关系，保留原配置中的监听地址、认证、转发策略、MOTD、限流和其他扩展设置。已有显式通配地址保持不变。
+
+- 根据核心类型、平台标签及托管密钥核对平台。没有明确标记时，以唯一配置文件选择平台。未托管密钥的 Velocity 也可同步路由。两种文件共存且缺少明确标记、标记冲突或配置与平台不符时停止同步。外部导入或就地接管的代理沿用只保存注册关系的边界。
+- BC 和 Waterfall 更新登记端口对应的 `priorities` 和 `forced_hosts`。保留所有监听器和其他端口仍引用的后端。已注册别名只更新地址和访问限制，保留已有描述及扩展项。
+- Velocity 仅替换独立的 `[servers]` 和 `[forced-hosts]` 表。LEGACY 沿用 Bungee 转发。仅托管的 modern 模式且使用标准密钥文件时同步平台密钥。手动维护的密钥、非标准路径或关闭转发时，跳过自动密钥和后端写入。
+- 无法读取、文件为空、解析失败、监听不匹配或写前校验冲突时保留原文件，不自动补写通配地址。已保存的注册关系可在核对后重新同步。
+
+## 首次生成配置
+
+以下地址只用于搭建流程在缺少代理配置时的初始化。重建时已有配置也走上述路由合并。
 
 ### Velocity（velocity.toml + forwarding.secret）
 - `player-info-forwarding-mode = "modern"`，`forwarding-secret-file = "forwarding.secret"`
@@ -94,7 +105,7 @@ Velocity modern 转发的 secret 自动下发到所注册后端的 paper 配置�
 
 ## 通信
 
-- 配置读写复用既有 gRPC `WriteConfig` / `ReadConfig`（写 velocity.toml/config.yml/forwarding.secret/后端 paper-global.yml），**无需新增 worker RPC**。
+- 使用既有 gRPC `ListConfigFiles`、`ReadConfig` 和 `WriteConfig`。代理路由写入携带可选的 `expected_base_sha256`，由新版 Worker 在同路径锁内核对。
 - 代理实例创建复用 `InstanceService.Create`（role=proxy）+ 结构化启动（LaunchSpec，OmitNogui=true，代理不接受 nogui）。
 
 ## 依赖
