@@ -290,3 +290,16 @@ func TestEnrollToken_NodeNamesAndInvalidForm(t *testing.T) {
 		}
 	}
 }
+
+func TestEnrollToken_TLSOmitsPlaintextCommands(t *testing.T) {
+	db := setupTestDB(t)
+	r := setupEnrollRouterWithInstall(t, db, EnrollInstallConfig{WorkerTLS: true, GRPCPort: 9100})
+	w := makeRequest(r, "POST", "/api/v1/nodes/enroll-token", map[string]any{"nodeName": "edge", "ttlMinutes": 5}, getAdminToken(t, r))
+	if w.Code != http.StatusCreated || w.Header().Get("Cache-Control") != "no-store" {
+		t.Fatal("expected private enrollment")
+	}
+	reply := parseJSON(t, w)
+	if reply["workerTLS"] != true || reply["installCommandLinux"] != "" || reply["installCommandWindows"] != "" || reply["token"] == "" {
+		t.Fatal("secure onboarding requires a dedicated interactive credential")
+	}
+}

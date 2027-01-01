@@ -271,6 +271,9 @@ func (s *InstanceBatchService) delegateBatchOneContext(parent context.Context, r
 		}
 		inst = &current
 	}
+	if productionInstance(inst) && (req.Action != InstanceBatchCommand || productionCommand(req.Command)) {
+		return ErrProductionConfirmation
+	}
 	if req.drainNodeID != 0 {
 		if req.Action != InstanceBatchStop || inst.NodeID != req.drainNodeID || inst.Status != model.InstanceStatusRunning {
 			return errors.New("实例归属或运行状态已变化，请刷新后重新核对")

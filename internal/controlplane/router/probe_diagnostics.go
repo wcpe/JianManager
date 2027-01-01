@@ -58,7 +58,7 @@ func probeDiagnosticsAudit(audit *service.AuditService) gin.HandlerFunc {
 // 目录和实际查询共享同一套附加权限，不能将探针支持的类别视为授权。
 func canReadProbeCategory(access *service.UserAccess, category string) bool {
 	switch category {
-	case "threads":
+	case "threads", "runtime_plugins":
 		return true
 	case "player":
 		return access.HasNode("player.read")
@@ -106,6 +106,39 @@ func probeDiagnosticsHandler(business *service.BusinessService, authz *service.A
 		body, err := io.ReadAll(http.MaxBytesReader(c.Writer, c.Request.Body, service.ProbeDiagnosticsMaxRequestBytes))
 		if err != nil {
 			fail(http.StatusBadRequest, "INVALID_REQUEST")
+			return
+		}
+		if summary.Category == "runtime_plugins" {
+			if len(body) != 0 {
+				fail(http.StatusBadRequest, "INVALID_REQUEST")
+				return
+			}
+			if !canManageInstance(c, authz, summary.instanceID) {
+				fail(http.StatusNotFound, "NOT_FOUND")
+				return
+			}
+			list, err := business.RuntimePlugins(c.Request.Context(), summary.instanceID)
+			// RPC 等待期间可能已撤销角色或组成员资格，响应前重读当前授权。
+			current, accessErr := authz.LoadUserAccess(access.UserID)
+			if accessErr != nil || current.AuthVersion != access.AuthVersion ||
+				!current.HasNode("instance.read") || !current.HasNode("monitor.read") {
+				fail(http.StatusForbidden, "FORBIDDEN")
+				return
+			}
+			managed, accessErr := authz.CanManageInstance(current, summary.instanceID)
+			if errors.Is(err, service.ErrInstanceNotFound) || !managed {
+				fail(http.StatusNotFound, "NOT_FOUND")
+				return
+			}
+			if err != nil || accessErr != nil {
+				fail(http.StatusInternalServerError, "INTERNAL_ERROR")
+				return
+			}
+			summary.ResultCode = "UNAVAILABLE"
+			if list.Available {
+				summary.ResultCode = "OK"
+			}
+			c.JSON(http.StatusOK, list)
 			return
 		}
 		result, err := business.ProbeDiagnostics(c.Request.Context(), summary.instanceID, summary.Category, body)

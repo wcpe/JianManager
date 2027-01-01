@@ -3,6 +3,7 @@ package gitops
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"slices"
 	"strings"
@@ -54,15 +55,20 @@ func (b instanceImportBinding) matchesEnvironment(env string) bool {
 		(b.Role == model.InstanceRoleBackend || (b.Role == model.InstanceRoleProxy && slices.Contains(tags, "platform:velocity")))
 }
 
+func InstanceBindingDigest(uuid string, node uint, workDir string) string {
+	return ManifestDigest([]byte(fmt.Sprintf("jm-binding-v1\x00%s\x00%d\x00%s", uuid, node, workDir)))
+}
+
 func (b instanceImportBinding) validate(env, text string) error {
 	var d struct {
 		APIVersion string `yaml:"apiVersion"`
 		Kind       string
 		Metadata   struct{ ID, Environment, Namespace, Role string }
 		Spec       struct {
-			ServerPort  int    `yaml:"serverPort"`
-			RuntimePath string `yaml:"runtimePath"`
-			Beacon      struct {
+			ServerPort     int    `yaml:"serverPort"`
+			RuntimeBinding string `yaml:"runtimeBinding"`
+			RuntimePath    string `yaml:"runtimePath"`
+			Beacon         struct {
 				Namespace string
 				ServerID  string `yaml:"serverId"`
 			}
@@ -75,7 +81,7 @@ func (b instanceImportBinding) validate(env, text string) error {
 	dec := yaml.NewDecoder(strings.NewReader(text))
 	if dec.Decode(&d) != nil || dec.Decode(new(any)) != io.EOF || d.APIVersion != "jianmanager.io/v1alpha1" || d.Kind != "MinecraftInstance" ||
 		d.Metadata.ID != b.Name || d.Metadata.Role != string(b.Role) || d.Metadata.Namespace != env || d.Metadata.Environment != env ||
-		d.Spec.Beacon.Namespace != env || strings.TrimSpace(d.Spec.Beacon.ServerID) == "" || d.Spec.RuntimePath != b.WorkDir ||
+		d.Spec.Beacon.Namespace != env || strings.TrimSpace(d.Spec.Beacon.ServerID) == "" || !((d.Spec.RuntimeBinding == "" && d.Spec.RuntimePath == b.WorkDir && b.WorkDir != "") || (d.Spec.RuntimePath == "" && b.UUID != "" && b.NodeID != 0 && d.Spec.RuntimeBinding == InstanceBindingDigest(b.UUID, b.NodeID, b.WorkDir))) ||
 		d.Spec.ServerPort != b.ServerPort || d.Spec.Sync.FilesRoot != "files" {
 		return ErrSourceChanged
 	}

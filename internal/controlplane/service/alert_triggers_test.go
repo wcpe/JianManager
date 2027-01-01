@@ -1,6 +1,7 @@
 package service
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
@@ -98,7 +99,8 @@ func TestTriggers_HandleLogLine_KeywordMatch(t *testing.T) {
 	assert.True(t, e.Resolved, "日志关键字为瞬时事件，直接已解决")
 	assert.Equal(t, model.AlertTriggerLogKeyword, e.TriggerType)
 	assert.Equal(t, inst.ID, e.TargetID)
-	assert.Equal(t, `实例 smp 日志命中关键字 "OutOfMemoryError"：java.lang.OutOfMemoryError: Java heap space`, e.Message)
+	assert.Equal(t, fmt.Sprintf("实例 #%d 日志命中告警规则 #%d", inst.ID, e.RuleID), e.Message)
+	assert.Equal(t, fmt.Sprintf("log_keyword:%d:%d", e.RuleID, inst.ID), e.DedupKey)
 }
 
 func TestTriggers_OnBackupFailed(t *testing.T) {

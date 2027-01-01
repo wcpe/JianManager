@@ -158,7 +158,7 @@ func (e *AlertEvaluator) evaluateNodeMetricRule(rule *model.AlertRule, nodes []m
 			continue
 		}
 		value := getNodeMetric(node, rule.Metric)
-		// iowait 与日志采集面指标不在节点快照中；沿既有别名和 UUID 从时序库取近期样本。
+		// 预置百分比键读取心跳已换算的时序样本，避免把快照分数当作百分比。
 		if isSeriesOnlyNodeMetric(rule.Metric) {
 			if e.metrics == nil {
 				continue
@@ -543,15 +543,10 @@ func getNodeMetric(node *model.Node, metric string) float64 {
 	}
 }
 
-// isSeriesOnlyNodeMetric 判断节点指标是否只能从时序库取（不在 nodes 快照里）。
-//
-// iowait 与全部日志采集面指标同属此类：snapshot 里没有它们，只有心跳写入的时序序列。
+// 缺测时不使用零值快照兜底，防止把未知状态误报为恢复。
 func isSeriesOnlyNodeMetric(ruleMetric string) bool {
-	metricKey, ok := resolveMetricKey("node", ruleMetric)
-	if !ok {
-		return false
-	}
-	if metricKey == model.MetricNodeIOWait {
+	switch nodeMetricAliases[ruleMetric] {
+	case model.MetricNodeIOWait, model.MetricNodeMemPct, model.MetricNodeDiskPct, model.MetricLogVLDiskPct:
 		return true
 	}
 	return false

@@ -139,16 +139,23 @@ func TestInstanceListByGroups_WithFilter(t *testing.T) {
 func TestInstanceUpdate_Tags(t *testing.T) {
 	db := newFilterTestDB(t)
 	svc := NewInstanceService(db, nil, nil)
-	inst := mkTaggedInstance(t, db, "x", 1, nil)
 
 	t.Run("写入并规范化", func(t *testing.T) {
+		inst := mkTaggedInstance(t, db, "normalized", 1, nil)
 		tags := []string{" env:prod ", "survival", "survival", ""}
 		updated, err := svc.Update(inst.ID, UpdateInstanceFields{Tags: &tags})
 		require.NoError(t, err)
 		require.Equal(t, []string{"env:prod", "survival"}, model.ParseTags(updated.Tags))
 	})
 
+	t.Run("生产标签不能通过清空操作绕过复核", func(t *testing.T) {
+		inst := mkTaggedInstance(t, db, "protected", 1, []string{"env:prod"})
+		empty := []string{}
+		_, err := svc.Update(inst.ID, UpdateInstanceFields{Tags: &empty})
+		require.ErrorIs(t, err, ErrProductionConfirmation)
+	})
 	t.Run("空数组清空标签", func(t *testing.T) {
+		inst := mkTaggedInstance(t, db, "clearable", 1, []string{"env:test", "survival"})
 		empty := []string{}
 		updated, err := svc.Update(inst.ID, UpdateInstanceFields{Tags: &empty})
 		require.NoError(t, err)
@@ -156,6 +163,7 @@ func TestInstanceUpdate_Tags(t *testing.T) {
 	})
 
 	t.Run("nil 不改动其它字段", func(t *testing.T) {
+		inst := mkTaggedInstance(t, db, "untouched", 1, nil)
 		tags := []string{"env:dev"}
 		_, err := svc.Update(inst.ID, UpdateInstanceFields{Tags: &tags})
 		require.NoError(t, err)

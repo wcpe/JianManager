@@ -2,6 +2,7 @@ package gitops
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 
@@ -114,6 +115,12 @@ func (s *WorkspaceService) Commit(ctx context.Context, id, ownerID uint, message
 			return err
 		}
 		out = edit.recordCommit(ws.HeadCommit, v, message)
+		raw, err := json.Marshal(changes)
+		if err != nil {
+			return err
+		}
+		out.ChangedFiles = string(raw)
+		out.SnapshotDigest = ManifestDigest(raw)
 		ws.HeadCommit, ws.HeadTree = v.Commit, v.Tree
 		return nil
 	})

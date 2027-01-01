@@ -24,6 +24,14 @@ type AlertEventTriggers struct {
 	events     *EventService
 	players    *PlayerEventService
 	stopFns    []func()
+	// 只由实例事件消费协程维护。仅存关键字前缀长度，不额外留存日志正文。
+	partial map[alertOutput]alertPrefixes
+}
+
+type alertOutput struct{ instance, stream string }
+type alertPrefixes struct {
+	streamID uint64
+	lengths  map[string]int
 }
 
 // NewAlertEventTriggers 创建事件驱动触发器。events/players 可为 nil（缺省不订阅对应源）。
@@ -56,9 +64,17 @@ func (t *AlertEventTriggers) Stop() {
 
 // consumeInstanceEvents 消费实例事件流：崩溃 + 日志关键字。
 func (t *AlertEventTriggers) consumeInstanceEvents(ch <-chan InstanceEvent) {
+	var previous uint64
 	for evt := range ch {
+		// 队列溢出时无法确定丢掉的是哪一路输出，不能跨过缺口继续拼接旧前缀。
+		if previous != 0 && evt.broadcastSeq != previous+1 {
+			clear(t.partial)
+		}
+		previous = evt.broadcastSeq
 		switch evt.Type {
 		case "state_change":
+			delete(t.partial, alertOutput{evt.InstanceUUID, "stdout"})
+			delete(t.partial, alertOutput{evt.InstanceUUID, "stderr"})
 			t.handleStateChange(evt)
 		case "stdout", "stderr":
 			t.handleLogLine(evt)
@@ -100,25 +116,54 @@ func (t *AlertEventTriggers) handleLogLine(evt InstanceEvent) {
 	if evt.Data == "" {
 		return
 	}
+	key := alertOutput{evt.InstanceUUID, evt.Type}
+	prev := t.partial[key]
+	delete(t.partial, key)
 	inst, ok := t.instanceByUUID(evt.InstanceUUID)
 	if !ok {
 		return
 	}
+	var next map[string]int
 	for _, rule := range t.matchRules(model.AlertTriggerLogKeyword, inst.ID) {
-		if rule.Keyword == "" || !strings.Contains(evt.Data, rule.Keyword) {
+		keyword := rule.Keyword
+		if keyword == "" {
 			continue
 		}
-		line := evt.Data
-		if len(line) > 200 {
-			line = line[:200]
+		data := evt.Data
+		if n := prev.lengths[keyword]; prev.streamID == evt.streamID && n > 0 {
+			data = keyword[:n] + data
 		}
+		// 进程输出按块转发，边界可能落在关键字中间。只续接尚未完成的最长前缀。
+		for n := min(len(keyword)-1, len(data)); n > 0; n-- {
+			if strings.HasSuffix(data, keyword[:n]) {
+				if next == nil {
+					next = make(map[string]int)
+				}
+				next[keyword] = n
+				break
+			}
+		}
+		if !strings.Contains(data, keyword) {
+			continue
+		}
+		// 同一输出块可能包含相邻多行。消息、去重键和通知标题都只用编号，
+		// 避免规则名重复关键字时把匹配内容带入告警记录或系统日志。
+		safeRule := *rule
+		safeRule.Name = fmt.Sprintf("日志告警规则 #%d", rule.ID)
+		safeRule.Keyword = ""
 		t.dispatcher.Fire(AlertTrigger{
-			Rule:       rule,
+			Rule:       &safeRule,
 			TargetID:   inst.ID,
-			DedupKey:   fmt.Sprintf("log_keyword:%d:%d:%s", rule.ID, inst.ID, rule.Keyword),
-			Message:    fmt.Sprintf("实例 %s 日志命中关键字 %q：%s", inst.Name, rule.Keyword, line),
+			DedupKey:   fmt.Sprintf("log_keyword:%d:%d", rule.ID, inst.ID),
+			Message:    fmt.Sprintf("实例 #%d 日志命中告警规则 #%d", inst.ID, rule.ID),
 			Resolvable: false,
 		})
+	}
+	if len(next) > 0 {
+		if t.partial == nil {
+			t.partial = make(map[alertOutput]alertPrefixes)
+		}
+		t.partial[key] = alertPrefixes{evt.streamID, next}
 	}
 }
 

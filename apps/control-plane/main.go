@@ -329,6 +329,10 @@ func runControlPlane(ctx context.Context, shutdown context.CancelFunc) error {
 	if err != nil {
 		return fmt.Errorf("加载配置失败: %w", err)
 	}
+	planeRole, err := service.PlaneRole(cfg.Server.Deployment, cfg.Server.DevMode, cfg.GRPC.TLS.Enabled)
+	if err != nil {
+		return err
+	}
 	if err := config.ValidateJWTSecret(cfg.JWT.Secret, cfg.Server.DevMode); err != nil {
 		return fmt.Errorf("JWT 配置无效: %w", err)
 	}
@@ -388,22 +392,30 @@ func runControlPlane(ctx context.Context, shutdown context.CancelFunc) error {
 		return fmt.Errorf("连接数据库失败: %w", err)
 	}
 
+	// 解析并初始化项目自包含数据根（CP 拥有制品库 var/artifacts）。
+	root, err := dataroot.Init(os.Getenv(dataroot.EnvVar))
+	if err != nil {
+		return fmt.Errorf("初始化数据根失败: %w", err)
+	}
+	if err := db.WithContext(ctx).AutoMigrate(&model.DeploymentPin{}); err != nil {
+		return err
+	}
+	install, err := service.PinDeployment(db, planeRole, root.Abs("etc/installation.identity"), strings.TrimSpace(cfg.Server.TestVerifyKey), cfg.GRPC.TLS.Enabled)
+	if err != nil {
+		return err
+	}
+	slog.Info("数据根就绪", "deployment", install.Role)
+
 	if err := database.AutoMigrate(db.WithContext(ctx)); err != nil {
 		return fmt.Errorf("数据库迁移失败: %w", err)
 	}
+
 	if err := service.RecoverInterruptedProvisions(db); err != nil {
 		log.Fatalf("恢复未完成的搭建任务失败: %v", err)
 	}
 	if err := service.RecoverInterruptedImports(db); err != nil {
 		log.Fatalf("恢复未完成的导入任务失败: %v", err)
 	}
-
-	// 解析并初始化项目自包含数据根（CP 拥有制品库 var/artifacts）。
-	root, err := dataroot.Init(os.Getenv(dataroot.EnvVar))
-	if err != nil {
-		return fmt.Errorf("初始化数据根失败: %w", err)
-	}
-	slog.Info("数据根就绪", "dataDir", root.Base())
 
 	// CP↔Worker 专用 WS 令牌密钥：只签终端/插件桥令牌，与签用户会话的
 	// jwt.secret 隔离（Worker 永不持有 jwt.secret）。三轨：显式 jwt.ws_secret > 生产 autogen
@@ -437,6 +449,7 @@ func runControlPlane(ctx context.Context, shutdown context.CancelFunc) error {
 		defer botLoadSvcs.freshness.Stop()
 	}
 	instanceSvc := service.NewInstanceService(db, groupSvc, pool)
+	instanceSvc.SetDeployment(install)
 	// 优雅关闭：停止接受新的后台 Worker 委托并等待在途异步状态回写收尾，避免泄漏 goroutine。
 	defer instanceSvc.Shutdown()
 	instanceBatchSvc := service.NewInstanceBatchService(db, pool)
@@ -560,6 +573,7 @@ func runControlPlane(ctx context.Context, shutdown context.CancelFunc) error {
 		slog.Info("Beacon 协同端点已配置", "pullEnabled", cfg.Beacon.PullEnabled, "pushEnabled", cfg.Beacon.PushEnabled)
 	}
 	authzSvc := service.NewAuthzService(db)
+	authzSvc.SetDeployment(install)
 	// 权限树 seed：系统角色模板幂等写入；失败不阻断启动，路由侧会再 seed。
 	if err := authzSvc.Permissions().SeedSystemRoles(); err != nil {
 		slog.Warn("seed permission role templates", "err", err)
@@ -1026,8 +1040,6 @@ func runControlPlane(ctx context.Context, shutdown context.CancelFunc) error {
 	capacityTrendAlerter := service.NewCapacityTrendAlerter(db, alertDispatcher)
 	// 轮询型告警评估器：每 60s 评估指标阈值与节点离线。
 	alertEvaluator := service.NewAlertEvaluator(db, alertDispatcher)
-	alertEvaluator.Start()
-	defer alertEvaluator.Stop()
 	// 事件驱动告警触发器：实例崩溃 / 日志关键字 / 玩家事件 / 备份失败。
 	alertTriggers := service.NewAlertEventTriggers(db, alertDispatcher, eventSvc, playerEventSvc)
 	alertTriggers.Start()
@@ -1050,6 +1062,8 @@ func runControlPlane(ctx context.Context, shutdown context.CancelFunc) error {
 	defer metricSvc.Stop()
 	// 把时序数据源注入告警评估器，启用动态基线/饱和度与实例级 metric 规则评估。
 	alertEvaluator.SetMetrics(metricSvc)
+	alertEvaluator.Start()
+	defer alertEvaluator.Stop()
 	// 把时序数据源注入崩溃关联服务，为崩溃提供堆指标证据链。
 	crashCorrelationSvc.SetMetrics(metricSvc)
 	platformObservabilitySvc := service.NewPlatformObservabilityService(db)
@@ -1111,8 +1125,6 @@ func runControlPlane(ctx context.Context, shutdown context.CancelFunc) error {
 		slog.Warn("审批：已把上次进程遗留的执行中状态标为未知",
 			"tickets", n, "receipts", r, "note", "动作可能已生效，需人工核对目标状态")
 	}
-	approvalSvc.StartExpiryLoop()
-	defer approvalSvc.Stop()
 	taskSvc.SetNotificationService(notificationSvc)
 	jdkSvc.SetTaskService(taskSvc)
 	// 一键搭建异步化：后端服与代理的下载/配置在后台任务推进，不再受 HTTP 请求取消影响。
@@ -1461,13 +1473,40 @@ func runControlPlane(ctx context.Context, shutdown context.CancelFunc) error {
 	transportDeps.DevTopology = service.NewDevTopologyPublisher(topologyRelease, cfg.Server.DevMode)
 	mcpHandler := mcp.NewHandler(mcpConns, transportDeps, agentCallLogSvc)
 	gitOpsManifestSvc.SetArtifactReader(artifactCatalogSvc.VerifyArtifactBlob)
-	gitOpsRollbackSvc := gitops.NewRollbackService(db)
+	releaseDesk := service.NewReleaseDesk(db, gitOpsWorkspaceSvc, gitOpsSvc, instanceSvc, fileSvc, assetSvc, artifactCatalogSvc, businessSvc, func(actor, target uint, review bool) bool {
+		return router.DeskAuthorized(authzSvc, actor, target, review)
+	})
+	releaseDesk.WithDeployment(install)
+	if err := releaseDesk.Recover(); err != nil {
+		return fmt.Errorf("发布工作台中断对账失败: %w", err)
+	}
+	gitOpsRollbackSvc := gitops.NewRollbackService(db).WithReplay(gitOpsManifestSvc, deliverySvc)
+	deliverySvc.SetJarDriver(gitOpsManifestSvc, service.NewWorkerJarDriver(instanceSvc, pluginSvc, artifactCatalogSvc, nodeRuntimeSvc, businessSvc, fileSvc))
+	deliverySvc.SetJarAuthorizer(func(applicant, target uint) bool {
+		return router.JarApplicantAuthorized(authzSvc, applicant, target)
+	})
+	deliverySvc.SetRollbackObserver(gitOpsRollbackSvc.SyncDelivery)
+	deliverySvc.RegisterApproval(approvalExec, func(applicant, reviewer uint, ids []uint) bool {
+		return router.DeliveryActorsAuthorized(authzSvc, applicant, reviewer, ids)
+	})
+	deliverySvc.SetRollbackAuthorizer(func(creator, approver uint, ids []uint) bool {
+		return router.RollbackActorsAuthorized(authzSvc, creator, approver, ids)
+	})
+	if err := deliverySvc.ReconcileDeliveryTickets(0); err != nil {
+		log.Fatalf("交付审批终态对账失败: %v", err)
+	}
+	approvalSvc.StartExpiryLoop()
+	defer approvalSvc.Stop()
+	if err := gitOpsRollbackSvc.RecoverInterrupted(context.Background()); err != nil {
+		log.Fatalf("GitOps 回退中断对账失败: %v", err)
+	}
 	capacitySvc := service.NewCapacityService(db, taskSvc)
 	gitOpsImportDriftSvc.StartSampling()
 	defer gitOpsImportDriftSvc.StopSampling()
 	r := router.Setup(&router.Services{
 		TestLeases: testLeases,
 		DevMode:    cfg.Server.DevMode,
+		Deployment: install,
 		// 插件桥就绪度：探针的 MCP 工具面在托管模式下只经桥暴露，
 		// 没有它就谈不上「已接入」，故由准备接口如实回报。
 		PluginBridgeReady: func() bool { return pluginBridgeSvc != nil },
@@ -1476,6 +1515,7 @@ func runControlPlane(ctx context.Context, shutdown context.CancelFunc) error {
 		Group:             groupSvc,
 		GitOps:            gitOpsSvc,
 		GitOpsWorkspace:   gitOpsWorkspaceSvc,
+		ReleaseDesk:       releaseDesk,
 		GitOpsImportDrift: gitOpsImportDriftSvc,
 		GitOpsManifest:    gitOpsManifestSvc,
 		TopologyRelease:   topologyRelease,
@@ -1604,6 +1644,7 @@ func runControlPlane(ctx context.Context, shutdown context.CancelFunc) error {
 		SecretReveal:            secretRevealSvc,
 		MCP:                     mcpHandler,
 		EnrollInstall: router.EnrollInstallConfig{
+			WorkerTLS:     cfg.GRPC.TLS.Enabled,
 			AdvertiseGRPC: cfg.Enroll.AdvertiseGRPC,
 			GRPCPort:      cfg.GRPC.Port,
 			ScriptBaseURL: cfg.Enroll.ScriptBaseURL,
