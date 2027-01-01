@@ -1,6 +1,7 @@
 package router
 
 import (
+	"context"
 	"errors"
 	"github.com/gin-gonic/gin"
 	"github.com/wcpe/JianManager/internal/controlplane/mcp"
@@ -11,6 +12,43 @@ import (
 	"net/url"
 	"strconv"
 )
+
+func privateAgentHTTPAllowed(m *privateaccess.Manager, r *http.Request, user, token uint) bool {
+	if m == nil {
+		return true
+	}
+	policy := m.Policy()
+	mode := m.MCPMode()
+	return !m.Paused(user, token) && !m.BlockEgress() && !policy.DenySensitive && len(policy.BlockedTools) == 0 && len(policy.Frozen) == 0 && (mode == "" || mode == privateaccess.Controlled && m.TrustedAgentRequest(r))
+}
+
+// Business endpoints accept both humans and agents. Recheck only the
+// agent branch after authentication, and cancel streams on policy change.
+func privateBusinessGate(m *privateaccess.Manager) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		p := middleware.GetAgentPrincipal(c)
+		if p == nil || m == nil {
+			c.Next()
+			return
+		}
+		changed, ok := m.ObserveTransport(c.Request)
+		if !ok || !privateAgentHTTPAllowed(m, c.Request, p.ActAsUserID, p.TokenID) {
+			c.AbortWithStatus(403)
+			return
+		}
+		ctx, cancel := context.WithCancel(c.Request.Context())
+		defer cancel()
+		c.Request = c.Request.WithContext(ctx)
+		go func() {
+			select {
+			case <-changed:
+				cancel()
+			case <-ctx.Done():
+			}
+		}()
+		c.Next()
+	}
+}
 
 func privateAgentGate(m *privateaccess.Manager, transport bool) gin.HandlerFunc {
 	return func(c *gin.Context) {

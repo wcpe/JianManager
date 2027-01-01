@@ -4961,6 +4961,8 @@
     }
   },
   "recovery": {
+    "interrupted": "Interrupted. Verify the worker result",
+    "reconcile": "Reconcile result",
     "title": "Archive recovery",
     "archive": "Retirement receipt",
     "node": "Worker",
@@ -5085,6 +5087,7 @@
       "cancelled": "Cancelled"
     },
     "issue": {
+      "group": "Assign an owner group before retirement",
       "stale": "Stale receipts",
       "occupied": "Another ticket",
       "identity": "Identity changed",

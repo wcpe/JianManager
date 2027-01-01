@@ -4950,6 +4950,8 @@
     }
   },
   "recovery": {
+    "interrupted": "执行中断，需核对节点结果",
+    "reconcile": "核对执行结果",
     "title": "归档与灾备",
     "archive": "选择退役单",
     "node": "节点",
@@ -5074,6 +5076,7 @@
       "cancelled": "已撤销"
     },
     "issue": {
+      "group": "请先为实例指定归属组",
       "stale": "实时回执不可用",
       "occupied": "已有维护单",
       "identity": "节点或实例已变更",

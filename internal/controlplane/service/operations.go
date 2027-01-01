@@ -44,7 +44,8 @@ type operationLog struct {
 	Final   []MemberView  `json:"final,omitempty"`
 	Backups map[uint]uint `json:"backups"`
 
-	Verified map[uint]string `json:"verified"`
+	StartRevision map[uint]uint64 `json:"startRevision,omitempty"`
+	Verified      map[uint]string `json:"verified"`
 }
 type MemberView struct {
 	ID         uint   `json:"id"`
@@ -244,6 +245,9 @@ func decodeOperation(o *model.OperationPlan) (scopePlan, operationLog, error) {
 	if history.Backups == nil {
 		history.Backups = map[uint]uint{}
 	}
+	if history.StartRevision == nil {
+		history.StartRevision = map[uint]uint64{}
+	}
 	if history.Verified == nil {
 		history.Verified = map[uint]string{}
 	}
@@ -289,7 +293,7 @@ func (s *ReleaseDesk) PreviewOperation(ctx context.Context, actor uint, a Operat
 		}
 		if a.Kind == "retire" {
 			var owner model.GroupInstance
-			if e := tx.Where("instance_id=?", o.TargetID).Limit(1).Find(&owner).Error; e != nil || owner.GroupID != v.GroupID {
+			if e := tx.Where("instance_id=?", o.TargetID).Limit(1).Find(&owner).Error; e != nil || owner.GroupID == 0 || owner.GroupID != v.GroupID {
 				return ErrDeskBlocked
 			}
 			data, _ := json.Marshal(operationLog{GroupID: owner.GroupID})
@@ -375,6 +379,9 @@ func (s *ReleaseDesk) operationView(ctx context.Context, actor uint, o *model.Op
 				return v, e
 			}
 			v.GroupID = owner.GroupID
+			if v.GroupID == 0 {
+				v.Blockers = append(v.Blockers, "group")
+			}
 			if o.ID != 0 && h.GroupID != owner.GroupID {
 				v.Blockers = append(v.Blockers, "identity")
 			}

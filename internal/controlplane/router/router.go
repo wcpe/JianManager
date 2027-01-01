@@ -379,6 +379,7 @@ func setupWithAccessLog(svcs *Services, jwtSecret string, access gin.LoggerConfi
 	if svcs.AgentTransfer != nil && svcs.File != nil && svcs.FileVersion != nil {
 		transferHandler := NewAgentTransferHandler(svcs.AgentTransfer, svcs.File, svcs.FileVersion)
 		transferHandler.testLeases = svcs.TestLeases
+		transferHandler.private = svcs.PrivateAccess
 		transferHandler.RegisterRoutes(api)
 	}
 
@@ -1143,6 +1144,7 @@ func setupWithAccessLog(svcs *Services, jwtSecret string, access gin.LoggerConfi
 	if svcs.BusinessStream != nil {
 		streamGroup := api.Group("")
 		streamGroup.Use(businessStreamAuth(svcs.AgentToken, svcs.UserToken, svcs.Authz, jwtSecret))
+		streamGroup.Use(privateBusinessGate(svcs.PrivateAccess))
 		NewBusinessStreamHandler(svcs.BusinessStream).RegisterRoutes(streamGroup)
 	}
 
@@ -1153,6 +1155,7 @@ func setupWithAccessLog(svcs *Services, jwtSecret string, access gin.LoggerConfi
 	if svcs.BusinessCursor != nil {
 		cursorGroup := api.Group("")
 		cursorGroup.Use(businessStreamAuth(svcs.AgentToken, svcs.UserToken, svcs.Authz, jwtSecret))
+		cursorGroup.Use(privateBusinessGate(svcs.PrivateAccess))
 		NewBusinessCursorHandler(svcs.BusinessCursor).RegisterRoutes(cursorGroup)
 	}
 
@@ -1166,6 +1169,7 @@ func setupWithAccessLog(svcs *Services, jwtSecret string, access gin.LoggerConfi
 	if svcs.Stats != nil {
 		statsGroup := api.Group("")
 		statsGroup.Use(statsAuth(svcs.AgentToken, svcs.UserToken, jwtSecret, svcs.Authz))
+		statsGroup.Use(privateBusinessGate(svcs.PrivateAccess))
 		statsGroup.Use(statsScreen(svcs.Stats))
 		NewStatsHandler(svcs.Stats, svcs.Authz).RegisterRoutes(statsGroup)
 	}

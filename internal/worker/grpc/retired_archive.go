@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"github.com/wcpe/JianManager/internal/platform/localpath"
 	"io"
 	"os"
 	"path/filepath"
@@ -49,8 +50,7 @@ func (s *Server) retiredPath(r *workerpb.VerifyArchiveRequest, write bool) (stri
 			return "", archiveFailure()
 		}
 	}
-	clean, e := filepath.EvalSymlinks(parent)
-	if e != nil || clean != parent {
+	if !localpath.Direct(parent) {
 		return "", archiveFailure()
 	}
 	if write {
@@ -162,8 +162,7 @@ func (s *Server) RebuildRetiredArchive(ctx context.Context, r *workerpb.RebuildR
 	if os.MkdirAll(base, 0750) != nil {
 		return nil, archiveFailure()
 	}
-	clean, e := filepath.EvalSymlinks(base)
-	if e != nil || clean != base {
+	if !localpath.Direct(base) {
 		return nil, archiveFailure()
 	}
 	dst := filepath.Join(base, r.Slug)

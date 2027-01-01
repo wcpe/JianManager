@@ -515,6 +515,9 @@ func (s *BackupService) ResolveRestoreChain(backupID uint) ([]model.Backup, erro
 
 // Delete 删除备份。被增量子备份引用时拒绝，避免割裂备份链使后续增量不可恢复。
 func (s *BackupService) Delete(backupID uint) error {
+	if retiredBackupHeld(s.db, backupID) {
+		return ErrDeskBlocked
+	}
 	backup, err := s.GetByID(backupID)
 	if err != nil {
 		return err
@@ -553,6 +556,9 @@ var ErrBackupInFlight = errors.New("备份操作正在进行中")
 // （早期版本未回写），把它当「在途」拦下来会让快照永远删不掉。
 // 但「被增量链引用」的护栏仍然保留——那是数据完整性约束，不是任务状态。
 func (s *BackupService) DeleteForSnapshotCascade(backupID uint) error {
+	if retiredBackupHeld(s.db, backupID) {
+		return ErrDeskBlocked
+	}
 	var children int64
 	if err := s.db.Model(&model.Backup{}).Where("parent_id = ?", backupID).Count(&children).Error; err != nil {
 		return err

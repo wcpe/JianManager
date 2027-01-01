@@ -5,12 +5,14 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"github.com/wcpe/JianManager/internal/platform/localpath"
 	"io"
 	"log/slog"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -44,7 +46,9 @@ func openMirror(dir, repo string) (*localMirror, error) {
 		return nil, ErrInvalidRequest
 	}
 	real, e := filepath.EvalSymlinks(abs)
-	if e != nil || real != abs {
+	// Windows can expand short names and change volume/path casing even
+	// without a link. Check each component before accepting a canonical path.
+	if e != nil || !localpath.Direct(abs) {
 		return nil, ErrInvalidRequest
 	}
 	bin, e := exec.LookPath("git")
@@ -53,7 +57,7 @@ func openMirror(dir, repo string) (*localMirror, error) {
 	}
 	m := &localMirror{dir: real, repo: repo, git: bin}
 	b, e := m.run(context.Background(), 128, "rev-parse", "--is-bare-repository", "--show-object-format")
-	if e != nil || strings.TrimSpace(string(b)) != "true\nsha1" {
+	if e != nil || strings.Join(strings.Fields(string(b)), " ") != "true sha1" {
 		return nil, ErrInvalidRequest
 	}
 	return m, nil
@@ -66,6 +70,13 @@ func (m *localMirror) run(ctx context.Context, max int64, args ...string) ([]byt
 	defer cancel()
 	cmd := exec.CommandContext(ctx, m.git, append([]string{"--no-pager", "--no-replace-objects", "--git-dir=" + m.dir}, args...)...)
 	cmd.Env = []string{"LC_ALL=C", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_NO_LAZY_FETCH=1", "GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0", "GIT_ALLOW_PROTOCOL="}
+	if runtime.GOOS == "windows" {
+		for _, k := range []string{"PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP"} {
+			if v := os.Getenv(k); v != "" {
+				cmd.Env = append(cmd.Env, k+"="+v)
+			}
+		}
+	}
 	cmd.Dir = m.dir
 	pipe, e := cmd.StdoutPipe()
 	if e != nil || cmd.Start() != nil {

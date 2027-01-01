@@ -1109,7 +1109,7 @@ func runControlPlane(ctx context.Context, shutdown context.CancelFunc) error {
 		if t.TokenID != "" {
 			_, _ = fmt.Sscan(t.TokenID, &token)
 		}
-		return privateManager.AllowsWrite(t.ApplicantUserID, token, "")
+		return mcp.DeferredAllowed(privateManager, t.ApplicantUserID, token, "", t.Action)
 	}
 	approvalExec.SetTestLeases(testLeases)
 	// P6 GitOps 交付看板：登记批次/目标/步骤并复用统一审批与任务中心。
@@ -1514,7 +1514,9 @@ func runControlPlane(ctx context.Context, shutdown context.CancelFunc) error {
 	})
 	releaseDesk.WithDeployment(install)
 	releaseDesk.WithSnapshots(snapshotSvc)
-	releaseDesk.AgentWriteAllowed = privateManager.AllowsWrite
+	releaseDesk.AgentWriteAllowed = func(user, token uint, env, tool string) bool {
+		return mcp.DeferredAllowed(privateManager, user, token, env, tool)
+	}
 	releaseDesk.ArchiveAccess = func(user, group uint, review bool) bool {
 		a, e := authzSvc.LoadUserAccess(user)
 		if e != nil || a == nil {

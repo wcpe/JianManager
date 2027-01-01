@@ -19,7 +19,7 @@ import (
 
 type ReleaseDesk struct {
 	ArchiveAccess     func(user, group uint, review bool) bool
-	AgentWriteAllowed func(uint, uint, string) bool
+	AgentWriteAllowed func(uint, uint, string, string) bool
 	snapshots         *SnapshotService
 	files             *FileService
 	plane             *Deployment
@@ -907,6 +907,18 @@ func (s *ReleaseDesk) apply(ctx context.Context, i *model.Instance, o *model.Rel
 // A crash can leave partial writes. Never retry an unacknowledged operation on boot.
 func (s *ReleaseDesk) Recover() error {
 	return s.db.Transaction(func(tx *gorm.DB) error {
+		if tx.Migrator().HasTable(&model.OperationPlan{}) {
+			// Never replay a gate change or a stop on restart. Keep holds, revoke
+			// delegation, discard stale confirmations and require a human retry.
+			if e := tx.Model(&model.OperationPlan{}).Where("busy <> ''").Updates(map[string]any{"busy": "", "delegated": false, "failure": "CHECK_STATE", "revision": gorm.Expr("revision+1")}).Error; e != nil {
+				return e
+			}
+		}
+		if tx.Migrator().HasTable(&model.ArchiveJob{}) {
+			if e := tx.Model(&model.ArchiveJob{}).Where("state=?", "running").Updates(map[string]any{"state": "interrupted", "revision": gorm.Expr("revision+1")}).Error; e != nil {
+				return e
+			}
+		}
 		if tx.Migrator().HasTable(&model.ServiceWindow{}) {
 			if err := tx.Model(&model.ServiceWindow{}).Where("busy <> ''").Updates(map[string]any{"busy": "", "state": "blocked", "revision": gorm.Expr("revision+1"), "failure": "CHECK_STATE"}).Error; err != nil {
 				return err

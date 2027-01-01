@@ -219,6 +219,10 @@ func (p *TerminalProxy) bridgeViaGRPC(browserConn *websocket.Conn, worker worker
 				return
 			}
 			p.extendReadDeadline(browserConn)
+			// Check live ownership on every write, including previously opened sessions.
+			if !p.terminal.terminalInputAllowed(instanceUUID) {
+				return
+			}
 			if err := stream.Send(&workerpb.TerminalFrame{
 				Kind: &workerpb.TerminalFrame_Frame{Frame: &workerpb.TerminalWSFrame{MsgType: int32(msgType), Payload: msg}},
 			}); err != nil {

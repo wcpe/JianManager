@@ -2,8 +2,9 @@ package grpc
 
 import (
 	"context"
+	"github.com/wcpe/JianManager/internal/platform/localpath"
 	"os"
-	"path/filepath"
+
 	"runtime"
 
 	"github.com/google/uuid"
@@ -24,8 +25,11 @@ func (s *Server) VerifyArchive(ctx context.Context, r *workerpb.VerifyArchiveReq
 		}
 	}
 	archive := s.root.Abs(backupRelPath(r.InstanceUuid, r.BackupUuid))
-	real, e := filepath.EvalSymlinks(archive)
-	if e != nil || real != archive || verifyBackupChecksum(archive, r.Checksum) != nil || ctx.Err() != nil {
+	if _, err := os.Lstat(archive); os.IsNotExist(err) {
+		fail.Absent = true
+		return fail, nil
+	}
+	if !localpath.Direct(archive) || verifyBackupChecksum(archive, r.Checksum) != nil || ctx.Err() != nil {
 		return fail, nil
 	}
 	dir, e := os.MkdirTemp(s.root.Base(), ".restore-check-")

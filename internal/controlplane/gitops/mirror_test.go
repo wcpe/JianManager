@@ -24,6 +24,7 @@ func TestReadOnlyMirrorUsesRealObjectsWithoutNetwork(t *testing.T) {
 		return strings.TrimSpace(string(out))
 	}
 	git("init", "-q", "-b", "main")
+	git("config", "core.autocrlf", "false")
 	name := "sample/units/example.yml"
 	require.NoError(t, os.MkdirAll(filepath.Join(dir, "sample", "units"), 0700))
 	require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte("value: 12\n"), 0600))

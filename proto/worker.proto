@@ -3491,6 +3491,7 @@ message VerifyArchiveRequest {
   string checksum = 3;
 }
 message VerifyArchiveResponse {
+  bool absent = 3;
   bool verified = 1;
   int64 restored_files = 2;
 }

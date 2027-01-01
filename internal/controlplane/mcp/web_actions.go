@@ -3,6 +3,8 @@ package mcp
 // The closest UI for each operation. A route is a navigation hint only.
 // Actions sharing a page can have different scope and approval rules.
 var operationPages = map[string]string{
+	"probe_proxy_status":            "/probe/managed",
+	"probe_proxy_enroll":            "/probe/managed",
 	"gitops_order_diff":             "/gitops/workbench",
 	"onboarding_inventory":          "/gitops/guide",
 	"onboarding_status":             "/gitops/guide",

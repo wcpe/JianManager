@@ -31,8 +31,22 @@ type contentPage struct {
 	Total     int       `json:"totalBytes"`
 }
 
+func restrictedContentPath(path string) bool {
+	if isMCPSensitiveKey(path) {
+		return true
+	}
+	for _, part := range strings.FieldsFunc(strings.ToLower(path), func(r rune) bool { return r == '/' || r == '\\' }) {
+		if part == ".env" || strings.HasPrefix(part, ".env.") || part == ".ssh" || strings.HasPrefix(part, "id_rsa") || strings.HasPrefix(part, "id_ed25519") || strings.HasSuffix(part, ".pem") || strings.HasSuffix(part, ".key") || strings.HasSuffix(part, ".p12") {
+			return true
+		}
+	}
+	return false
+}
+func maskFileText(s string) string {
+	return personalText.ReplaceAllString(redactDocument(s), mcpRedactedValue)
+}
 func pageContent(scope, path string, content []byte, filter, cursor string, limit int) ToolResult {
-	if len(content) > 4<<20 || !utf8.Valid(content) || bytes.IndexByte(content, 0) >= 0 || isMCPSensitiveKey(path) || len(filter) > 120 || strings.ContainsAny(filter, "\r\n") || len(cursor) > 160 || limit < 4 || limit > 64<<10 {
+	if len(content) > 4<<20 || !utf8.Valid(content) || bytes.IndexByte(content, 0) >= 0 || restrictedContentPath(path) || len(filter) > 120 || strings.ContainsAny(filter, "\r\n") || len(cursor) > 160 || limit < 4 || limit > 64<<10 {
 		return toolErr("TEXT_UNAVAILABLE")
 	}
 	mac := hmac.New(sha256.New, pageKey)
@@ -50,7 +64,7 @@ func pageContent(scope, path string, content []byte, filter, cursor string, limi
 	}
 	// Always mask the whole source before matching or cutting UTF-8. A secret
 	// spanning lines or pages must never be rendered as a fragment.
-	safe := personalText.ReplaceAllString(redactDocument(string(content)), mcpRedactedValue)
+	safe := maskFileText(string(content))
 	masked := safe != string(content)
 	if filter != "" {
 		var matches strings.Builder

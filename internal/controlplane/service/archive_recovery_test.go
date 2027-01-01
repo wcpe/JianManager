@@ -5,6 +5,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/wcpe/JianManager/internal/controlplane/model"
 	"testing"
+	"time"
 )
 
 func TestArchiveJobSeparateHumanRolesAndRevision(t *testing.T) {
@@ -39,4 +40,84 @@ func TestRebuildRejectsArbitraryLaunchCommands(t *testing.T) {
 	}
 	i.StartCommand += " extra"
 	require.Error(t, validateRebuild(i, "test-after"))
+}
+
+func TestInterruptedOperationsRevokeDelegationAndHoldThroughRestart(t *testing.T) {
+	s, _, _ := newDesk(t)
+	db := s.db
+	require.NoError(t, db.AutoMigrate(&model.OperationPlan{}, &model.ArchiveJob{}, &model.OperationHold{}))
+	o := model.OperationPlan{Kind: "drain", State: "held", Busy: "stop", Revision: 4, Delegated: true, TargetID: 2}
+	require.NoError(t, db.Create(&o).Error)
+	require.NoError(t, db.Create(&model.OperationHold{OperationID: o.ID, InstanceID: 2}).Error)
+	job := model.ArchiveJob{Kind: "purge", State: "running", Revision: 2}
+	require.NoError(t, db.Create(&job).Error)
+	for range 3 {
+		require.NoError(t, s.Recover())
+		var current model.OperationPlan
+		require.NoError(t, db.First(&current, o.ID).Error)
+		require.Empty(t, current.Busy)
+		require.Equal(t, "CHECK_STATE", current.Failure)
+		require.False(t, current.Delegated)
+		require.EqualValues(t, 5, current.Revision)
+		require.Equal(t, "held", current.State)
+		require.True(t, opHold(db, 2))
+		var task model.ArchiveJob
+		require.NoError(t, db.First(&task, job.ID).Error)
+		require.Equal(t, "interrupted", task.State)
+		require.EqualValues(t, 3, task.Revision)
+	}
+}
+
+func TestRetentionProtectsRetirementAndRemainingReplica(t *testing.T) {
+	s, _, _ := newDesk(t)
+	db := s.db
+	require.NoError(t, db.AutoMigrate(&model.OperationPlan{}, &model.ArchiveJob{}, &model.OperationHold{}, &model.InstanceSnapshot{}, &model.Backup{}))
+	back := model.Backup{InstanceID: 2, Status: model.BackupStatusCompleted}
+	require.NoError(t, db.Create(&back).Error)
+	snap := model.InstanceSnapshot{InstanceID: 2, RootBackupID: back.ID, Kind: model.SnapshotKindManual, State: model.SnapshotStateCompleted, CreatedAt: time.Now().AddDate(0, 0, -65)}
+	require.NoError(t, db.Create(&snap).Error)
+	scope := scopePlan{Members: []opMember{{ID: 2, NodeID: 1, Role: "target"}}}
+	raw, _ := json.Marshal(scope)
+	h, _ := json.Marshal(operationLog{Backups: map[uint]uint{2: snap.ID}})
+	o := model.OperationPlan{TargetID: 2, OwnerID: 7, Kind: "retire", State: "detached", Scope: string(raw), Receipts: string(h), Reason: "test"}
+	o.Digest = deskDigest([]any{o.OwnerID, o.AgentToken, o.Kind, o.Reason, scope})
+	require.NoError(t, db.Create(&o).Error)
+	svc := NewSnapshotService(db, NewBackupService(db, nil), nil)
+	require.True(t, nodeHasRetiredData(db, 1))
+	for _, r := range []model.ArchiveJob{{Kind: "copy", Source: 1, Destination: 2}, {Kind: "purge", Source: 1, Destination: 1}} {
+		r.ArchiveID = o.ID
+		r.State = "completed"
+		require.NoError(t, db.Create(&r).Error)
+	}
+	require.False(t, nodeHasRetiredData(db, 1))
+	require.True(t, nodeHasRetiredData(db, 2))
+	n := model.Node{ID: 2, UUID: "example-replica", Name: "replica", Status: model.NodeStatusOffline}
+	require.NoError(t, db.Create(&n).Error)
+	_, err := NewNodeService(db).Delete(2, true)
+	require.ErrorContains(t, err, "归档")
+	require.Zero(t, svc.pruneInstanceOnce(2))
+	require.ErrorIs(t, svc.Delete(snap.ID), ErrDeskBlocked)
+	require.ErrorIs(t, svc.backups.Delete(back.ID), ErrDeskBlocked)
+	require.ErrorIs(t, svc.backups.DeleteForSnapshotCascade(back.ID), ErrDeskBlocked)
+	require.NoError(t, db.Create(&model.ArchiveJob{ArchiveID: o.ID, Kind: "purge", State: "completed", Source: 2, Destination: 2}).Error)
+	require.False(t, nodeHasRetiredData(db, 2))
+	require.False(t, retiredSnapshotHeld(db, &snap))
+}
+
+func TestMaintenanceHoldStopsAlternateWriters(t *testing.T) {
+	svc, id := newBatchGateHarness(t)
+	db := svc.db
+	require.NoError(t, db.AutoMigrate(&model.OperationHold{}))
+	var inst model.Instance
+	require.NoError(t, db.First(&inst, id).Error)
+	term := NewTerminalService(db, "", "")
+	require.True(t, term.terminalInputAllowed(inst.UUID))
+	require.NoError(t, db.Create(&model.OperationHold{InstanceID: id, OperationID: 37}).Error)
+	require.False(t, term.terminalInputAllowed(inst.UUID))
+	for _, request := range []InstanceBatchRequest{{Action: InstanceBatchStart}, {Action: InstanceBatchCommand, Command: "list"}, {Action: InstanceBatchStop, drainNodeID: inst.NodeID}} {
+		require.ErrorIs(t, svc.delegateBatchOne(request, &inst), ErrDeskBlocked)
+	}
+	_, e := NewScheduleService(db).Create(CreateScheduleRequest{InstanceID: id, Action: "start"})
+	require.ErrorIs(t, e, ErrDeskBlocked)
+	require.ErrorIs(t, NewScheduleExecutorImpl(db, nil, nil, nil).ExecuteSchedule(&model.Schedule{InstanceID: id, Action: "command"}), ErrDeskBlocked)
 }

@@ -28,7 +28,7 @@ MCP 的 `operations_capabilities` 按目标和身份列出实例能力。用 `op
 
 ### 归档灾备
 
-相对于 `/api/v1/gitops/desk`，GET `/archives/:id/locations` 查询副本，GET `/archive-jobs` 查看可见单据。POST `/archive-jobs/preview` 和 `/archive-jobs/request` 使用 archiveId、source、destination、kind、reason 和可选的 name、jdkId。申请须携带预检 digest。kind 可选 copy、verify、rebuild 和仅 Web 的 purge。除复制外，来源与目标节点相同。POST `/archive-jobs/:id/:action` 支持 approve、reject、cancel、execute，需要 confirmation、revision、digest。执行时还须 acknowledge 为真。审批和执行分离。
+相对于 `/api/v1/gitops/desk`，GET `/archives/:id/locations` 查询副本，GET `/archive-jobs` 查看可见单据。POST `/archive-jobs/preview` 和 `/archive-jobs/request` 使用 archiveId、source、destination、kind、reason 和可选的 name、jdkId。申请须携带预检 digest。kind 可选 copy、verify、rebuild 和仅 Web 的 purge。除复制外，来源与目标节点相同。POST `/archive-jobs/:id/:action` 支持 approve、reject、cancel、execute 和中断后只读核对 reconcile，需要 confirmation、revision、digest。执行或核对时还须 acknowledge 为真。审批和执行分离。
 
 MCP 增加 `archive_status`、`archive_preview`、`archive_request`、`schedule_status`、`onboarding_status`、`onboarding_inventory` 和 `gitops_order_diff`。工具目录提供 page、capability、restriction 和 handoff。多目标操作仍需执行时逐一授权。
 

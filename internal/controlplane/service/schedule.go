@@ -32,6 +32,9 @@ type CreateScheduleRequest struct {
 
 // Create 创建定时任务。
 func (s *ScheduleService) Create(req CreateScheduleRequest) (*model.Schedule, error) {
+	if opHold(s.db, req.InstanceID) {
+		return nil, ErrDeskBlocked
+	}
 	schedule := &model.Schedule{
 		InstanceID: req.InstanceID,
 		Name:       req.Name,
@@ -101,6 +104,15 @@ func (s *ScheduleService) List(instanceID *uint) ([]ScheduleView, error) {
 
 // Update 更新定时任务。
 func (s *ScheduleService) Update(id uint, cronExpr *string, enabled *bool, action *string, payload *string) (*model.Schedule, error) {
+	if enabled != nil && *enabled {
+		var current model.Schedule
+		if s.db.First(&current, id).Error != nil {
+			return nil, ErrScheduleNotFound
+		}
+		if opHold(s.db, current.InstanceID) {
+			return nil, ErrDeskBlocked
+		}
+	}
 	updates := map[string]interface{}{}
 	if cronExpr != nil {
 		updates["cron_expr"] = *cronExpr

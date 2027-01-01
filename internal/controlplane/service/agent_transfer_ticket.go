@@ -132,6 +132,11 @@ func (s *AgentTransferTicketService) Issue(p *AgentPrincipal, instanceID uint, d
 // Consume 校验并一次性消费票据：签名 → 过期 → 单用途 → Token 有效 → 实例归属重验。
 // 任一环节不符均返回 ErrAgentTransferTicketInvalid。
 func (s *AgentTransferTicketService) Consume(ticket string) (*AgentTransferClaims, error) {
+	return s.ConsumeIf(ticket, nil)
+}
+
+// ConsumeIf checks current transport policy on the original principal before consuming the ticket.
+func (s *AgentTransferTicketService) ConsumeIf(ticket string, allow func(*AgentPrincipal) bool) (*AgentTransferClaims, error) {
 	claims, err := s.parseAndAuthenticate(ticket)
 	if err != nil {
 		return nil, err
@@ -143,6 +148,9 @@ func (s *AgentTransferTicketService) Consume(ticket string) (*AgentTransferClaim
 	principal, err := s.agent.PrincipalByID(claims.TokenID)
 	if err != nil {
 		// Token 已吊销/过期/删除。
+		return nil, ErrAgentTransferTicketInvalid
+	}
+	if allow != nil && !allow(principal) {
 		return nil, ErrAgentTransferTicketInvalid
 	}
 	if _, _, err := s.agent.AuthorizeInstanceAction(principal, AgentActionFileIssueTransferTicket, claims.InstanceID); err != nil {

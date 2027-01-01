@@ -216,6 +216,9 @@ func callFileReadText(deps ToolDeps, p *service.AgentPrincipal, action string, a
 	if denied != nil {
 		return *denied
 	}
+	if restrictedContentPath(path) {
+		return toolErr("TEXT_UNAVAILABLE")
+	}
 	if deps.File == nil {
 		return toolErr("文件服务不可用")
 	}
@@ -233,7 +236,7 @@ func callFileReadText(deps ToolDeps, p *service.AgentPrincipal, action string, a
 		}
 		filter, e1 := optionalStringArg(args, "filter")
 		cursor, e2 := optionalStringArg(args, "cursor")
-		if e1 != nil || e2 != nil || isMCPSensitiveKey(path) {
+		if e1 != nil || e2 != nil {
 			return toolErr("TEXT_UNAVAILABLE")
 		}
 		v, err := deps.File.ReadFileWindow(id, path, 0)
@@ -374,6 +377,9 @@ func callFileVersions(deps ToolDeps, p *service.AgentPrincipal, action string, a
 	if denied != nil {
 		return *denied
 	}
+	if restrictedContentPath(path) {
+		return toolErr("TEXT_UNAVAILABLE")
+	}
 	if deps.FileVersion == nil {
 		return toolErr("文件版本服务不可用")
 	}
@@ -388,6 +394,9 @@ func callFileDiff(deps ToolDeps, p *service.AgentPrincipal, action string, args 
 	id, path, denied := resolveInstancePath(deps, p, action, args, true)
 	if denied != nil {
 		return *denied
+	}
+	if restrictedContentPath(path) {
+		return toolErr("TEXT_UNAVAILABLE")
 	}
 	fromID, err := optionalUintArg(args, "from")
 	if err != nil {

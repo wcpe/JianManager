@@ -46,7 +46,7 @@ func (s *TerminalService) IssueToken(instanceID uint, permission, requestHost st
 	}
 
 	// 终端原始输入可以分帧，无法按命令原子复核重启意图。正式服只签只读会话。
-	if s.deployment.protects(&instance) {
+	if s.deployment.protects(&instance) || opHold(s.db, instance.ID) {
 		permission = "read"
 	}
 
@@ -115,4 +115,9 @@ func (s *TerminalService) GetWorkerSession(instanceUUID string) (nodeUUID string
 	}
 
 	return node.UUID, nil
+}
+
+func (s *TerminalService) terminalInputAllowed(id string) bool {
+	var inst model.Instance
+	return s != nil && s.db != nil && id != "" && s.db.Select("id", "uuid", "tags").Where("uuid=?", id).First(&inst).Error == nil && !s.deployment.protects(&inst) && !opHold(s.db, inst.ID)
 }

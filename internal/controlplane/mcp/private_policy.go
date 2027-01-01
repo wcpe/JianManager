@@ -6,6 +6,16 @@ import (
 	"slices"
 )
 
+// DeferredAllowed is evaluated after the approval queue has released its
+// lock, immediately before starting the adapter or taking over a proposal.
+func DeferredAllowed(m *privateaccess.Manager, user, token uint, env, tool string) bool {
+	if m == nil || m.MCPMode() == "" {
+		return m.AllowsWrite(user, token, env)
+	}
+	action, ok := toolActionByName(tool)
+	return ok && m.AllowsWrite(user, token, env) && policyAllows(m, action)
+}
+
 func policyAllows(p *privateaccess.Manager, action string) bool {
 	if p == nil {
 		return action != service.AgentActionOpsAdvance

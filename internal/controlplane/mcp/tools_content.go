@@ -209,7 +209,7 @@ func redactMCPFileVersionDiff(diff *service.FileVersionDiff) *service.FileVersio
 		return nil
 	}
 	out := *diff
-	out.UnifiedDiff = redactMCPText(diff.UnifiedDiff)
+	out.UnifiedDiff = maskFileText(redactMCPText(diff.UnifiedDiff))
 	return &out
 }
 
@@ -238,13 +238,16 @@ func requireTextWithinLimit(field, content string) error {
 // buildReadTextResult 把读到的原始字节转为 MCP 文本结果：
 // 二进制或超限一律拒绝并引导票据，绝不返回截断/损坏内容。
 func buildReadTextResult(path string, content []byte) ToolResult {
+	if restrictedContentPath(path) {
+		return toolErr("TEXT_UNAVAILABLE")
+	}
 	if looksBinaryContent(content) {
 		return toolErr("文件 " + path + " 检测为二进制，无法以文本返回，" + ticketGuidance)
 	}
 	if len(content) > mcpTextContentMaxBytes {
 		return toolErr(fmt.Sprintf("文件 %s 内容超过 512KiB 上限（当前 %d 字节），%s", path, len(content), ticketGuidance))
 	}
-	return toolOK(map[string]any{"path": path, "size": len(content), "content": redactMCPText(string(content))})
+	return toolOK(map[string]any{"path": path, "size": len(content), "content": maskFileText(string(content))})
 }
 
 // looksBinaryContent 判定内容是否为二进制：含 NUL 或非法 UTF-8 占比超阈值。

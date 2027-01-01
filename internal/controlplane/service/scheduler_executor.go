@@ -35,6 +35,9 @@ func NewScheduleExecutorImpl(db *gorm.DB, instanceSvc *InstanceService, backupSv
 func (e *ScheduleExecutorImpl) ExecuteSchedule(schedule *model.Schedule) error {
 	startedAt := time.Now()
 
+	if opHold(e.db, schedule.InstanceID) {
+		return ErrDeskBlocked
+	}
 	var execErr error
 	switch schedule.Action {
 	case "start":

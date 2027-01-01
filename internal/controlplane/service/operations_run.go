@@ -79,7 +79,7 @@ func (s *ReleaseDesk) ActOperation(ctx context.Context, actor, id uint, action s
 	}
 	if o.AgentToken != 0 && (in.AgentToken != 0 || review || o.State == "approved" && action != "cancel") {
 		var token model.AgentToken
-		if s.AgentWriteAllowed == nil || !s.AgentWriteAllowed(o.OwnerID, o.AgentToken, "test") || s.db.First(&token, o.AgentToken).Error != nil || token.Revoked || !time.Now().Before(token.ExpiresAt) {
+		if s.AgentWriteAllowed == nil || !s.AgentWriteAllowed(o.OwnerID, o.AgentToken, "test", "operations_request") || in.AgentToken != 0 && !s.AgentWriteAllowed(o.OwnerID, o.AgentToken, "test", "operations_advance") || s.db.First(&token, o.AgentToken).Error != nil || token.Revoked || !time.Now().Before(token.ExpiresAt) {
 			return empty, gitops.ErrForbidden
 		}
 	}
@@ -163,6 +163,18 @@ func (s *ReleaseDesk) checkMembers(ctx context.Context, o *model.OperationPlan, 
 }
 
 func (s *ReleaseDesk) runOperation(ctx context.Context, o *model.OperationPlan, p scopePlan, h *operationLog, actor uint, action string) error {
+	if action == "cancel" && o.Kind == "retire" && o.State == "archived" {
+		// An interrupted detach might already have unregistered the Worker.
+		// Reassert the stopped binding before releasing the reservation.
+		n, ok := s.node.(*deskWorker)
+		if !ok {
+			return ErrDeskBlocked
+		}
+		i, e := s.opInstance(ctx, o.TargetID)
+		if e != nil || !canColdStart(i) || stableWindowBinding(i) != p.Members[0].Binding || n.inst.registerOnWorker(i) != nil {
+			return ErrDeskBlocked
+		}
+	}
 	if action == "cancel" && (o.State == "review" || o.Kind == "retire") {
 		o.State = "cancelled"
 		return nil
@@ -363,6 +375,25 @@ func (s *ReleaseDesk) drainStep(ctx context.Context, o *model.OperationPlan, p s
 				}
 			case "start":
 				if i.Status == model.InstanceStatusRunning {
+					// If the initial probe timed out, accept only the generation
+					// launched by this ticket. Never adopt an unrelated restart.
+					if h.Verified[m.ID] == "" {
+						if h.StartRevision[m.ID] == 0 || i.LifecycleRevision != h.StartRevision[m.ID] {
+							return ErrDeskBlocked
+						}
+						gen, e := n.Verify(ctx, i, "", nil)
+						if e != nil {
+							return e
+						}
+						now, e := s.opInstance(ctx, m.ID)
+						if e != nil || now.LifecycleRevision != h.StartRevision[m.ID] || stableWindowBinding(now) != m.Binding {
+							return ErrDeskBlocked
+						}
+						h.Verified[m.ID] = gen
+						if e = s.progressOperation(ctx, o, h); e != nil {
+							return e
+						}
+					}
 					run, e := n.Inspect(ctx, i)
 					if e != nil || run != h.Verified[m.ID] {
 						return ErrDeskBlocked
@@ -371,6 +402,11 @@ func (s *ReleaseDesk) drainStep(ctx context.Context, o *model.OperationPlan, p s
 				}
 				if !canColdStart(i) {
 					return ErrDeskBlocked
+				}
+				h.StartRevision[m.ID] = i.LifecycleRevision + 1
+				delete(h.Verified, m.ID)
+				if e = s.progressOperation(ctx, o, h); e != nil {
+					return e
 				}
 				if e = n.start(ctx, i, true); e != nil {
 					return e
@@ -479,7 +515,7 @@ func (s *ReleaseDesk) retireStep(ctx context.Context, o *model.OperationPlan, p 
 		}
 		// Retain the former group ID in the archive, not an active quota slot.
 		var group model.GroupInstance
-		if tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("instance_id=?", i.ID).Limit(1).Find(&group).Error != nil || group.GroupID != h.GroupID {
+		if tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("instance_id=?", i.ID).Limit(1).Find(&group).Error != nil || h.GroupID == 0 || group.GroupID != h.GroupID {
 			return ErrDeskBlocked
 		}
 		if group.ID != 0 {

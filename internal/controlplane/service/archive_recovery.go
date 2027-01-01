@@ -61,22 +61,26 @@ func (s *ReleaseDesk) archiveSource(ctx context.Context, actor, id uint) (retire
 		return a, ErrDeskBlocked
 	}
 	a.ref = &workerpb.VerifyArchiveRequest{InstanceUuid: a.inst.UUID, BackupUuid: b.UUID, Checksum: b.Checksum}
-	a.copies = []uint{a.inst.NodeID}
+	a.copies, e = archiveCopies(db, o.ID, a.inst.NodeID)
+	return a, e
+}
+func archiveCopies(db *gorm.DB, archive, origin uint) ([]uint, error) {
+	copies := []uint{origin}
 	var rows []model.ArchiveJob
-	if db.Where("archive_id=? AND state=?", o.ID, "completed").Order("id").Find(&rows).Error != nil {
-		return a, ErrDeskBlocked
+	if db.Where("archive_id=? AND state=?", archive, "completed").Order("id").Find(&rows).Error != nil {
+		return nil, ErrDeskBlocked
 	}
 	for _, row := range rows {
 		switch row.Kind {
 		case "copy":
-			if !slices.Contains(a.copies, row.Destination) {
-				a.copies = append(a.copies, row.Destination)
+			if !slices.Contains(copies, row.Destination) {
+				copies = append(copies, row.Destination)
 			}
 		case "purge":
-			a.copies = slices.DeleteFunc(a.copies, func(n uint) bool { return n == row.Source })
+			copies = slices.DeleteFunc(copies, func(n uint) bool { return n == row.Source })
 		}
 	}
-	return a, nil
+	return copies, nil
 }
 func (s *ReleaseDesk) ArchiveLocations(ctx context.Context, actor, id uint) ([]uint, error) {
 	src, e := s.archiveSource(ctx, actor, id)
@@ -196,7 +200,7 @@ func (s *ReleaseDesk) PlanArchive(ctx context.Context, actor uint, in ArchiveInp
 				return ErrDeskBlocked
 			}
 			var outstanding int64
-			if tx.Model(&model.ArchiveJob{}).Where("archive_id=? AND state IN ?", r.ArchiveID, []string{"review", "approved", "running"}).Count(&outstanding).Error != nil || outstanding > 0 {
+			if tx.Model(&model.ArchiveJob{}).Where("archive_id=? AND state IN ?", r.ArchiveID, []string{"review", "approved", "running", "interrupted"}).Count(&outstanding).Error != nil || outstanding > 0 {
 				return ErrDeskBlocked
 			}
 			return tx.Create(&r).Error
@@ -219,6 +223,11 @@ func (s *ReleaseDesk) ActArchive(ctx context.Context, actor, id uint, action str
 	}
 	next := ""
 	switch action {
+	case "reconcile":
+		if actor != r.OwnerID || r.State != "interrupted" || !in.Acknowledge {
+			return empty, gitops.ErrForbidden
+		}
+		return s.reconcileArchive(ctx, r)
 	case "cancel":
 		if actor != r.OwnerID || !slices.Contains([]string{"review", "approved"}, r.State) {
 			return empty, gitops.ErrForbidden
@@ -248,7 +257,7 @@ func (s *ReleaseDesk) ActArchive(ctx context.Context, actor, id uint, action str
 		}
 		if r.TokenID > 0 {
 			var t model.AgentToken
-			if s.AgentWriteAllowed == nil || !s.AgentWriteAllowed(r.OwnerID, r.TokenID, "test") || s.db.First(&t, r.TokenID).Error != nil || t.Revoked || !time.Now().Before(t.ExpiresAt) {
+			if s.AgentWriteAllowed == nil || !s.AgentWriteAllowed(r.OwnerID, r.TokenID, "test", "archive_request") || s.db.First(&t, r.TokenID).Error != nil || t.Revoked || !time.Now().Before(t.ExpiresAt) {
 				return empty, gitops.ErrForbidden
 			}
 		}
@@ -389,4 +398,121 @@ func (s *ReleaseDesk) executeArchive(ctx context.Context, r *model.ArchiveJob, a
 	}
 	r.Files = receipt.RestoredFiles
 	return nil
+}
+
+// An interrupted operation is never executed again automatically. The
+// owner's explicit reconciliation reads the destination receipt only.
+func (s *ReleaseDesk) reconcileArchive(ctx context.Context, r model.ArchiveJob) (ArchiveJobView, error) {
+	empty := ArchiveJobView{}
+	a, e := s.archiveSource(ctx, r.OwnerID, r.ArchiveID)
+	if e != nil {
+		return empty, e
+	}
+	_, client, e := s.archiveNode(ctx, r.Destination)
+	if e != nil {
+		return empty, e
+	}
+	next := "failed"
+	switch r.Kind {
+	case "rebuild":
+		if r.InstanceID != 0 {
+			var i model.Instance
+			if e := s.db.WithContext(ctx).First(&i, r.InstanceID).Error; e == nil {
+				if i.NodeID != r.Destination || i.Name != r.Name || i.ImportState == model.ImportStatePending {
+					return empty, ErrDeskBlocked
+				}
+				if i.ImportState == "" {
+					next = "completed"
+				}
+			} else if e != gorm.ErrRecordNotFound {
+				return empty, e
+			}
+		}
+	case "verify", "copy", "purge":
+		proof, e := client.VerifyArchive(ctx, a.ref)
+		if e != nil || proof == nil {
+			return empty, ErrDeskBlocked
+		}
+		if proof.Verified && proof.RestoredFiles > 0 {
+			if r.Kind != "purge" {
+				next = "completed"
+				r.Files = proof.RestoredFiles
+			}
+		} else if proof.Absent {
+			if r.Kind == "purge" {
+				next = "completed"
+			}
+		} else {
+			return empty, ErrDeskBlocked
+		}
+	default:
+		return empty, gitops.ErrInvalidRequest
+	}
+	result := s.db.WithContext(ctx).Model(&model.ArchiveJob{}).Where("id=? AND state=? AND revision=?", r.ID, "interrupted", r.Revision).Updates(map[string]any{"state": next, "files": r.Files, "revision": r.Revision + 1})
+	if result.Error != nil || result.RowsAffected != 1 {
+		return empty, gitops.ErrRevisionConflict
+	}
+	r.State = next
+	r.Revision++
+	return jobView(r), nil
+}
+
+func nodeHasRetiredData(tx *gorm.DB, id uint) bool {
+	var rows []model.OperationPlan
+	if tx.Where("kind=? AND state=?", "retire", "detached").Find(&rows).Error != nil {
+		return true
+	}
+	for _, o := range rows {
+		scope, _, e := decodeOperation(&o)
+		if e != nil || len(scope.Members) != 1 {
+			return true
+		}
+		copies, e := archiveCopies(tx, o.ID, scope.Members[0].NodeID)
+		if e != nil || slices.Contains(copies, id) {
+			return true
+		}
+	}
+	return false
+}
+
+func retiredSnapshotHeld(tx *gorm.DB, snap *model.InstanceSnapshot) bool {
+	if !tx.Migrator().HasTable(&model.OperationPlan{}) {
+		return false
+	}
+	if opHold(tx, snap.InstanceID) {
+		return true
+	}
+	var rows []model.OperationPlan
+	if e := tx.Where("target_id=? AND kind=? AND state IN ?", snap.InstanceID, "retire", []string{"archived", "detached"}).Find(&rows).Error; e != nil {
+		return true
+	}
+	for _, o := range rows {
+		p, h, e := decodeOperation(&o)
+		if e != nil || len(p.Members) != 1 {
+			return true
+		}
+		if h.Backups[o.TargetID] != snap.ID {
+			continue
+		}
+		copies, e := archiveCopies(tx, o.ID, p.Members[0].NodeID)
+		if e != nil || len(copies) > 0 {
+			return true
+		}
+	}
+	return false
+}
+func retiredBackupHeld(tx *gorm.DB, id uint) bool {
+	if !tx.Migrator().HasTable(&model.OperationPlan{}) {
+		return false
+	}
+	var rows []model.InstanceSnapshot
+	if tx.Where("root_backup_id=?", id).Find(&rows).Error != nil {
+		return true
+	}
+	for j := range rows {
+		if retiredSnapshotHeld(tx, &rows[j]) {
+			return true
+		}
+	}
+	return false
 }

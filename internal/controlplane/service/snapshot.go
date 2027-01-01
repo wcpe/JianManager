@@ -873,6 +873,9 @@ func (s *SnapshotService) Delete(snapshotID uint) error {
 	if err != nil {
 		return err
 	}
+	if retiredSnapshotHeld(s.db, snap) {
+		return ErrDeskBlocked
+	}
 	// 非终态快照不得删除：pending/running 的归档协程仍在写底链备份，
 	// 删掉记录后协程还会继续写归档并回写已不存在的行，结果就是
 	// 「用户看不到、空间却被占住」的孤儿归档。

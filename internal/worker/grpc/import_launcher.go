@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"crypto/sha256"
 	"fmt"
+	"github.com/wcpe/JianManager/internal/platform/localpath"
 	"io"
 	"os"
 	"path/filepath"
@@ -59,7 +60,7 @@ func loaderCandidate(dir, kind string) *workerpb.ImportJarCandidate {
 		vendor = nested
 	}
 	base := filepath.Join(dir, "libraries", vendor, artifact)
-	if resolved, e := filepath.EvalSymlinks(base); e != nil || resolved != base {
+	if !localpath.Direct(base) {
 		return nil
 	}
 	versions, e := os.ReadDir(base)

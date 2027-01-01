@@ -40,14 +40,14 @@ function JobRow({job,refresh}:{job:Job;refresh:()=>void}){
  const update=useMutation({retry:false,mutationFn:async(action:string)=>(await api.post<Job>(root+job.id+'/'+action,{
   confirmation:input,revision:job.revision,digest:job.digest,acknowledge:ack,
  },{timeout:1600000})).data,onSettled:()=>{write('');set(false);refresh()}})
- const actions=job.state==='review'?(mine?['cancel']:['approve','reject']):job.state==='approved'&&mine?['execute','cancel']:[]
+ const actions=job.state==='interrupted'&&mine?['reconcile']:job.state==='review'?(mine?['cancel']:['approve','reject']):job.state==='approved'&&mine?['execute','cancel']:[]
  return <article aria-label={'#'+job.id} className="space-y-3 rounded-lg border p-3">
   <Summary job={job}/>
   {update.isError&&<p role="alert">{t('recovery.failure')}</p>}
   {!!actions.length&&<fieldset className="space-y-3" disabled={update.isPending}>
     <Field label={t('recovery.confirm')+' '+job.confirmation} value={input} onChange={write}/>
-    {actions.includes('execute')&&<label className="flex items-center gap-2"><input type="checkbox" checked={ack} onChange={e=>set(e.target.checked)}/>{t(job.kind==='purge'?'recovery.eraseAck':'recovery.ack')}</label>}
-    <div className="flex gap-2">{actions.map(a=><Button size="sm" key={a} disabled={input!==job.confirmation||a==='execute'&&!ack}
+    {(actions.includes('execute')||actions.includes('reconcile'))&&<label className="flex items-center gap-2"><input type="checkbox" checked={ack} onChange={e=>set(e.target.checked)}/>{t(job.kind==='purge'?'recovery.eraseAck':'recovery.ack')}</label>}
+    <div className="flex gap-2">{actions.map(a=><Button size="sm" key={a} disabled={input!==job.confirmation||(a==='execute'||a==='reconcile')&&!ack}
      variant={a==='execute'&&job.kind==='purge'?'destructive':['cancel','reject'].includes(a)?'outline':'default'}
      onClick={()=>update.mutate(a)}>{t('recovery.'+a)}</Button>)}</div>
   </fieldset>}
@@ -116,7 +116,7 @@ export function ArchiveCenter({admin}:{admin:boolean}){
     {list.data?.items.map(a=><NativeSelectOption key={a.id} value={a.id}>#{a.id} · {a.members[0]?.name}</NativeSelectOption>)}
    </NativeSelect>}
    {jobs.isError||list.isError?<p role="alert">{t('recovery.failure')}</p>:null}
-   {admin&&id>0&&jobs.data&&!jobs.data.items.some(j=>j.archiveId===id&&['review','approved','running'].includes(j.state))&&<PlanForm id={id} key={id} refresh={refresh}/>}
+   {admin&&id>0&&jobs.data&&!jobs.data.items.some(j=>j.archiveId===id&&['review','approved','running','interrupted'].includes(j.state))&&<PlanForm id={id} key={id} refresh={refresh}/>}
    {jobs.data?.items.filter(v=>!id||v.archiveId===id).map(j=><JobRow job={j} key={j.id+'-'+j.revision} refresh={refresh}/>)}
    {jobs.data?.items.length===0&&<p>{t('recovery.empty')}</p>}
   </section>}

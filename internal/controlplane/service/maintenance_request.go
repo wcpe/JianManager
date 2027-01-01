@@ -205,7 +205,11 @@ func (s *ReleaseDesk) TakeMaintenance(ctx context.Context, actor, id uint, in Ta
 			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&current, id).Error; err != nil || deskBinding(&current) != row.Binding {
 				return gitops.ErrInputChanged
 			}
-			if s.AgentWriteAllowed != nil && !s.AgentWriteAllowed(row.OwnerID, row.AgentID, order.Environment) {
+			tool := "maintenance_propose"
+			if row.Kind == "test" || row.Kind == "rollback" {
+				tool = "gitops_release_propose"
+			}
+			if s.AgentWriteAllowed != nil && !s.AgentWriteAllowed(row.OwnerID, row.AgentID, order.Environment, tool) {
 				return gitops.ErrForbidden
 			}
 			if row.AgentID != 0 {
