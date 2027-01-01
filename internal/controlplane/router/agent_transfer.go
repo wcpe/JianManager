@@ -6,6 +6,7 @@ import (
 	"strconv"
 
 	"github.com/gin-gonic/gin"
+	"github.com/wcpe/JianManager/internal/controlplane/privateaccess"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
@@ -18,6 +19,7 @@ import (
 // 票据即凭据——本端点不挂 Agent 鉴权中间件，也不接受任何路径/实例参数：
 // 授权上下文全部来自票据 claims，因此没有参数注入面。
 type AgentTransferHandler struct {
+	private    *privateaccess.Manager
 	testLeases *service.TestLeaseService
 	tickets    *service.AgentTransferTicketService
 	fileSvc    *service.FileService
@@ -43,7 +45,9 @@ func (h *AgentTransferHandler) consume(c *gin.Context, wantDirection string) (*s
 		})
 		return nil, false
 	}
-	claims, err := h.tickets.Consume(c.Query("ticket"))
+	claims, err := h.tickets.ConsumeIf(c.Query("ticket"), func(p *service.AgentPrincipal) bool {
+		return privateAgentHTTPAllowed(h.private, c.Request, p.ActAsUserID, p.TokenID)
+	})
 	if err != nil || claims.Direction != wantDirection {
 		c.JSON(http.StatusForbidden, gin.H{
 			"error": "FORBIDDEN", "message": service.ErrAgentTransferTicketInvalid.Error(),

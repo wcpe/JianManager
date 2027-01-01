@@ -1,3 +1,4 @@
+import { WorkspaceReview } from "./WorkspaceReview"
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { GitBranch, GitPullRequest, History, Upload } from 'lucide-react'
@@ -21,6 +22,7 @@ export function GitActions({ ws, push }: GitProps) {
   const busy = useWorkspaceBusy()
   const action = useBranchOperation(ws.id)
   const [confirmed, setConfirmed] = useState<GitOpsWorkspace>()
+  const [reviewOpen, setReviewOpen] = useState(false)
   const protectedBranch = /^(main|master)$/i.test(ws.branch)
   return <div className="flex min-w-0 flex-wrap items-center gap-2">
     <Button size="sm" variant="outline" disabled={busy || ws.branchPending} onClick={() => action.mutate({ action: 'rebase' })}>
@@ -28,6 +30,10 @@ export function GitActions({ ws, push }: GitProps) {
     </Button>
     {push && <Button size="sm" disabled={busy || protectedBranch || (!ws.branchPending && ws.baseCommit === ws.headCommit)}
       onClick={() => setConfirmed(ws)}><Upload aria-hidden />{t('gitOps.push')}</Button>}
+    {push && !protectedBranch && !ws.branchPending && ws.state === "ready" && ws.baseCommit === ws.headCommit && <>
+      <Button size="sm" variant="outline" disabled={busy} onClick={() => setReviewOpen(true)}>{t("privateAccess.pr")}</Button>
+      {reviewOpen && <WorkspaceReview key={ws.headCommit} ws={ws} onClose={() => setReviewOpen(false)} />}
+    </>}
     {push && protectedBranch && <span className="text-xs text-muted-foreground">{t('gitOps.protected')}</span>}
     <WorkspaceError error={action.error} />
     {action.isSuccess && action.data.state !== 'conflict' && action.data.revision === ws.revision &&

@@ -8,6 +8,76 @@
 
 实例列表、分页搜索和详情的实例对象增加只读 `labels`，包含面板身份 `deployment`、用途 `purpose`、环境 `environment`、命名空间 `namespace` 和冲突标志 `conflict`。用途取值为 `development`、`simulation`、`production`、`unbound`、`conflict`。客户端不能提交用途来改变权限。原有 `tags` 继续承载分组与路由，环境筛选优先取 `env:`，兼容 `environment:`。普通标签更新不能添加、移除或改变受管环境与命名空间。初次接管走工作台的绑定流程。
 
+## 维护范围和授权控制（FR-641）
+
+维护单接口相对 `/api/v1/gitops/desk`，只接受有权限的 Web 人工会话。成员范围限定 test。所有执行步骤需单号、当前修订 revision、摘要 digest、按回执顺序用半角逗号连接的实例名 confirmation。请求失败时重新获取同一单号，检查 busy、failure、blockers 和成员回执。
+
+| 接口 | 用途 |
+| --- | --- |
+| POST `/operations/preview` | kind 为 drain 或 retire。targets 列出待维护后端，首项是操作单主目标。drain 另填 gateways 和 refuge。retire 只能填单个已停目标。reason 使用脱敏原因 |
+| POST `/operations/request` | 传相同参数及预览摘要，重新核对依赖并占用每个成员。复核前不改变进程和准入状态 |
+| GET `/operations/:id` | 按实例编号显示最近关联操作。online 为空时不可据此判断无人 |
+| POST `/operations/:id/:action` | 此处为操作单编号。独立审批 approve，可选显式委托 delegate。排空步骤有 hold、notice、move、stop、backup、start、open、complete。退役步骤有 archive 和 detach。可撤销阶段允许 cancel |
+| GET `/archives` | 当前管理员本人的已注销清单，上限一百条 |
+| POST `/operations/:id/verify` | 已注销归档在原 Worker 临时目录再次试还原。保留原实例目录和快照 |
+| GET `/api/v1/private-access/destinations` | 提供程序和外部连接的编号、启用情况、地址类别及策略拦截状态 |
+| GET `/api/v1/private-access/tools/:token/:id` | 令牌编号和实例编号对应的实例授权对照。其他资源类型需要独立核验 |
+| POST `/api/v1/private-access/policy` | 当前私网管理员提交 revision、profile.domain 和完整 policy。字段包括 noEgress、localOnly、denySensitive、blockedTools、pausedUsers、pausedTokens、frozen。前两项互斥 |
+
+MCP 的 `operations_capabilities` 按目标和身份列出实例能力。用 `operations_preview` 核对范围后，由同一令牌以相同输入和摘要调用 `operations_request`。通过 `operations_status` 读取 operationId 对应单据。独立审批人主动委托后，原令牌在受控模式下可调用 `operations_advance`。参数包括主目标 id、operationId、step、revision、digest、confirmation 和覆盖全部成员的测试租约。只允许关闭入口、提醒、转移、停服、备份、启动或试归档。过期、跨令牌、越权、重复修订及最终开放或注销请求将被拒绝。请求超时应先回读单据。
+
+### 归档灾备
+
+相对于 `/api/v1/gitops/desk`，GET `/archives/:id/locations` 查询副本，GET `/archive-jobs` 查看可见单据。POST `/archive-jobs/preview` 和 `/archive-jobs/request` 使用 archiveId、source、destination、kind、reason 和可选的 name、jdkId。申请须携带预检 digest。kind 可选 copy、verify、rebuild 和仅 Web 的 purge。除复制外，来源与目标节点相同。POST `/archive-jobs/:id/:action` 支持 approve、reject、cancel、execute 和中断后只读核对 reconcile，需要 confirmation、revision、digest。执行或核对时还须 acknowledge 为真。审批和执行分离。
+
+MCP 增加 `archive_status`、`archive_preview`、`archive_request`、`schedule_status`、`onboarding_status`、`onboarding_inventory` 和 `gitops_order_diff`。工具目录提供 page、capability、restriction 和 handoff。多目标操作仍需执行时逐一授权。
+
+## 跨 Worker 晋级（FR-640）
+
+以下接口相对于 `/api/v1/gitops/desk`。隔离镜像由控制面启动参数限定，客户端不能指定本机目录。
+
+| 接口 | 关键字段及效果 |
+| --- | --- |
+| GET `/revision` | state、mirror、revision、commit。不返回目录和登录凭据 |
+| POST `/orders`、`/waves` | 选择已同步主线时 kind 为 test，填完整 commit、sourceRevision 和 paths，不传 workspaceId。晋级时指定 promote 与签名 proof |
+| POST `/waves` | spread 为真时保留首台，按 Worker 轮转，保留每台 Worker 内部的目标顺序。返回 nodes 与 orders 一一对应 |
+| POST `/waves/:id/schedule` | 指定 digest、position、confirmation、带时区的 runAt。仅独立复核的 test 发布可用，只调度当前批次。禁止自动推进 staging 或 prod |
+| POST `/waves/:id/pause` | 可暂停未开始的预约，取消排期并保留已完成位置 |
+| POST `/orders/:id/sync` | 原申请人可核对批次内有回写待办的子单。匹配当前文件和 Git 后才解除待办，不授予单独执行权限 |
+
+MCP 的 `gitops_fleet_status` 与 `gitops_verified_proof` 分别提供范围内的批次摘要和本人可导出的回执。`gitops_fleet_prepare` 只允许创建需人工批准的新候选。Agent 身份不能替代 Web 人类会话的审批、运行和调度确认。
+
+## 专用测试入口的维护窗口（FR-639）
+
+接口相对于 `/api/v1/gitops/desk/windows`。写入使用人类会话，审批人须拥有两端的实例管理范围与独立批准权限。范围只允许 test 的专用 Velocity 入口及 Paper 后端，禁止直接用于生产实例。
+
+| 请求 | 参数和结果 |
+| --- | --- |
+| POST `/preview`、`/request` | target、gateway、reason。预览只核对范围和两端回执。申请分别占用目标与入口，等待其他人复核 |
+| GET `/target/:id` | 返回最近一单。fresh 表示当前可以判读。人数为空表示不可用，后端停服时以进程状态为准 |
+| POST `/:id/approve`、`/:id/cancel`、`/:id/close`、`/:id/notice` | 提交 revision 和 confirmation，确认文本为后端名、空格加号空格、入口名。close 仅关闭接入，notice 发送固定游戏内公告 |
+| POST `/:id/stop`、`/:id/backup`、`/:id/restore`、`/:id/start` | 同样核对修订和双目标。在线人数不明或大于零时拒绝停服。还原先留存恢复点，完成后保持停服 |
+| POST `/:id/bundle` | multipart 首段为 meta，包含 target、revision 和 paths，后续为对应的 file。先预览，再携带相同文件、摘要 digest 冻结。发布沿用 orders 的独立审批和确认。失败单可带 recoveryId，AUTO_RESTORED 代表恢复单已验证 |
+| POST `/:id/open`、`/:id/finish` | 仅允许撤销本单的入口限制。开放后需有新进服记录和代理、后端双重在线证据才可结束 |
+
+MCP 工具 `service_window_request` 和 `service_window_status` 接收 id、gateway。鉴权覆盖两个目标。前者仅发起申请，后者返回 revision、busy、state、fresh、blocked、在线人数、受阻与进服计数、快照与发布单编号，不返回私有目录、玩家列表和插件正文。
+
+## 私网入口与协作运维（FR-637、FR-638）
+
+以下接口相对于 `/api/v1`。私网配置仅允许人类平台管理员，变更均要提交当前 `revision`。MCP 工具仍需通过身份和资源授权。
+
+| 请求 | 用途与条件 |
+| --- | --- |
+| GET `/private-access`、`/private-access/tools`、`/private-access/root` | 查看当前与候选入口、面板工具策略、下载根公钥证书 |
+| POST `/private-access/stage` | profile 包含 domain、address、port、sources、可选 agentSources 和 mcp。候选禁止 controlled，确认期限十分钟 |
+| POST `/private-access/confirm`、`/private-access/cancel` | 提交必须由发起人经新 HTTPS 入口确认，取消保留旧入口 |
+| POST `/private-access/sources` | 在已确认的站点传入 profile.domain 与两组允许来源。拒绝移除当前浏览器 |
+| POST `/private-access/renew`、`/private-access/mode` | 轮换叶证书或指定 mode 为 off、summary、read、controlled。开发模式禁止 controlled |
+| GET、POST `/gitops/desk/maintenance/:id` | 查询指定实例的提议。人类提交 requestId、kind、action 和 reason，accept 创建独立维护单，reject 拒绝 |
+| POST `/gitops/workspaces/:id/review/:action` | read、create、approve、request-changes、merge。提交 expectedHead，写入还需 expectedBase。已有 PR 传 number。创建传 title 与 note，审查意见填 note。返回 merged 只表示提供方合并回执，observed 表示目标分支再次读取到该版本 |
+
+MCP 的 `maintenance_propose` 使用 id、operation 和 requestKey。操作支持 start、stop 和 restart。请求标识为 8 到 64 个字母、数字、下划线或短横线。同一身份重复请求沿用原提议。`gitops_release_propose` 使用相同的 id 和 requestKey。operation 为 test 时需要 workspaceId 和完整 commit，为 rollback 时需要原单 parentId。提议不接收配置正文和立即执行指令。读取使用 `maintenance_status` 和 `gitops_release_status`。文本读取的可选 pageBytes 为 4 到 65536，cursor 绑定身份、实例、路径、筛选条件和内容修订。分页仅适用于节点能完整读取的 UTF-8 文本，最大 4 MiB。
+
 ## 发布工作台（FR-602、FR-604、FR-605）
 
 下列接口相对于 `/api/v1/gitops/desk`，只接受人工登录会话。按实例重新验证权限。需要具备发布和实例读取权限。申请人需制品锁管理员、工作区、文件写入与实例操作权限。复核人需独立的审批决策、发布写入和该目标的管理及文件读取权限。
@@ -19,7 +89,7 @@
 | POST `/guide/:id/bind` | 管理员提交 nodeId、name、environment 和 platform，仅首次绑定已停服导入实例或补全同环境缺失的标签 |
 | GET `/guide/:id/inventory` | 返回相对候选 paths、jars 与 omitted，不读取正文 |
 | POST `/guide/:id/draft` | workspaceId、revision、nodeId、paths、jars。省略 digest 预览，携带相同请求及摘要重新读取确认 |
-| GET `/orders/:id/proof` | 本人已验证的 test 单返回 claims 与 signature，含文件变更摘要和插件引用，无配置正文 |
+| GET `/orders/:id/proof` | 本人已验证的 test 单或已独立复核并验证的 staging 晋级单返回 claims 与 signature，含文件变更摘要和插件引用，无配置正文 |
 | GET `/waves?target=...`、`/waves/:id` | 最近可见批次及有权查看的子单、position、confirmation |
 | POST `/waves` | kind、targets、size、reason。test 传 workspaceId 和 commit，promote 传 proof，rollback 只传 parentId、kind、size 和 reason |
 | POST `/waves/:id/:action` | approve、reject、pause、cancel、next 均核对 digest 与 position。next 还需完整 confirmation。执行结果以批次状态和子单回执为准 |

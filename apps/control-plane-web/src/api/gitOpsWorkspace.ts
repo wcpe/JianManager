@@ -249,3 +249,25 @@ export function validConfigText(text: string) {
   return !/\$\{|JM_GITOPS_|-----BEGIN [A-Z ]*PRIVATE KEY-----/.test(rest) &&
     !/(password|passwd|pwd|secret|token|(?:private|api|access)[._-]?key|credentials?|authorization)["']?[ \t]*[:=][ \t]*["']?[^ \t\r\n"'#;,}\]]/i.test(rest)
 }
+
+interface ReviewStatus {
+  head: string; base: string; number: number; branch: string; target: string
+  changed: Array<{path: string; before: string; after: string}>
+  approved: boolean; changesRequested: boolean; checks: number; passing: number
+  ready: boolean; merged?: string; observed: boolean
+}
+
+export type ReviewAction = 'read' | 'create' | 'approve' | 'request-changes' | 'merge'
+
+export function useWorkspaceReview(ws: GitOpsWorkspace) {
+  return useWorkspaceMutation(async (input: {
+    action: ReviewAction; expectedBase?: string; number?: number; title?: string; note?: string
+  }) => {
+    const { action, ...body } = input
+    const status = await receipt(api.post<ReviewStatus>(`${WORKSPACES}/${ws.id}/review/${action}`,
+      { ...body, expectedHead: ws.headCommit }, { timeout: REMOTE_TIMEOUT }))
+    if (status.head !== ws.headCommit || status.branch !== ws.branch || !objectId.test(status.base) ||
+      !status.changed?.length || (action === 'merge' && !objectId.test(status.merged ?? ''))) throw new Error('INVALID_RESPONSE')
+    return status
+  })
+}

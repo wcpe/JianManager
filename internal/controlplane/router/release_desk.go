@@ -38,7 +38,7 @@ type deskUploadRequest struct {
 	Selected    []string `json:"selected"`
 }
 
-func readDeskUpload(c *gin.Context) (deskUploadRequest, []service.DeskUpload, error) {
+func readDeskUpload(c *gin.Context, local ...bool) (deskUploadRequest, []service.DeskUpload, error) {
 	var in deskUploadRequest
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, service.DeskMaxUpload+(1<<20))
 	reader, err := c.Request.MultipartReader()
@@ -55,7 +55,7 @@ func readDeskUpload(c *gin.Context) (deskUploadRequest, []service.DeskUpload, er
 	}
 	dec := json.NewDecoder(strings.NewReader(string(raw)))
 	dec.DisallowUnknownFields()
-	if dec.Decode(&in) != nil || dec.Decode(new(any)) != io.EOF || len(in.Paths) == 0 || len(in.Paths) > 256 || in.Target == 0 || in.WorkspaceID == 0 || in.Revision == 0 || (in.Digest == "") != (len(in.Selected) == 0) {
+	if dec.Decode(&in) != nil || dec.Decode(new(any)) != io.EOF || len(in.Paths) == 0 || len(in.Paths) > 256 || in.Target == 0 || in.Revision == 0 || (len(local) == 0 && (in.WorkspaceID == 0 || (in.Digest == "") != (len(in.Selected) == 0))) || (len(local) > 0 && (in.WorkspaceID != 0 || len(in.Selected) != 0)) {
 		return in, nil, gitops.ErrInvalidRequest
 	}
 	var files []service.DeskUpload
@@ -128,6 +128,22 @@ func registerReleaseDesk(group *gin.RouterGroup, s *service.ReleaseDesk, audit *
 			}
 			audit.RecordResultSafe(currentUserID(c), "gitops.desk."+name, "release_operation", id, "{}", c.ClientIP(), c.Writer.Status() < 400 && c.GetString("deskCode") == "", c.GetString("deskCode"))
 		}
+	})
+	registerWindows(g, s)
+	registerOperations(g, s)
+	g.GET("/revision", middleware.RequirePerm("workspace.read"), func(c *gin.Context) { v, e := s.SourceView(c.Request.Context()); deskReply(c, v, e) })
+	g.GET("/maintenance/:id", func(c *gin.Context) {
+		rows, e := s.PendingMaintenance(c.Request.Context(), currentUserID(c), workspaceID(c))
+		deskReply(c, gin.H{"items": rows}, e)
+	})
+	g.POST("/maintenance/:id", middleware.RequirePerm("release.write"), func(c *gin.Context) {
+		var in service.Takeover
+		if !decodeWorkspaceJSON(c, &in) {
+			deskReply(c, nil, gitops.ErrInvalidRequest)
+			return
+		}
+		out, e := s.TakeMaintenance(c.Request.Context(), currentUserID(c), workspaceID(c), in)
+		deskReply(c, out, e)
 	})
 	g.GET("/guide/:id/inventory", func(c *gin.Context) {
 		out, e := s.Inventory(c.Request.Context(), currentUserID(c), workspaceID(c))

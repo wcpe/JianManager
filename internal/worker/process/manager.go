@@ -116,6 +116,7 @@ type CrashInfo struct {
 // 它通过 IProcessCommand 策略接口支持多种启动方式（direct/daemon/docker），
 // 守护进程 Wrapper 模式。
 type Manager struct {
+	nativeProbes sync.Map
 	// managedResume 非空时暂停实例生命周期及备份准入，取消准备时关闭以恢复自动拉起。由 mu 保护。
 	managedResume chan struct{}
 	// 世界备份的外部进程检查。默认核对宿主进程工作目录。
@@ -375,6 +376,11 @@ func (m *Manager) acquireOutputPublicationLock(instanceID string) func() {
 // 对应解码文本已发布」的干净边界；若只串行 WS 写，已解码未发布的帧会被重绘包含、
 // 随后又以普通输出重复出现。
 func (m *Manager) emitOutput(instanceID, stream string, data []byte) {
+	if m != nil && stream == "stdout" {
+		if p, ok := m.nativeProbes.Load(instanceID); ok {
+			p.(*nativeProbe).observe(data)
+		}
+	}
 	if m == nil || m.onOutput == nil {
 		return
 	}
@@ -2155,4 +2161,12 @@ func (m *Manager) isolateAdoptedWrapper(instanceUUID string, rec *daemon.PIDReco
 			rec.WrapperPID, rec.JavaPID), false, "")
 	slog.Warn("接管实例未能确认 cgroup 隔离，重启 Worker 单元可能影响该实例",
 		"instanceId", instanceUUID, "wrapperPid", rec.WrapperPID)
+}
+
+// NativeGame limits the UDP probe to the registered native server and port.
+func (m *Manager) NativeGame(id string, port int) bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	i := m.instances[id]
+	return i != nil && i.StartCommand == "./bedrock_server" && port > 0 && i.ServerPort == port
 }

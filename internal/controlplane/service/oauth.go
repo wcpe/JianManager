@@ -53,9 +53,10 @@ const (
 // 密钥处理沿用项目既有手法：从主 JWT 密钥派生专用子密钥，绝不复用同一份
 // 明文密钥做两种签名——这样即使 access token 签名密钥泄露，也无法伪造用户 JWT。
 type OAuthService struct {
-	db        *gorm.DB
-	signKey   []byte
-	issuerURL string
+	db               *gorm.DB
+	signKey          []byte
+	issuerURL        string
+	managementOrigin func() string
 	// settings 平台设置读取器（oauth.* TTL 覆盖）；nil 时用代码常量默认。
 	settings SettingsReader
 }
@@ -104,11 +105,22 @@ func NewOAuthService(db *gorm.DB, jwtSecret, issuerURL string) *OAuthService {
 // issuer 必须是不可变的部署身份：OAuth 客户端会把它与发现端点、令牌 iss
 // 逐项比对；若按请求 Host 动态改写进程级字段，反向代理后的任意 Host 头都能
 // 让已签发令牌验发方失败，且并发请求之间存在数据竞争。
-func (s *OAuthService) Issuer() string { return s.issuerURL }
+func (s *OAuthService) Issuer() string {
+	if s.managementOrigin != nil {
+		if origin := s.managementOrigin(); origin != "" {
+			return origin
+		}
+	}
+	return s.issuerURL
+}
+
+// SetManagementOrigin is configured once at startup and reads only a committed
+// administrator-confirmed origin. Request headers never influence this value.
+func (s *OAuthService) SetManagementOrigin(origin func() string) { s.managementOrigin = origin }
 
 // ResourceURI 返回本授权服务器保护的 MCP 资源标识（RFC 8707/9728）。
 func (s *OAuthService) ResourceURI() string {
-	return strings.TrimSuffix(s.issuerURL, "/") + "/api/v1/mcp"
+	return strings.TrimSuffix(s.Issuer(), "/") + "/api/v1/mcp"
 }
 
 // ResourceURIs 返回本授权服务器保护的 MCP 资源标识集合。
@@ -527,7 +539,7 @@ func issueTokensWithDB(db *gorm.DB, s *OAuthService, userID uint, clientID, scop
 		return nil, err
 	}
 	claims := oauthAccessClaims{
-		Iss:      s.issuerURL,
+		Iss:      s.Issuer(),
 		Sub:      fmt.Sprintf("%d", userID),
 		Aud:      resource,
 		Exp:      now.Add(s.accessTokenTTL()).Unix(),
@@ -727,7 +739,7 @@ func (s *OAuthService) ParseAccessToken(token string) (*OAuthTokenClaims, error)
 	if time.Now().Unix() >= c.Exp {
 		return nil, ErrOAuthInvalidGrant
 	}
-	if c.Iss != s.issuerURL || !s.validResource(c.Aud) {
+	if c.Iss != s.Issuer() || !s.validResource(c.Aud) {
 		return nil, ErrOAuthInvalidGrant
 	}
 	var uid uint

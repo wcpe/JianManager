@@ -15,7 +15,7 @@ import {
   AGENT_CAPABILITY_OPTIONS,
   DEFAULT_CAPABILITIES,
 } from '@/api/agentTokens'
-import { mcpBaseUrl } from '@/api/agentObservability'
+import { useMcpEndpoint } from '@/api/agentObservability'
 import { useInstanceSearch } from '@/api/instances'
 import { useNodes } from '@/api/nodes'
 import { useDebounced } from '@/lib/hooks/use-debounced'
@@ -52,6 +52,7 @@ export default function AgentTokensPage() {
   const { t } = useTranslation()
   const role = useAuthStore((s) => s.role)
   const isPlatformAdmin = role === ROLE_PLATFORM_ADMIN
+  const endpoint = useMcpEndpoint(isPlatformAdmin, useAuthStore(s => s.claimsUserId))
 
   // 吊销是平台级破坏操作：角色门禁在应用侧判定后注入（包内不持鉴权状态），scope 固定 platform 不降级。
 
@@ -117,7 +118,7 @@ export default function AgentTokensPage() {
         if (open && !createDialogOpen) setInstKeyword('')
         setCreateDialogOpen(open)
       }}
-      mcpUrl={mcpBaseUrl()}
+      mcpUrl={endpoint}
       onCopyResult={(ok) => {
         if (ok) toast.success(t('agentTokens.copied'))
         else toast.error(t('agentTokens.copyFailed'))

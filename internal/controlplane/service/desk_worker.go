@@ -3,6 +3,7 @@ package service
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"path"
 	"strings"
@@ -181,6 +182,19 @@ func (n *deskWorker) Prepare(ctx context.Context, i *model.Instance, f deskFile)
 	if f.After.Jar != nil {
 		if f.Before.Missing {
 			if i.Status == model.InstanceStatusRunning {
+				if n.receiptInstalled(i) {
+					pulse, err := n.pulse(ctx, i)
+					if err != nil {
+						return err
+					}
+					for _, v := range pulse.Plugins {
+						if strings.EqualFold(v.Name, f.After.Jar.Plugin) {
+							return ErrInvalidPluginAsset
+						}
+					}
+					_, err = n.jarBlob(ctx, f.After)
+					return err
+				}
 				plugins, e := n.business.RuntimePlugins(ctx, i.ID)
 				if e != nil || !plugins.Available || plugins.InstanceID != i.ID || plugins.PID != i.PID {
 					return ErrDeskBlocked
@@ -270,6 +284,11 @@ func (n *deskWorker) Write(ctx context.Context, i *model.Instance, f deskFile) e
 	return nil
 }
 
+var (
+	errPlayerCountUnavailable = errors.New("player count unavailable")
+	errPlayersOnline          = errors.New("players still connected")
+)
+
 func (n *deskWorker) Stop(ctx context.Context, i *model.Instance, prior string) error {
 	defer n.inst.acquireInstanceOperation(i.ID)()
 	now, c, err := n.bound(i)
@@ -284,8 +303,11 @@ func (n *deskWorker) Stop(ctx context.Context, i *model.Instance, prior string) 
 		return ErrDeskBlocked
 	}
 	met, e := c.Worker.GetInstanceMetrics(ctx, &workerpb.GetInstanceMetricsRequest{InstanceUuid: i.UUID, ServerPort: int32(i.ServerPort)})
-	if e != nil || met == nil || !met.PlayersAvailable || met.OnlinePlayers != 0 {
-		return ErrDeskBlocked
+	if e != nil || met == nil || !met.PlayersAvailable || met.OnlinePlayers < 0 {
+		return errPlayerCountUnavailable
+	}
+	if met.OnlinePlayers != 0 {
+		return errPlayersOnline
 	}
 	budget := delegateRPCTimeout("stop", n.inst.gracefulStopTimeoutSeconds())
 	if err = beginLifecycle(n.inst.db.WithContext(ctx), now, model.InstanceStatusStopping, budget); err != nil {
@@ -314,13 +336,18 @@ func (n *deskWorker) Stop(ctx context.Context, i *model.Instance, prior string) 
 	return nil
 }
 func (n *deskWorker) Start(ctx context.Context, i *model.Instance) error {
+	return n.start(ctx, i, false)
+}
+func (n *deskWorker) start(ctx context.Context, i *model.Instance, standalone bool) error {
 	return n.inst.startWithGuard(i.ID, i.NodeID, func(current *model.Instance) error {
 		now, c, err := n.bound(i)
-		if err != nil || current.Status != model.InstanceStatusStopped || current.PID != 0 || deskBinding(current) != deskBinding(i) || deskBinding(current) != deskBinding(now) {
+		if err != nil || (!standalone && current.Status != model.InstanceStatusStopped) || !canColdStart(current) || deskBinding(current) != deskBinding(i) || deskBinding(current) != deskBinding(now) {
 			return ErrDeskBlocked
 		}
-		if _, err = jarLifecycle(ctx, now, c); err != nil {
-			return err
+		if !standalone {
+			if _, err = jarLifecycle(ctx, now, c); err != nil {
+				return err
+			}
 		}
 		return beginLifecycle(n.inst.db.WithContext(ctx), current, model.InstanceStatusStarting, delegateRPCTimeout("start", n.inst.gracefulStopTimeoutSeconds()))
 	})
@@ -355,7 +382,15 @@ func (n *deskWorker) Verify(ctx context.Context, i *model.Instance, prior string
 		if e != nil || health == nil || !health.PlayersAvailable {
 			continue
 		}
-		if slicesHaveJar(files) {
+		if slicesHaveJar(files) && n.receiptInstalled(current) {
+			pulse, err := n.pulse(ctx, current)
+			if err != nil {
+				continue
+			}
+			if err = verifyLoaded(files, pulse.Plugins); err != nil {
+				return "", err
+			}
+		} else if slicesHaveJar(files) {
 			report, e := n.business.RuntimePlugins(ctx, i.ID)
 			if e != nil || !report.Available || report.PID != current.PID || report.InstanceID != current.ID {
 				continue

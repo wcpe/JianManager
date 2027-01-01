@@ -88,7 +88,7 @@ func execTestLease(ctx context.Context, deps ToolDeps, p *service.AgentPrincipal
 // 仅列影响实例、文件、代理注册或共享拓扑的操作。实例分组等纯管理元数据不占区。
 func leaseGuarded(name string) bool {
 	switch name {
-	case "instance_start", "instance_stop", "instance_restart", "instance_kill", "instance_batch",
+	case "operations_advance", "instance_start", "instance_stop", "instance_restart", "instance_kill", "instance_batch",
 		"instance_delete", "instance_update_config", "instance_update_tags", "instance_clone", "instance_rebuild",
 		"instance_binary_upgrade", "instance_binary_rollback", "instance_send_command", "instance_snapshot_create", "instance_snapshot_rollback",
 		"registration_create", "registration_delete", "file_write_text", "file_rename", "file_chmod", "file_delete", "file_rollback",
@@ -136,6 +136,19 @@ func beginToolLease(ctx context.Context, deps ToolDeps, p *service.AgentPrincipa
 	}
 	var ids []uint
 	switch name {
+	case "operations_advance":
+		oid, a := requireUintArg(args, "operationId")
+		id, b := requireID(args)
+		if a != nil || b != nil || p == nil || p.TokenID == 0 || deps.ReleaseDesk == nil {
+			return nil, service.ErrTestLeaseInput
+		}
+		v, e := deps.ReleaseDesk.OperationScope(ctx, p.ActAsUserID, oid)
+		if e != nil || v.TargetID != id || v.AgentToken != p.TokenID || !v.Delegated || v.OwnerID != p.ActAsUserID {
+			return nil, service.ErrAgentForbidden
+		}
+		for _, m := range v.Members {
+			ids = append(ids, m.ID)
+		}
 	case "instance_snapshot_rollback":
 		sid, err := requireUintArg(args, "snapshotId")
 		if err != nil || deps.Snapshot == nil {

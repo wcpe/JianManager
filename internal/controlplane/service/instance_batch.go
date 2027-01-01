@@ -271,6 +271,9 @@ func (s *InstanceBatchService) delegateBatchOneContext(parent context.Context, r
 		}
 		inst = &current
 	}
+	if opHold(s.db, inst.ID) {
+		return ErrDeskBlocked
+	}
 	if s.instance.protects(inst) && (req.Action != InstanceBatchCommand || deskEnvironment(inst) != "prod" || productionCommand(req.Command)) {
 		return ErrProductionConfirmation
 	}

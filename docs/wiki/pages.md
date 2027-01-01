@@ -65,8 +65,8 @@
 | [GitHub 配置源](gitops.md#github-配置源) | `/gitops/source` | 绑定仓库与发布分支，检查同步进度 |
 | [操作引导](gitops.md#操作引导) | `/gitops/guide` | 新手检查、两台外部主机接入与首份基线 |
 | [分批发布](gitops.md#分批发布) | `/gitops/fleet` | 单台试发、跨节点分批、回执核验与逆序回退 |
-| [发布工作台](gitops.md#发布工作台) | `/gitops/workbench` | 批量上传、对比草稿、暂存版本、晋级正式服与线上应急修复 |
-| [GitOps 工作区](gitops.md#gitops-工作区) | `/gitops/workspaces` | 检出分支、编辑个人草稿、预检引用和推送 |
+| [发布工作台](gitops.md#发布工作台) | `/gitops/workbench` | 批量上传、差异预览、暂存、晋级、应急、[跨服排空](gitops.md#多入口排空)与[退役](gitops.md#退役与归档)修复 |
+| [GitOps 工作区](gitops.md#gitops-工作区) | `/gitops/workspaces` | 检出分支、编辑个人草稿、预检引用、推送和[变更审查](gitops.md#在面板审查分支) |
 | [导入预览](gitops.md#导入预览) | `/gitops/imports` | 比较仓库、旧平台与实例采集结果，处理冲突 |
 | [受管文件](gitops.md#受管文件) | `/gitops/managed` | 按实例查来源与摘要，接管文件或生成基础配置清单 |
 | [插件配置](gitops.md#插件配置四层继承) | `/gitops/plugins` | 查看字段来源和影响范围，按实例审查并接管配置 |
@@ -106,7 +106,7 @@
 | [文件存储配置](distribution.md#文件存储配置) | `/artifact-storages` | 选择分发制品的存储位置，迁移已有对象 |
 | [备份仓库](backups.md#备份仓库) | `/backup-storages` | 配置外部存储后端并验证连接 |
 | [Agent Token](assistant.md#agent-token) | `/agent-tokens` | 为外部自动化分配资源、能力、有效期和策略 |
-| [MCP 活动](assistant.md#mcp-活动) | `/mcp-activity` | 按令牌查看最近调用和错误概况 |
+| [MCP 活动](assistant.md#mcp-活动) | `/mcp-activity` | 核对最近调用、错误与[私网接入](networking.md#wireguard-与私网-https) |
 | [Agent 调用流水](assistant.md#agent-调用流水) | `/agent-call-logs` | 逐次查看客户端、传输方式、结果与耗时 |
 | [审计日志](platform.md#审计日志) | `/audit` | 按人员、操作、目标和时间追溯变更 |
 | [设置](platform.md#设置) | `/settings` | 调整个人外观、系统参数、采集策略和邮件配置 |

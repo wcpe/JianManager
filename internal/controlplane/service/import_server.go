@@ -104,9 +104,11 @@ type ImportInspectRequest struct {
 
 // ImportJarCandidate 一个核心 jar 候选（对齐 workerpb.ImportJarCandidate）。
 type ImportJarCandidate struct {
-	Path          string `json:"path"`
-	Size          int64  `json:"size"`
-	MainClassHint string `json:"mainClassHint,omitempty"`
+	LauncherDigest string `json:"launcherDigest,omitempty"`
+	MinimumJava    int    `json:"minimumJava,omitempty"`
+	Path           string `json:"path"`
+	Size           int64  `json:"size"`
+	MainClassHint  string `json:"mainClassHint,omitempty"`
 }
 
 // ImportJdkCandidate 一个内嵌 JDK 候选（对齐 workerpb.ImportJdkCandidate）。
@@ -120,20 +122,30 @@ type ImportJdkCandidate struct {
 
 // ImportInspectResult 探测结果。
 type ImportInspectResult struct {
-	Jars         []ImportJarCandidate `json:"jars"`
-	Jdks         []ImportJdkCandidate `json:"jdks"`
-	ServerPort   int                  `json:"serverPort"`
-	EulaAccepted bool                 `json:"eulaAccepted"`
-	PropsFound   bool                 `json:"propsFound"`
+	ProxyKind        string               `json:"proxyKind,omitempty"`
+	DetectedPlatform string               `json:"detectedPlatform,omitempty"`
+	Ambiguous        bool                 `json:"ambiguous,omitempty"`
+	ActiveListener   bool                 `json:"activeListener,omitempty"`
+	RequiresLauncher bool                 `json:"requiresLauncher,omitempty"`
+	Jars             []ImportJarCandidate `json:"jars"`
+	Jdks             []ImportJdkCandidate `json:"jdks"`
+	ServerPort       int                  `json:"serverPort"`
+	EulaAccepted     bool                 `json:"eulaAccepted"`
+	PropsFound       bool                 `json:"propsFound"`
 }
 
 // ImportServerRequest 导入请求（POST /instances/import）。
 type ImportServerRequest struct {
-	NodeID  uint   `json:"nodeId" binding:"required"`
-	Path    string `json:"path" binding:"required"`
-	Mode    string `json:"mode" binding:"required,oneof=in_place migrate"`
-	Name    string `json:"name" binding:"required,min=1,max=128"`
-	JarPath string `json:"jarPath" binding:"required"`
+	ExpectedLauncher string `json:"expectedLauncher,omitempty"`
+	ExpectedPlatform string `json:"expectedPlatform,omitempty"`
+	GroupID          uint   `json:"groupId,omitempty"`
+	ExpectedProxy    string `json:"expectedProxy,omitempty"`
+	ExpectedPort     int    `json:"expectedPort,omitempty"`
+	NodeID           uint   `json:"nodeId" binding:"required"`
+	Path             string `json:"path" binding:"required"`
+	Mode             string `json:"mode" binding:"required,oneof=in_place migrate"`
+	Name             string `json:"name" binding:"required,min=1,max=128"`
+	JarPath          string `json:"jarPath" binding:"required"`
 	// JDKID 绑定的既有节点 JDK（0=不绑定）。
 	JDKID uint `json:"jdkId"`
 	// RegisterJdkPaths 勾选登记的内嵌 JDK 路径（必须命中探测候选，登记为 managed=false）。
@@ -168,6 +180,9 @@ func (s *ImportServerService) Inspect(ctx context.Context, nodeID uint, path str
 //  3. 搬迁模式调 ImportServerDir，待节点确认完成后再注册实例和发布拓扑；
 //  4. registerJdkPaths 逐个登记 node_jdks（managed=false，外部登记语义）。
 func (s *ImportServerService) Import(ctx context.Context, req ImportServerRequest) (*model.Instance, string, error) {
+	if req.Mode != "in_place" && req.Mode != "migrate" {
+		return nil, "", ErrImportRejected
+	}
 	client, err := s.workerClient(req.NodeID)
 	if err != nil {
 		return nil, "", err
@@ -183,13 +198,53 @@ func (s *ImportServerService) Import(ctx context.Context, req ImportServerReques
 		return nil, "", fmt.Errorf("%w: %s", ErrImportRejected, resp.Error)
 	}
 	inspect := mapInspectResult(resp)
+	if req.ExpectedPlatform != "" && req.ExpectedPlatform != inspect.DetectedPlatform || inspect.Ambiguous || inspect.RequiresLauncher || inspect.ActiveListener && (req.Mode != "in_place" || inspect.ProxyKind != "") ||
+		req.ExpectedProxy != inspect.ProxyKind || req.ExpectedPort != 0 && req.ExpectedPort != inspect.ServerPort ||
+		inspect.ProxyKind != "" && (req.ExpectedPort == 0 || inspect.PropsFound || !validProxyKind(inspect.ProxyKind)) {
+		return nil, "", ErrImportRejected
+	}
 
 	// 所选核心 jar 必须在探测候选内：防任意相对路径注入结构化启动命令。
 	if !jarInCandidates(inspect.Jars, req.JarPath) {
 		return nil, "", fmt.Errorf("%w: 所选 jar 不在探测候选内: %s", ErrImportRejected, req.JarPath)
 	}
 
-	spec := LaunchSpec{MemoryMb: req.MemoryMb, CoreJar: req.JarPath}
+	if !safeLaunchRelPath(req.JarPath) {
+		return nil, "", ErrImportRejected
+	}
+	native := inspect.DetectedPlatform == "bedrock"
+	typ, kind := model.InstanceTypeMinecraftJava, inspect.kind()
+	if native {
+		if req.MemoryMb < 1 || req.Mode != "in_place" || req.ExpectedPlatform != "bedrock" || req.ExpectedPort != inspect.ServerPort || inspect.ActiveListener || inspect.ProxyKind != "" || req.JDKID != 0 || len(req.RegisterJdkPaths) > 0 || req.JarPath != "bedrock_server" || !validSum(req.ExpectedLauncher) || !strings.HasPrefix(req.Name, "test-") || !s.instance.deployment.permits("test") {
+			return nil, "", ErrImportRejected
+		}
+		typ, kind = model.InstanceTypeGeneric, model.InstanceKindBinary
+	}
+	spec := LaunchSpec{MemoryMb: req.MemoryMb, CoreJar: req.JarPath, CoreKind: inspect.DetectedPlatform, OmitNogui: inspect.ProxyKind != ""}
+	for _, candidate := range inspect.Jars {
+		if candidate.Path != req.JarPath {
+			continue
+		}
+		if candidate.LauncherDigest != req.ExpectedLauncher {
+			return nil, "", ErrImportRejected
+		}
+		if native {
+			spec.LauncherDigest = candidate.LauncherDigest
+		} else if candidate.LauncherDigest != "" {
+			if (inspect.DetectedPlatform != "forge" && inspect.DetectedPlatform != "neoforge") || !validSum(candidate.LauncherDigest) || req.JDKID == 0 || !safeLaunchRelPath(req.JarPath) {
+				return nil, "", ErrImportRejected
+			}
+			spec.JavaArgFiles = []string{req.JarPath}
+			spec.LauncherDigest = candidate.LauncherDigest
+		}
+		if candidate.Path == req.JarPath && candidate.MinimumJava > 0 && req.JDKID != 0 {
+			var jdk model.NodeJDK
+			if err := s.db.WithContext(ctx).Select("major_version").Where("id=? AND node_id=?", req.JDKID, req.NodeID).Take(&jdk).Error; err != nil || jdk.MajorVersion < candidate.MinimumJava {
+				return nil, "", fmt.Errorf("%w: Java %d+", ErrImportRejected, candidate.MinimumJava)
+			}
+		}
+	}
+
 	specJSON, err := json.Marshal(spec)
 	if err != nil {
 		return nil, "", err
@@ -199,10 +254,10 @@ func (s *ImportServerService) Import(ctx context.Context, req ImportServerReques
 	// ── 就地接管：O(1) 无拷贝，同步建实例即完成（工作目录=原目录绝对路径，托管区外例外）。
 	if inPlace {
 		inst, err := s.instance.CreateManual(CreateInstanceRequest{
-			Kind:   model.InstanceKindPlugin, // 导入的是 MC 服务端目录（插件服）
-			NodeID: req.NodeID, Name: req.Name, Type: model.InstanceTypeMinecraftJava,
-			Role: model.InstanceRoleBackend, ProcessType: model.ProcessTypeDaemon, JDKID: req.JDKID,
-			LaunchSpec: string(specJSON), ServerPort: inspect.ServerPort, AutoRestart: true,
+			GroupID: req.GroupID, Kind: kind, importProxyKind: inspect.ProxyKind,
+			NodeID: req.NodeID, Name: req.Name, Type: typ,
+			Role: inspect.role(), ProcessType: model.ProcessTypeDaemon, JDKID: req.JDKID,
+			LaunchSpec: string(specJSON), ServerPort: inspect.ServerPort, AutoRestart: !native,
 			importWorkDir: strings.TrimSpace(req.Path), importInPlace: true,
 		})
 		if err != nil {
@@ -299,9 +354,9 @@ func (s *ImportServerService) finishMigration(id uint) error {
 // createImportedInstance 建导入实例（结构化启动同 provision，backend 角色可注册代理/可克隆）。
 func (s *ImportServerService) createImportedInstance(req ImportServerRequest, specJSON []byte, inspect *ImportInspectResult, relWorkDir string) (*model.Instance, error) {
 	return s.instance.CreateManual(CreateInstanceRequest{
-		Kind:   model.InstanceKindPlugin, // 导入的是 MC 服务端目录（插件服）
+		GroupID: req.GroupID, Kind: inspect.kind(), importProxyKind: inspect.ProxyKind,
 		NodeID: req.NodeID, Name: req.Name, Type: model.InstanceTypeMinecraftJava,
-		Role: model.InstanceRoleBackend, ProcessType: model.ProcessTypeDaemon, JDKID: req.JDKID,
+		Role: inspect.role(), ProcessType: model.ProcessTypeDaemon, JDKID: req.JDKID,
 		LaunchSpec: string(specJSON), ServerPort: inspect.ServerPort, AutoRestart: true,
 		importWorkDir: relWorkDir, importPending: true,
 	})
@@ -389,8 +444,22 @@ func jarInCandidates(jars []ImportJarCandidate, path string) bool {
 	return false
 }
 
+func validProxyKind(v string) bool { return v == "velocity" || v == "bungeecord" || v == "waterfall" }
+func (r *ImportInspectResult) role() model.InstanceRole {
+	if r.ProxyKind != "" {
+		return model.InstanceRoleProxy
+	}
+	return model.InstanceRoleBackend
+}
+func (r *ImportInspectResult) kind() model.InstanceKind {
+	if r.ProxyKind != "" {
+		return model.InstanceKindProxy
+	}
+	return model.InstanceKindPlugin
+}
 func mapInspectResult(resp *workerpb.InspectServerDirResponse) *ImportInspectResult {
 	out := &ImportInspectResult{
+		ProxyKind: resp.ProxyKind, DetectedPlatform: resp.DetectedPlatform, Ambiguous: resp.Ambiguous, ActiveListener: resp.ActiveListener, RequiresLauncher: resp.RequiresLauncher,
 		Jars:         make([]ImportJarCandidate, 0, len(resp.Jars)),
 		Jdks:         make([]ImportJdkCandidate, 0, len(resp.Jdks)),
 		ServerPort:   int(resp.ServerPort),
@@ -398,7 +467,7 @@ func mapInspectResult(resp *workerpb.InspectServerDirResponse) *ImportInspectRes
 		PropsFound:   resp.PropsFound,
 	}
 	for _, j := range resp.Jars {
-		out.Jars = append(out.Jars, ImportJarCandidate{Path: j.Path, Size: j.Size, MainClassHint: j.MainClassHint})
+		out.Jars = append(out.Jars, ImportJarCandidate{LauncherDigest: j.LauncherDigest, MinimumJava: int(j.MinimumJava), Path: j.Path, Size: j.Size, MainClassHint: j.MainClassHint})
 	}
 	for _, j := range resp.Jdks {
 		out.Jdks = append(out.Jdks, ImportJdkCandidate{

@@ -2,9 +2,10 @@
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
-import { Link } from 'react-router'
+import { Link, useSearchParams } from 'react-router'
+import PrivateAccess from './PrivateAccess'
 import { useAuthStore } from '@/stores/auth'
-import { useMcpActivity, mcpBaseUrl } from '@/api/agentObservability'
+import { useMcpActivity, useMcpEndpoint } from '@/api/agentObservability'
 import { copyToClipboard } from '@/lib/shared/clipboard'
 import { Button } from '@jianmanager/ui/components/button'
 import { McpActivityPageView, WINDOW_PRESETS } from '@/components/views/agent/McpActivityPageView'
@@ -29,11 +30,14 @@ export default function McpActivityPage() {
   const { t } = useTranslation()
   const role = useAuthStore((s) => s.role)
   const isAdmin = role === ROLE_PLATFORM_ADMIN
+  const endpoint = useMcpEndpoint(isAdmin, useAuthStore(s => s.claimsUserId))
+  const [params] = useSearchParams()
+  const network = params.get('tab') === 'network'
   // 默认档位 24h（即 WINDOW_PRESETS 首档）：切档会改查询键并重新取数，属「取数时机」决策，故 state 归容器。
   const [windowValue, setWindowValue] = useState<McpWindowPreset>('24h')
 
   const { data, isLoading, isError, refetch, isFetching } = useMcpActivity(windowValue, {
-    enabled: isAdmin,
+    enabled: isAdmin && !network,
   })
 
   // 非管理员不渲染页面、也不发请求（enabled 已收敛，此处只是不再挂视图）。
@@ -41,8 +45,10 @@ export default function McpActivityPage() {
     return <p className="text-sm text-muted-foreground">{t('mcpActivity.forbidden')}</p>
   }
 
+  if (network) return <PrivateAccess />
+
   const onCopyUrl = async () => {
-    const ok = await copyToClipboard(mcpBaseUrl())
+    const ok = await copyToClipboard(endpoint)
     if (ok) toast.success(t('mcpActivity.copied'))
     else toast.error(t('mcpActivity.copyFailed'))
   }
@@ -57,10 +63,11 @@ export default function McpActivityPage() {
       isError={isError}
       isFetching={isFetching}
       onRefresh={() => void refetch()}
-      endpoint={mcpBaseUrl()}
+      endpoint={endpoint}
       onCopyEndpoint={() => void onCopyUrl()}
       headerLinks={
         <>
+          <Button size="sm" asChild><Link to="?tab=network">{t('privateAccess.title')}</Link></Button>
           <Button variant="outline" size="sm" asChild>
             <Link to="/agent-call-logs">{t('mcpActivity.openLogs')}</Link>
           </Button>

@@ -3,6 +3,7 @@ package process
 import (
 	"context"
 	"fmt"
+	"github.com/wcpe/JianManager/internal/worker/daemon"
 	"log/slog"
 	"net"
 	"os"
@@ -169,6 +170,9 @@ func (m *Manager) PreflightStartContext(ctx context.Context, uuid string) ([]Pre
 	}
 
 	if ptype == ProcessTypeDaemon {
+		if err := daemon.ValidateSocketAddr(daemon.SocketAddr(m.pidDir, uuid)); err != nil {
+			return []PreflightCheckResult{toPreflightCheck("socket", err)}, nil
+		}
 		if memoryErr == nil {
 			memoryErr = plan.checkLaunch(ctx)
 		}

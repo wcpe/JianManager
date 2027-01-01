@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -362,6 +363,11 @@ func (p *ProxyService) syncProxyDetailed(proxyID uint) ([]string, error) {
 		return nil, ErrNotAProxy
 	}
 
+	// Imported proxies keep their own forwarding policy and route files.
+	// A missing locally generated secret cannot be used to infer BungeeCord.
+	if proxy.ImportedProxyKind != "" || proxy.WorkDirInPlace {
+		return nil, errors.New("外部代理仅保存注册关系。请在发布工作台核对代理路由和后端转发配置，未自动写入文件")
+	}
 	proxyClient, err := p.clientForInstance(&proxy)
 	if err != nil {
 		return nil, fmt.Errorf("代理 %s 不可达，无法写配置: %w", proxy.Name, err)

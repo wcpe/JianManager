@@ -37,11 +37,14 @@ func New(db *gorm.DB, client func() *http.Client) *Service {
 
 // NewWithLogger 允许每个同步器独立输出结构化诊断。
 func NewWithLogger(db *gorm.DB, client func() *http.Client, logger *slog.Logger) *Service {
+	return newService(db, client, logger, nil)
+}
+func newService(db *gorm.DB, client func() *http.Client, logger *slog.Logger, mirror *localMirror) *Service {
 	if logger == nil {
 		logger = slog.Default()
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	s := &Service{logger: logger, store: repository{db}, github: githubClient{client}, ctx: ctx, cancel: cancel,
+	s := &Service{logger: logger, store: repository{db}, github: githubClient{client: client, mirror: mirror}, ctx: ctx, cancel: cancel,
 		done: make(chan struct{}), wake: make(chan struct{}, 1)}
 	src, err := s.Source(ctx)
 	if err != nil {
@@ -64,8 +67,14 @@ func (s *Service) Source(ctx context.Context) (*model.GitOpsSource, error) {
 	return s.store.source(ctx)
 }
 
+// Mirror reports whether this installation uses only a read-only local Git source.
+func (s *Service) Mirror() bool { return s != nil && s.github.mirror != nil }
+
 // Save 在绑定持久化完成后才唤醒调度器，响应不等待外部请求。
 func (s *Service) Save(ctx context.Context, b model.GitOpsBinding) (*model.GitOpsSource, error) {
+	if s.Mirror() && !s.github.mirror.allows(b) {
+		return nil, ErrForbidden
+	}
 	if err := validateBinding(b); err != nil {
 		return nil, err
 	}

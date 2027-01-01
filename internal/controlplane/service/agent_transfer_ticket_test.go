@@ -61,6 +61,11 @@ func TestAgentTransferTicket_IssueAndConsume(t *testing.T) {
 	require.NotEmpty(t, ticket)
 	assert.WithinDuration(t, time.Now().Add(agentTransferTicketTTL), expiresAt, time.Minute)
 
+	_, err = tickets.ConsumeIf(ticket, func(actor *AgentPrincipal) bool {
+		require.Equal(t, p.TokenID, actor.TokenID)
+		return false
+	})
+	require.ErrorIs(t, err, ErrAgentTransferTicketInvalid)
 	claims, err := tickets.Consume(ticket)
 	require.NoError(t, err)
 	assert.Equal(t, p.TokenID, claims.TokenID)

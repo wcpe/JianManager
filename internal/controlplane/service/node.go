@@ -453,6 +453,24 @@ func (s *NodeService) retireNode(id uint, force, purge bool) (*NodeDeleteResult,
 			}
 			return fmt.Errorf("查询节点失败: %w", err)
 		}
+		if tx.Migrator().HasTable(&model.OperationPlan{}) {
+			var linked int64
+			members := tx.Unscoped().Session(&gorm.Session{NewDB: true}).Unscoped().Model(&model.Instance{}).Select("id").Where("node_id=?", id)
+			if tx.Model(&model.OperationHold{}).Where("instance_id IN (?)", members).Count(&linked).Error != nil || linked > 0 {
+				return errors.New("节点仍有维护任务")
+			}
+			if nodeHasRetiredData(tx, id) {
+				return errors.New("节点仍持有退役归档，请先复制、核验并处理该节点上的副本")
+			}
+			if purge {
+				if tx.Model(&model.OperationPlan{}).Where("kind=? AND state=? AND target_id IN (?)", "retire", "detached", members).Count(&linked).Error != nil || linked > 0 {
+					return errors.New("节点仍关联退役记录，请保留归档节点")
+				}
+			}
+			if tx.Model(&model.ArchiveJob{}).Where("(source=? OR destination=?) AND state IN ?", id, id, []string{"running", "review", "approved", "interrupted"}).Count(&linked).Error != nil || linked > 0 {
+				return errors.New("节点仍有归档任务")
+			}
+		}
 		if purge && !node.DeletedAt.Valid {
 			return ErrNodeNotArchived
 		}

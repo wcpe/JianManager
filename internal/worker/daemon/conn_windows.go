@@ -105,3 +105,5 @@ func SocketReachable(addr string, timeout time.Duration) bool {
 
 // RemoveSocket 在 Windows 上是空操作：Named Pipe 无对应文件。
 func RemoveSocket(addr string) {}
+
+func ValidateSocketAddr(string) error { return nil }

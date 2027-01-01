@@ -21,7 +21,10 @@ const githubTimeout = 15 * time.Second
 
 var objectID = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
-type githubClient struct{ client func() *http.Client }
+type githubClient struct {
+	client func() *http.Client
+	mirror *localMirror
+}
 
 type revision struct{ commit, tree string }
 
@@ -69,6 +72,9 @@ func (g githubClient) get(ctx context.Context, owner, repo, tokenEnv, suffix str
 
 // 请求路径只由本包构造。按方法隔离授权用途，观测接口不能使用专用写授权，反向也不能复用。
 func (g githubClient) request(ctx context.Context, owner, repo, tokenEnv, method, suffix string, payload, dest any) (http.Header, error) {
+	if g.mirror != nil {
+		return nil, ErrForbidden
+	}
 	if !validRepo(owner, repo) {
 		return nil, ErrInvalidRequest
 	}
@@ -161,6 +167,9 @@ func (g githubClient) head(ctx context.Context, b model.GitOpsBinding) (revision
 
 // 观测只需版本，推送还必须能区分未受保护与缺少保护状态。
 func (g githubClient) branch(ctx context.Context, b model.GitOpsBinding) (revision, *bool, error) {
+	if g.mirror != nil {
+		return g.mirror.head(ctx, b)
+	}
 	if !validBranch(b.Branch) {
 		return revision{}, nil, ErrInvalidRequest
 	}
@@ -189,6 +198,12 @@ func (g githubClient) branch(ctx context.Context, b model.GitOpsBinding) (revisi
 
 // Branches 每次只读指定的一页，下一页重新构造同域请求。
 func (s *Service) Branches(ctx context.Context, owner, repo, tokenEnv string, page int) (BranchPage, error) {
+	if m := s.github.mirror; m != nil {
+		if owner+"/"+repo != m.repo || tokenEnv != "" || page != 1 {
+			return BranchPage{}, ErrForbidden
+		}
+		return BranchPage{Branches: []string{"main"}}, nil
+	}
 	if page < 1 {
 		return BranchPage{}, ErrInvalidRequest
 	}

@@ -140,6 +140,15 @@ func (h *Handler) HandleSSE(c *gin.Context) {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "UNAUTHORIZED", "message": "需要有效的 Agent Token（jmat_ 前缀）"})
 		return
 	}
+	var policyChanged <-chan struct{}
+	if m := h.deps.PrivateAccess; m != nil {
+		var allowed bool
+		policyChanged, allowed = m.ObserveTransport(c.Request)
+		if !allowed {
+			c.AbortWithStatus(http.StatusForbidden)
+			return
+		}
+	}
 	conn := h.conns.Register(p, c.ClientIP())
 
 	c.Header("Content-Type", "text/event-stream")
@@ -168,6 +177,9 @@ func (h *Handler) HandleSSE(c *gin.Context) {
 
 	for {
 		select {
+		case <-policyChanged:
+			h.conns.Unregister(conn.ID)
+			return
 		case <-clientGone:
 			h.conns.Unregister(conn.ID)
 			return
@@ -184,6 +196,12 @@ func (h *Handler) HandleSSE(c *gin.Context) {
 			flusher.Flush()
 			return
 		case data, open := <-ch:
+			select {
+			case <-policyChanged:
+				h.conns.Unregister(conn.ID)
+				return
+			default:
+			}
 			if !open {
 				// 通道关闭即连接已 Close（Unregister→Close，或 Stop 的批量收尾）。这里也显式
 				// 注销一次：与 connDone 分支同理，让「连接已关 ⇒ 已从 map 摘除」成为不变量。
@@ -394,7 +412,14 @@ func (h *Handler) dispatch(c *gin.Context, ctx context.Context, p *service.Agent
 		if notification {
 			return RPCResponse{}
 		}
-		return newResult(req.ID, map[string]any{"tools": toolsForDeployment(p, h.deps.DevMode && h.deps.DevTopology != nil)})
+		defs := toolsForDeployment(p, h.deps.DevMode && h.deps.DevTopology != nil)
+		visible := defs[:0]
+		for _, def := range defs {
+			if action, ok := toolActionByName(def.Name); ok && principalToolAllowed(h.deps, p, action, nil, true) {
+				visible = append(visible, def)
+			}
+		}
+		return newResult(req.ID, map[string]any{"tools": visible})
 	case "tools/call":
 		if notification {
 			return RPCResponse{}
@@ -431,7 +456,23 @@ func (h *Handler) handleToolsCall(c *gin.Context, ctx context.Context, p *servic
 		params.Arguments = map[string]any{}
 	}
 	start := time.Now()
+	mode, restricted := "", h.deps.PrivateAccess.SummaryOnly()
+	if h.deps.PrivateAccess != nil {
+		mode = h.deps.PrivateAccess.MCPMode()
+	}
 	result := CallTool(ctx, h.deps, p, params.Name, params.Arguments)
+	if m := h.deps.PrivateAccess; m != nil && (restricted != m.SummaryOnly() || mode != m.MCPMode() || m.Paused(p.ActAsUserID, p.TokenID)) {
+		result = toolErr("PRIVATE_POLICY_DENIED")
+	}
+	if a, registered := toolActionByName(params.Name); registered && !policyAllows(h.deps.PrivateAccess, a) {
+		result = toolErr("PRIVATE_POLICY_DENIED")
+	}
+	if h.deps.PrivateAccess.SummaryOnly() {
+		action, registered := toolActionByName(params.Name)
+		if !registered || !policyAllows(h.deps.PrivateAccess, action) || result.IsError {
+			result = toolErr("PRIVATE_POLICY_DENIED")
+		}
+	}
 	h.recordToolCall(c, p, transport, params.Name, params.Arguments, result, time.Since(start))
 	return newResult(req.ID, result)
 }
@@ -449,7 +490,7 @@ func (h *Handler) recordToolCall(c *gin.Context, p *service.AgentPrincipal, tran
 	}
 	action, ok := toolActionByName(toolName)
 	if !ok {
-		action = "mcp.tool." + toolName
+		action = "mcp.tool.unknown"
 	}
 	targetType, targetID := toolTargetByName(toolName, args)
 	if action == service.AgentActionInstanceSnapshotRollback && result.IsError {
@@ -459,7 +500,9 @@ func (h *Handler) recordToolCall(c *gin.Context, p *service.AgentPrincipal, tran
 	capability := service.CapabilityForCallLog(p, action)
 	errMsg := ""
 	if result.IsError {
-		if fixed := probeAuditErrorCode(toolName); fixed != "" {
+		if h.deps.PrivateAccess.SummaryOnly() {
+			errMsg = "PRIVATE_REQUEST_FAILED"
+		} else if fixed := probeAuditErrorCode(toolName); fixed != "" {
 			errMsg = fixed
 		} else if len(result.Content) > 0 {
 			errMsg = result.Content[0].Text

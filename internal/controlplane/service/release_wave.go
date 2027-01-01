@@ -13,23 +13,29 @@ import (
 )
 
 type WaveRequest struct {
-	Targets     []uint     `json:"targets"`
-	Size        int        `json:"size"`
-	Kind        string     `json:"kind"`
-	Reason      string     `json:"reason"`
-	WorkspaceID uint       `json:"workspaceId"`
-	Commit      string     `json:"commit"`
-	Proof       *TestProof `json:"proof,omitempty"`
-	ParentID    uint       `json:"parentId"`
+	Spread         bool       `json:"spread"`
+	Paths          []string   `json:"paths,omitempty"`
+	SourceRevision uint64     `json:"sourceRevision,omitempty"`
+	Targets        []uint     `json:"targets"`
+	Size           int        `json:"size"`
+	Kind           string     `json:"kind"`
+	Reason         string     `json:"reason"`
+	WorkspaceID    uint       `json:"workspaceId"`
+	Commit         string     `json:"commit"`
+	Proof          *TestProof `json:"proof,omitempty"`
+	ParentID       uint       `json:"parentId"`
 }
 
 type WaveDetail struct {
 	model.ReleaseWave
 	Orders       []DeskDetail `json:"orders"`
 	Confirmation string       `json:"confirmation,omitempty"`
+	Nodes        []uint       `json:"nodes"`
 }
 
 type WaveAction struct {
+	RunAt        *time.Time `json:"runAt,omitempty"`
+	scheduled    *time.Time
 	Digest       string `json:"digest"`
 	Confirmation string `json:"confirmation"`
 	Position     int    `json:"position"`
@@ -37,6 +43,9 @@ type WaveAction struct {
 
 func waveDigest(w model.ReleaseWave, orders []DeskDetail) string {
 	items := []any{w.OwnerID, w.Environment, w.Kind, w.ParentID, w.Size}
+	if w.Spread {
+		items = append(items, "spread")
+	}
 	for _, o := range orders {
 		items = append(items, []any{o.ID, o.InstanceID, o.Digest})
 	}
@@ -50,6 +59,16 @@ func (v *WaveDetail) next() []DeskDetail {
 	// Always run a single canary. Later waves are bounded and serial so a
 	// failure in one region does not start more processes in that wave.
 	count := v.Size
+	if v.Spread && len(v.Nodes) == len(v.Orders) {
+		seen := map[uint]bool{}
+		for j, node := range v.Nodes[v.Position:min(v.Position+count, len(v.Nodes))] {
+			if seen[node] {
+				count = j
+				break
+			}
+			seen[node] = true
+		}
+	}
 	if v.Position == 0 {
 		count = 1
 	}
@@ -70,6 +89,11 @@ func (s *ReleaseDesk) Wave(ctx context.Context, actor, id uint) (WaveDetail, err
 		if e != nil || r.Sequence != idx || order.WaveID != id || order.OwnerID != v.OwnerID || order.Environment != v.Environment {
 			return WaveDetail{}, gitops.ErrForbidden
 		}
+		var p deskPlan
+		if json.Unmarshal([]byte(order.Plan), &p) != nil {
+			return WaveDetail{}, ErrDeskBlocked
+		}
+		v.Nodes = append(v.Nodes, p.NodeID)
 		v.Orders = append(v.Orders, order)
 	}
 	if len(v.Orders) == 0 || v.Digest != waveDigest(v.ReleaseWave, v.Orders) {
@@ -109,7 +133,10 @@ func (s *ReleaseDesk) Waves(ctx context.Context, actor, target uint) ([]model.Re
 }
 
 func (s *ReleaseDesk) PrepareWave(ctx context.Context, actor uint, req WaveRequest) (WaveDetail, error) {
-	if req.Size < 1 || req.Size > 10 || len(req.Targets) > 32 {
+	if req.Size < 1 || req.Size > 10 || len(req.Targets) > 32 || (len(req.Paths) > 0 || req.SourceRevision != 0) && req.Kind != "test" {
+		return WaveDetail{}, gitops.ErrInvalidRequest
+	}
+	if req.Kind == "test" && (req.Proof != nil || len(req.Paths) == 0 && req.SourceRevision != 0 || len(req.Paths) > 0 && req.SourceRevision == 0) {
 		return WaveDetail{}, gitops.ErrInvalidRequest
 	}
 	w := model.ReleaseWave{OwnerID: actor, Kind: req.Kind, Size: req.Size, ParentID: req.ParentID}
@@ -131,6 +158,14 @@ func (s *ReleaseDesk) PrepareWave(ctx context.Context, actor uint, req WaveReque
 		if req.ParentID != 0 || len(req.Targets) < 2 || !slices.Contains([]string{"test", "promote"}, req.Kind) {
 			return WaveDetail{}, gitops.ErrInvalidRequest
 		}
+		if req.Spread {
+			ids, e := s.spread(actor, req.Targets)
+			if e != nil {
+				return WaveDetail{}, e
+			}
+			req.Targets = ids
+			w.Spread = true
+		}
 		first, _, err := s.target(actor, req.Targets[0], false)
 		if err != nil {
 			return WaveDetail{}, err
@@ -141,7 +176,7 @@ func (s *ReleaseDesk) PrepareWave(ctx context.Context, actor uint, req WaveReque
 				return WaveDetail{}, gitops.ErrInvalidRequest
 			}
 			seen[id] = true
-			requests = append(requests, DeskRequest{Kind: req.Kind, Reason: req.Reason, Target: id, Commit: req.Commit, WorkspaceID: req.WorkspaceID, Proof: req.Proof, shared: first})
+			requests = append(requests, DeskRequest{Paths: req.Paths, SourceRevision: req.SourceRevision, Kind: req.Kind, Reason: req.Reason, Target: id, Commit: req.Commit, WorkspaceID: req.WorkspaceID, Proof: req.Proof, shared: first})
 		}
 	}
 	var orders []DeskDetail
@@ -161,7 +196,7 @@ func (s *ReleaseDesk) PrepareWave(ctx context.Context, actor uint, req WaveReque
 		if json.Unmarshal([]byte(o.Plan), &plan) != nil {
 			return WaveDetail{}, ErrDeskBlocked
 		}
-		if req.Kind == "promote" {
+		if req.Kind == "promote" || len(req.Paths) > 0 {
 			if len(orders) == 0 {
 				reference = plan.Source
 			}
@@ -240,7 +275,7 @@ func (s *ReleaseDesk) WaveAct(ctx context.Context, actor, id uint, action string
 	if e != nil {
 		return WaveDetail{}, e
 	}
-	if v.Digest != in.Digest || v.Position != in.Position {
+	if v.Digest != in.Digest || v.Position != in.Position || (action != "schedule" && in.RunAt != nil) {
 		return WaveDetail{}, gitops.ErrRevisionConflict
 	}
 	if actor != v.OwnerID && action != "approve" && action != "reject" {
@@ -255,9 +290,11 @@ func (s *ReleaseDesk) WaveAct(ctx context.Context, actor, id uint, action string
 		return nil
 	}
 	switch action {
+	case "schedule":
+		e = s.scheduleWave(ctx, v, in)
 	case "approve", "reject", "cancel":
 		if action == "cancel" {
-			if !slices.Contains([]string{"ready", "paused", "blocked", "review"}, v.State) {
+			if !slices.Contains([]string{"ready", "paused", "blocked", "review", "scheduled"}, v.State) {
 				return WaveDetail{}, ErrDeskBlocked
 			}
 		} else if v.State != "review" || actor == v.OwnerID {
@@ -277,7 +314,7 @@ func (s *ReleaseDesk) WaveAct(ctx context.Context, actor, id uint, action string
 			}
 		}
 		e = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-			res := tx.Model(&model.ReleaseWave{}).Where("id=? AND digest=? AND state=? AND position=?", id, v.Digest, v.State, v.Position).Update("state", state)
+			res := tx.Model(&model.ReleaseWave{}).Where("id=? AND digest=? AND state=? AND position=?", id, v.Digest, v.State, v.Position).Updates(map[string]any{"state": state, "run_at": nil})
 			if res.Error != nil || res.RowsAffected != 1 {
 				return gitops.ErrRevisionConflict
 			}
@@ -297,13 +334,23 @@ func (s *ReleaseDesk) WaveAct(ctx context.Context, actor, id uint, action string
 	case "pause":
 		if v.State == "running" {
 			e = advance(v.State, "pausing")
-		} else if v.State == "ready" {
-			e = advance(v.State, "paused")
+		} else if v.State == "ready" || v.State == "scheduled" {
+			res := s.db.WithContext(ctx).Model(&model.ReleaseWave{}).Where("id=? AND state=? AND position=? AND digest=?", id, v.State, in.Position, v.Digest).Updates(map[string]any{"state": "paused", "run_at": nil})
+			if res.Error != nil || res.RowsAffected != 1 {
+				return WaveDetail{}, gitops.ErrRevisionConflict
+			}
 		} else {
 			return WaveDetail{}, ErrDeskBlocked
 		}
 	case "next":
-		if len(next) == 0 || !slices.Contains([]string{"ready", "paused", "blocked"}, v.State) || in.Confirmation != v.Confirmation {
+		if in.scheduled != nil {
+			if v.State != "scheduled" || v.Environment != "test" || v.RunAt == nil || !v.RunAt.Equal(*in.scheduled) || time.Now().Before(*v.RunAt) {
+				return WaveDetail{}, ErrDeskBlocked
+			}
+		} else if v.State == "scheduled" {
+			return WaveDetail{}, ErrDeskBlocked
+		}
+		if len(next) == 0 || !slices.Contains([]string{"ready", "paused", "blocked", "scheduled"}, v.State) || in.Confirmation != v.Confirmation {
 			return WaveDetail{}, ErrDeskBlocked
 		}
 		for _, o := range next {
@@ -311,8 +358,13 @@ func (s *ReleaseDesk) WaveAct(ctx context.Context, actor, id uint, action string
 				return WaveDetail{}, ErrDeskBlocked
 			}
 		}
-		if err := advance(v.State, "running"); err != nil {
-			return WaveDetail{}, err
+		claim := s.db.WithContext(ctx).Model(&model.ReleaseWave{}).Where("id=? AND position=? AND state=? AND digest=?", id, v.Position, v.State, v.Digest)
+		if in.scheduled != nil {
+			claim = claim.Where("run_at=?", in.scheduled)
+		}
+		start := claim.Updates(map[string]any{"state": "running", "run_at": nil})
+		if start.Error != nil || start.RowsAffected != 1 {
+			return WaveDetail{}, gitops.ErrRevisionConflict
 		}
 		// A disconnect does not cancel an in-flight server, but it cannot advance
 		// to another server. Each claim is conditional on the persisted position.

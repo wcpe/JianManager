@@ -7,6 +7,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/wcpe/JianManager/internal/controlplane/privateaccess"
 	"io"
 	"log"
 	"log/slog"
@@ -29,6 +30,7 @@ import (
 	"github.com/jhump/grpctunnel/tunnelpb"
 	"golang.org/x/term"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/keepalive"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 
@@ -346,6 +348,17 @@ func runControlPlane(ctx context.Context, shutdown context.CancelFunc) error {
 	if err != nil {
 		return err
 	}
+	if cfg.GRPC.BindHost != "" {
+		ip := net.ParseIP(cfg.GRPC.BindHost)
+		if ip == nil || !ip.IsLoopback() && !(ip.IsPrivate() && cfg.GRPC.TLS.Enabled) {
+			return privateaccess.ErrUnsafe
+		}
+		desired := net.JoinHostPort(ip.String(), fmt.Sprint(cfg.GRPC.Port))
+		if managedsvc.Enabled() && grpcAddr != desired {
+			return privateaccess.ErrUnsafe
+		}
+		grpcAddr = desired
+	}
 	trustedNetworks, err := grpctransport.ParseTrustedCIDRs(cfg.GRPC.TrustedCIDRs)
 	if err != nil {
 		return fmt.Errorf("gRPC 可信网段配置无效: %w", err)
@@ -643,6 +656,10 @@ func runControlPlane(ctx context.Context, shutdown context.CancelFunc) error {
 	deviceFlowSvc := service.NewDeviceFlowService(db, userTokenSvc)
 	// OAuth 2.1 授权服务器：外部客户端只认 Authorization Code + PKCE，
 	// 既不支持长期 Token 也不支持设备授权。签名密钥从主密钥单向派生，与用户 JWT 互不通用。
+	grpcHost, _, _ := net.SplitHostPort(grpcAddr)
+	grpcIP := net.ParseIP(grpcHost)
+	privateManager := privateaccess.New(root.EtcDir(), cfg.Server.DevMode, net.ParseIP(cfg.Server.Host).IsLoopback() && (grpcIP.IsLoopback() || grpcIP.IsPrivate() && cfg.GRPC.TLS.Enabled))
+	defer privateManager.Close()
 	oauthIssuer := strings.TrimSpace(cfg.OAuth.IssuerURL)
 	if oauthIssuer == "" {
 		oauthIssuer = fmt.Sprintf("http://localhost:%d", cfg.Server.Port)
@@ -651,6 +668,7 @@ func runControlPlane(ctx context.Context, shutdown context.CancelFunc) error {
 		return fmt.Errorf("oauth.issuer_url 必须是带 scheme 与 host 的绝对地址: %q", oauthIssuer)
 	}
 	oauthSvc := service.NewOAuthService(db, cfg.JWT.Secret, oauthIssuer)
+	oauthSvc.SetManagementOrigin(privateManager.Origin)
 	// Agent 流式传输票据：MCP 不承载大文件字节，改签发短时单用途票据换取数据面。
 	// 密钥从服务端主密钥域分离派生，与计划令牌互不通用。
 	agentTransferSvc, err := service.NewAgentTransferTicketService(
@@ -1086,6 +1104,13 @@ func runControlPlane(ctx context.Context, shutdown context.CancelFunc) error {
 	// 执行器：批准后由路由层触发。注入 taskSvc 使长操作经 RunAsync 承载，
 	// 避免出现两条互不相识的异步链路。
 	approvalExec := service.NewApprovalExecutor(db, approvalSvc, taskSvc)
+	approvalExec.AgentWriteAllowed = func(t *model.ApprovalTicket) bool {
+		var token uint
+		if t.TokenID != "" {
+			_, _ = fmt.Sscan(t.TokenID, &token)
+		}
+		return mcp.DeferredAllowed(privateManager, t.ApplicantUserID, token, "", t.Action)
+	}
 	approvalExec.SetTestLeases(testLeases)
 	// P6 GitOps 交付看板：登记批次/目标/步骤并复用统一审批与任务中心。
 	deliverySvc := service.NewDeliveryService(db, taskSvc, approvalSvc)
@@ -1174,10 +1199,11 @@ func runControlPlane(ctx context.Context, shutdown context.CancelFunc) error {
 	// Handler 不再持有 AgentTokenService（授权由 middleware.AgentAuth 前置完成），
 	// Agent 依赖只经 ToolDeps 供工具解析可信目标。
 	mcpToolDeps := mcp.ToolDeps{
-		ProbeUpdate: probeUpdateSvc,
-		TestLeases:  testLeases,
-		Instance:    instanceSvc,
-		Node:        nodeSvc,
+		ProbeUpdate:   probeUpdateSvc,
+		PrivateAccess: privateManager,
+		TestLeases:    testLeases,
+		Instance:      instanceSvc,
+		Node:          nodeSvc,
 		// 实例日志走联邦（真源在 Worker 的 VL）；不再注入 CP logs 表服务。
 		LogCoord:  logCoord,
 		Agent:     agentTokenSvc,
@@ -1279,7 +1305,9 @@ func runControlPlane(ctx context.Context, shutdown context.CancelFunc) error {
 	// 这样「改了放行段要重建工厂」这件事只有一个实现，不会出现装配与运行期两套策略。
 	assistantEgress := func(allowPrivate []netip.Prefix) *httpclient.Guard {
 		return httpclient.NewGuard(httpclient.GuardOptions{
-			Timeout: 60 * time.Second,
+			Denied:    privateManager.BlockEgress,
+			LocalOnly: privateManager.LocalOnly,
+			Timeout:   60 * time.Second,
 			// 代理配置只用于判定「是否必须拒绝」：一旦目标会被代理接管，
 			// 无法固定已校验 IP，受保护出站会明确报错而不是静默直连。
 			Proxy:        cfg.Proxy,
@@ -1315,6 +1343,8 @@ func runControlPlane(ctx context.Context, shutdown context.CancelFunc) error {
 	assistantMCPSvc.SetAllowInsecure(cfg.Server.DevMode)
 	assistantMCPSvc.SetGuardFactory(func(origins []httpclient.AllowedOrigin) *httpclient.Guard {
 		return httpclient.NewGuard(httpclient.GuardOptions{
+			Denied:                privateManager.BlockEgress,
+			LocalOnly:             privateManager.LocalOnly,
 			AllowPrivate:          nil,
 			AllowInsecure:         cfg.Server.DevMode,
 			Timeout:               30 * time.Second,
@@ -1441,7 +1471,10 @@ func runControlPlane(ctx context.Context, shutdown context.CancelFunc) error {
 	settingsSvc.ApplyDebugBaseline()
 
 	// 代理覆盖生效后再恢复轮询，避免首轮检查绕过管理员配置的出站代理。
-	gitOpsSvc := gitops.New(db, outboundProvider.Client)
+	gitOpsSvc, err := gitops.NewConfigured(db, outboundProvider.Client, os.Getenv("JM_GITOPS_MIRROR_DIR"), os.Getenv("JM_GITOPS_MIRROR_REPOSITORY"))
+	if err != nil {
+		return fmt.Errorf("invalid read-only Git mirror: %w", err)
+	}
 	defer gitOpsSvc.Close()
 	gitOpsWorkspaceSvc := gitops.NewWorkspaceService(db).WithRemote(gitOpsSvc)
 	gitOpsImportDriftSvc := gitops.NewImportDriftService(db, gitOpsWorkspaceSvc, pool).WithGitReader(gitOpsSvc)
@@ -1474,15 +1507,33 @@ func runControlPlane(ctx context.Context, shutdown context.CancelFunc) error {
 	// GitOps 发布只挂载到使用真实 Agent 令牌的 MCP 传输，助手不继承。
 	transportDeps := mcpToolDeps
 	transportDeps.DevTopology = service.NewDevTopologyPublisher(topologyRelease, cfg.Server.DevMode)
-	mcpHandler := mcp.NewHandler(mcpConns, transportDeps, agentCallLogSvc)
+
 	gitOpsManifestSvc.SetArtifactReader(artifactCatalogSvc.VerifyArtifactBlob)
 	releaseDesk := service.NewReleaseDesk(db, gitOpsWorkspaceSvc, gitOpsSvc, instanceSvc, fileSvc, assetSvc, artifactCatalogSvc, businessSvc, func(actor, target uint, review bool) bool {
 		return router.DeskAuthorized(authzSvc, actor, target, review)
 	})
 	releaseDesk.WithDeployment(install)
+	releaseDesk.WithSnapshots(snapshotSvc)
+	releaseDesk.AgentWriteAllowed = func(user, token uint, env, tool string) bool {
+		return mcp.DeferredAllowed(privateManager, user, token, env, tool)
+	}
+	releaseDesk.ArchiveAccess = func(user, group uint, review bool) bool {
+		a, e := authzSvc.LoadUserAccess(user)
+		if e != nil || a == nil {
+			return false
+		}
+		if a.IsPlatformAdmin {
+			return true
+		}
+		_, ok := a.AccessibleGroups[group]
+		return review && ok && a.Can("approval.decide") && a.Can("release.write") && a.Can("release.read")
+	}
+	transportDeps.ReleaseDesk = releaseDesk
+	mcpHandler := mcp.NewHandler(mcpConns, transportDeps, agentCallLogSvc)
 	if err := releaseDesk.Recover(); err != nil {
 		return fmt.Errorf("发布工作台中断对账失败: %w", err)
 	}
+	go releaseDesk.RunSchedule(ctx)
 	gitOpsRollbackSvc := gitops.NewRollbackService(db).WithReplay(gitOpsManifestSvc, deliverySvc)
 	deliverySvc.SetJarDriver(gitOpsManifestSvc, service.NewWorkerJarDriver(instanceSvc, pluginSvc, artifactCatalogSvc, nodeRuntimeSvc, businessSvc, fileSvc))
 	deliverySvc.SetJarAuthorizer(func(applicant, target uint) bool {
@@ -1512,9 +1563,10 @@ func runControlPlane(ctx context.Context, shutdown context.CancelFunc) error {
 	gitOpsImportDriftSvc.StartSampling()
 	defer gitOpsImportDriftSvc.StopSampling()
 	r := router.Setup(&router.Services{
-		TestLeases: testLeases,
-		DevMode:    cfg.Server.DevMode,
-		Deployment: install,
+		PrivateAccess: privateManager,
+		TestLeases:    testLeases,
+		DevMode:       cfg.Server.DevMode,
+		Deployment:    install,
 		// 插件桥就绪度：探针的 MCP 工具面在托管模式下只经桥暴露，
 		// 没有它就谈不上「已接入」，故由准备接口如实回报。
 		PluginBridgeReady: func() bool { return pluginBridgeSvc != nil },
@@ -1759,6 +1811,8 @@ func runControlPlane(ctx context.Context, shutdown context.CancelFunc) error {
 	// WorkerService 其余 RPC 走统一节点身份拦截器（metadata node-uuid/node-secret，
 	// 豁免表外的 WorkerService 方法一律要求有效身份，未注入校验的 RPC 默认被拒）。
 	grpcServerOptions = append(grpcServerOptions,
+		grpc.KeepaliveEnforcementPolicy(keepalive.EnforcementPolicy{MinTime: 20 * time.Second, PermitWithoutStream: false}),
+		grpc.KeepaliveParams(keepalive.ServerParameters{Time: 40 * time.Second, Timeout: 12 * time.Second}),
 		grpc.ChainUnaryInterceptor(cpgrpc.UnaryNodeAuthInterceptor(db)),
 		grpc.ChainStreamInterceptor(
 			tunnelReg.StreamAuthInterceptor(),
@@ -1769,7 +1823,10 @@ func runControlPlane(ctx context.Context, shutdown context.CancelFunc) error {
 	workerpb.RegisterWorkerServiceServer(grpcServer, grpcHandler)
 	tunnelpb.RegisterTunnelServiceServer(grpcServer, tunnelReg.Service())
 
-	httpSrv := &http.Server{Addr: addr, Handler: r}
+	if err := privateManager.Start(ctx, r); err != nil {
+		return err
+	}
+	httpSrv := &http.Server{Addr: addr, Handler: privateManager.Bootstrap(r), ReadHeaderTimeout: 10 * time.Second}
 	return serveControlPlane(ctx, shutdown, httpSrv, grpcServer, grpcAddr, root.Base(), authSvc.SetupRequired, func() {
 		if err := recoverConnectedBotFleetSubscriptions(ctx, botLoadSvcs.execution, pool); err != nil {
 			slog.Warn("恢复已连接 Worker 的 Bot Fleet 订阅失败", "error", err)

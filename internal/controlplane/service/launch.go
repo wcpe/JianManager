@@ -11,6 +11,7 @@ import (
 // 由「绑定 JDK + JVM 参数（内存/GC）+ 核心 jar + 额外 args」派生 java 启动命令，
 // 取代用户手填的自由文本 start_command（根治 BUG-005 的引号/路径歧义）。
 type LaunchSpec struct {
+	LauncherDigest string `json:"launcherDigest,omitempty"`
 	// MemoryMb 堆内存（同时作为 -Xms 与 -Xmx），<=0 时不注入内存参数。
 	MemoryMb int `json:"memoryMb"`
 	// JvmArgs 额外 JVM 参数（如 -XX:+UseG1GC），位于内存参数之后、-jar 之前。
@@ -62,6 +63,12 @@ func parseLaunchSpec(raw string) (*LaunchSpec, error) {
 func deriveStartCommand(spec *LaunchSpec) (string, error) {
 	if spec == nil {
 		return "", fmt.Errorf("launchSpec 为空")
+	}
+	if spec.CoreKind == "bedrock" {
+		if spec.CoreJar != "bedrock_server" || !validSum(spec.LauncherDigest) || len(spec.JavaArgFiles)+len(spec.JvmArgs)+len(spec.ExtraArgs) > 0 {
+			return "", ErrInvalidLaunchSpec
+		}
+		return "./bedrock_server", nil
 	}
 	if strings.TrimSpace(spec.CoreJar) == "" {
 		return "", fmt.Errorf("launchSpec 缺少 coreJar")

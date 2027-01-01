@@ -117,3 +117,15 @@ export function mcpBaseUrl(): string {
   if (typeof window === 'undefined') return '/api/v1/mcp'
   return `${window.location.origin}/api/v1/mcp`
 }
+
+/** A local bootstrap page should copy the confirmed HTTPS origin for clients. */
+export function useMcpEndpoint(admin: boolean, user?: number | null) {
+  const local = typeof window !== 'undefined' && ['localhost', '127.0.0.1', '[::1]'].includes(window.location.hostname)
+  const active = useQuery({
+    queryKey: ['private-access', user], enabled: admin && local,
+    queryFn: async ({ signal }) => (await api.get<{ active?: { url: string } }>('/private-access', { signal })).data,
+    retry: false, gcTime: 0, refetchInterval: 30_000,
+  })
+  const url = active.data?.active?.url
+  return local && admin && url?.startsWith('https://') ? url + '/api/v1/mcp' : mcpBaseUrl()
+}

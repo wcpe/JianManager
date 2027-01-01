@@ -39,7 +39,12 @@ func (s *SafeLifecycleServer) Inspect(ctx context.Context, req *workerpb.SafeLif
 }
 
 func (s *SafeLifecycleServer) Stop(ctx context.Context, req *workerpb.SafeStopRequest) (*workerpb.SafeLifecycleReceipt, error) {
+	native := s.server.manager.NativeGame(req.GetTarget().GetInstanceUuid(), int(req.GetTarget().GetServerPort()))
 	out, err := s.server.manager.StopSafelyContext(ctx, req, func(port int) bool {
+		if native {
+			v := s.server.nativeMetrics(ctx, req.GetTarget().GetInstanceUuid(), port)
+			return v.PlayersAvailable && v.OnlinePlayers == 0
+		}
 		// 禁止复用采集缓存。直探失败、缺少玩家计数与仍有玩家同样阻断停止。
 		v, pingErr := metrics.PingSLP("127.0.0.1", port, 1500*time.Millisecond)
 		return pingErr == nil && v != nil && v.PlayersOnline == 0

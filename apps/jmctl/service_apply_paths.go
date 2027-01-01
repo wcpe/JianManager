@@ -91,7 +91,7 @@ func (policy servicePathPolicy) checkServiceAssets(plan ServiceRegistrationPlan,
 	case "worker":
 		names = []string{"node-identity.json", "node-binding.json", "jmctl-enroll.token", "jmctl-enroll.token.inflight", "import-ca.pem"}
 	case "control-plane":
-		names = []string{"jmctl-jwt.key", "installation.identity", "ws-token-secret.key", "client-key-enc.key", "import-cert_file.pem", "import-key_file.pem"}
+		names = []string{"jmctl-jwt.key", "installation.identity", "private-authority.pem", "private-listener.json", "ws-token-secret.key", "client-key-enc.key", "import-cert_file.pem", "import-key_file.pem"}
 		for _, suffix := range []string{"", "-wal", "-shm", "-journal"} {
 			if err := check(filepath.Join(data, "jianmanager.db"+suffix), 0, true); err != nil {
 				return err

@@ -104,6 +104,42 @@ func TestGuideIndependentPanels(t *testing.T) {
 	_, err = prod.Request(ctx, 7, req)
 	require.ErrorIs(t, err, ErrTestProof)
 	proof.Claims.Commit = row.Commit
+	// A valid test receipt still cannot skip independent staging verification.
+	_, err = prod.Request(ctx, 7, req)
+	require.ErrorIs(t, err, ErrTestProof)
+	var stage model.Instance
+	require.NoError(t, dev.db.First(&stage, 2).Error)
+	stage.ID, stage.Name, stage.UUID, stage.ServerPort = 3, "staging-velocity", "staging-proxy", 25566
+	stage.Tags = `["environment:staging","namespace:staging","platform:velocity"]`
+	require.NoError(t, dev.db.Create(&stage).Error)
+	changed := false
+	deskRemote(t, dev, map[string]string{repoConfig("staging", "staging-velocity", "velocity.toml"): "show-max-players = 51"}, &changed)
+	previousGrants := dev.allowed
+	dev.allowed = func(actor, id uint, review bool) bool {
+		if id == stage.ID {
+			return previousGrants(actor, 2, review)
+		}
+		return previousGrants(actor, id, review)
+	}
+	stageRequest := req
+	stageRequest.Target = stage.ID
+	staged, err := dev.Request(ctx, 7, stageRequest)
+	require.NoError(t, err)
+	require.Equal(t, "review", staged.State)
+	confirmation := DeskAction{Digest: staged.Digest, Confirmation: staged.InstanceName}
+	_, err = dev.Act(ctx, 7, staged.ID, "execute", confirmation)
+	require.Error(t, err)
+	_, err = dev.Act(ctx, 8, staged.ID, "approve", confirmation)
+	require.NoError(t, err)
+	staged, err = dev.Act(ctx, 7, staged.ID, "execute", confirmation)
+	require.NoError(t, err)
+	require.Equal(t, "verified", staged.State)
+	accepted, err := dev.ExportProof(ctx, 7, staged.ID)
+	require.NoError(t, err)
+	require.Equal(t, "staging", accepted.Claims.Stage)
+	_, err = prod.plane.verify(&accepted, target, time.Now().Add(8*24*time.Hour))
+	require.ErrorIs(t, err, ErrTestProof)
+	req.Proof = &accepted
 	moved := false
 	worker.values["velocity.toml"], _ = deskText("velocity.toml", "bind='live'\nshow-max-players = 25")
 	deskRemote(t, prod, map[string]string{repoConfig("prod", "prod-velocity", "velocity.toml"): "bind='live'\nshow-max-players = 51"}, &moved)

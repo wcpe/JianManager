@@ -1,0 +1,6 @@
+name: JMWindow
+version: 1.0.0
+main: jm.maintenance.WindowReceipt
+api-version: '1.20'
+load: POSTWORLD
+folia-supported: true

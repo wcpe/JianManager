@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"fmt"
 	"github.com/wcpe/JianManager/internal/controlplane/service"
 )
 
@@ -25,8 +26,12 @@ var fileToolSpecs = []toolSpec{
 	{
 		Def: ToolDef{
 			Name:        "file_read_text",
-			Description: "读取实例内文本文件（上限 512KiB；二进制或超限须改用传输票据下载）",
-			InputSchema: instancePathSchema("相对工作目录的文件路径", true, nil),
+			Description: "读取文本文件。默认最多 512 KiB。使用 pageBytes 按脱敏后的字节分页，继续读取时保留 filter 并传入 cursor，源变化须从头开始。",
+			InputSchema: instancePathSchema("相对工作目录的文件路径", true, map[string]any{
+				"pageBytes": map[string]any{"type": "integer", "minimum": 4, "maximum": 65536},
+				"filter":    stringProp("脱敏后的行内关键词"),
+				"cursor":    stringProp("上一页的 nextCursor"),
+			}),
 		},
 		Action: service.AgentActionFileReadText,
 	},
@@ -211,8 +216,34 @@ func callFileReadText(deps ToolDeps, p *service.AgentPrincipal, action string, a
 	if denied != nil {
 		return *denied
 	}
+	if restrictedContentPath(path) {
+		return toolErr("TEXT_UNAVAILABLE")
+	}
 	if deps.File == nil {
 		return toolErr("文件服务不可用")
+	}
+	if args["cursor"] != nil || args["pageBytes"] != nil || args["filter"] != nil {
+		if p == nil {
+			return toolErr("UNAUTHORIZED")
+		}
+		limit := 16384
+		if _, ok := args["pageBytes"]; ok {
+			n, err := toUint(args["pageBytes"])
+			if err != nil || n < 4 || n > 65536 {
+				return toolErr("INVALID_PAGE_SIZE")
+			}
+			limit = int(n)
+		}
+		filter, e1 := optionalStringArg(args, "filter")
+		cursor, e2 := optionalStringArg(args, "cursor")
+		if e1 != nil || e2 != nil {
+			return toolErr("TEXT_UNAVAILABLE")
+		}
+		v, err := deps.File.ReadFileWindow(id, path, 0)
+		if err != nil || v == nil || v.Truncated || v.TotalSize > 0 && v.TotalSize != int64(len(v.Content)) {
+			return toolErr("TEXT_UNAVAILABLE")
+		}
+		return pageContent(fmt.Sprintf("%d/%d/%d/%q", id, p.ActAsUserID, p.TokenID, p.CredentialID), path, v.Content, filter, cursor, limit)
 	}
 	content, err := deps.File.ReadFile(id, path)
 	if err != nil {
@@ -346,6 +377,9 @@ func callFileVersions(deps ToolDeps, p *service.AgentPrincipal, action string, a
 	if denied != nil {
 		return *denied
 	}
+	if restrictedContentPath(path) {
+		return toolErr("TEXT_UNAVAILABLE")
+	}
 	if deps.FileVersion == nil {
 		return toolErr("文件版本服务不可用")
 	}
@@ -360,6 +394,9 @@ func callFileDiff(deps ToolDeps, p *service.AgentPrincipal, action string, args 
 	id, path, denied := resolveInstancePath(deps, p, action, args, true)
 	if denied != nil {
 		return *denied
+	}
+	if restrictedContentPath(path) {
+		return toolErr("TEXT_UNAVAILABLE")
 	}
 	fromID, err := optionalUintArg(args, "from")
 	if err != nil {
