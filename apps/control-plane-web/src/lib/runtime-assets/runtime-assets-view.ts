@@ -1,4 +1,4 @@
-import type { AssetType } from '@/lib/artifacts/asset-contracts'
+import type { AssetInfo, AssetType } from '@/lib/artifacts/asset-contracts'
 import type { AssetTypeGroup, JDKMatrixItem, RuntimeMatrixEntry } from './runtime-assets-contracts'
 
 /** 
@@ -156,6 +156,7 @@ export interface AssetFilter {
   type: AssetType | 'all'
   /** 仅显示被引用（refCount>0）。 */
   onlyReferenced: boolean
+  storage?: AssetInfo['storageState']
   /** 名称/版本/sha256 子串（忽略大小写）；空串不过滤。 */
   search: string
 }
@@ -174,6 +175,7 @@ export function filterAssetGroups(groups: AssetTypeGroup[], filter: AssetFilter)
     if (filter.type !== 'all' && g.type !== filter.type) continue
     const items = g.items.filter((a) => {
       if (filter.onlyReferenced && a.refCount <= 0) return false
+      if (filter.storage && filter.storage !== a.storageState) return false
       if (needle) {
         const hay = `${a.name} ${a.version} ${a.sha256} ${a.filename}`.toLowerCase()
         if (!hay.includes(needle)) return false

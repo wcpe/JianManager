@@ -43,7 +43,7 @@ describe('顶栏工作区切换（阶段 6 补丁）', () => {
     useConsoleStore.setState({ lastWorkspaceKey: null })
   })
 
-  it('四个工作区按登记顺序渲染在顶栏内，当前工作区由路由点亮', () => {
+  it('五个工作区按登记顺序渲染在顶栏内，当前工作区由路由点亮', () => {
     const { container } = renderWithProviders(<ConsoleHeader />, { route: '/instances' })
     const header = container.querySelector('[data-slot="console-header"]') as HTMLElement
     // 顶栏即工作区切换的容器：没有第二条工作区行（原型 `.topbar` 内含 `.space-nav`）。
@@ -53,6 +53,7 @@ describe('顶栏工作区切换（阶段 6 补丁）', () => {
     expect(within(nav).getAllByRole('button').map((b) => b.textContent)).toEqual([
       '服务器运维',
       '观测与自动化',
+      'GitOps',
       '运营与分发',
       '平台管理',
     ])
@@ -81,7 +82,7 @@ describe('顶栏工作区切换（阶段 6 补丁）', () => {
     expect(screen.getByRole('button', { name: '运营与分发' })).toHaveAttribute('aria-current', 'page')
   })
 
-  it('按权限裁剪工作区：平台管理员能看到四个，组管理员看不到任何入口的平台管理被整块丢弃', () => {
+  it('按权限裁剪工作区：平台管理员能看到五个，组管理员看不到任何入口的平台管理被整块丢弃', () => {
     loginAsGroupAdmin()
     // 组管理员在平台管理工作区只剩「存储与备份」组，工作区仍可见；这里锁的是「可见性来自裁剪结果」。
     const { container } = renderWithProviders(<ConsoleHeader />, { route: '/instances' })

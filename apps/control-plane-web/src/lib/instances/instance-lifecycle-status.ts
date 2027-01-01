@@ -1,9 +1,12 @@
+import { parseTags } from './instance-grouping'
 import type { StatusLevel } from '@jianmanager/ui'
 import { hasRuntimeDrift, type RuntimeDriftFields } from '@/lib/runtime-assets/runtime-drift'
 
 export type InstanceLifecycleAction = 'start' | 'stop' | 'restart'
 export type InstanceLifecycleKind = 'running' | 'starting' | 'stopping' | 'stopped' | 'awaiting_confirmation' | 'failed' | 'provisioning' | 'notice' | 'submitting'
 export interface LifecycleInstanceLike extends RuntimeDriftFields {
+  name?: string
+  tags?: string | string[] | null
   status: string
   statusReason?: string
   importState?: 'pending' | 'failed'
@@ -34,6 +37,12 @@ export function isRebuildingInstance(inst: Pick<LifecycleInstanceLike, 'status' 
   return inst.status === 'DAMAGED' && (inst.statusReason ?? '').trimStart().startsWith('重建中')
 }
 
+export function productionInstance(instance?: Pick<LifecycleInstanceLike, 'name' | 'tags'>) {
+  if (!instance) return false
+  if (/^prod(?:[-_]|$)/i.test(instance.name?.trim() ?? '')) return true
+  return parseTags(instance.tags).some(tag => /^(?:environment|env|namespace):\s*prod(?:uction)?$/i.test(tag))
+}
+
 /** 状态栏、侧栏菜单和二次确认共用同一份进程状态，避免等待复核时重复启动。 */
 export function instanceLifecycleControls(instance: LifecycleInstanceLike | undefined, offline = false) {
   const status = instance?.status
@@ -42,6 +51,7 @@ export function instanceLifecycleControls(instance: LifecycleInstanceLike | unde
     lifecycle?.pendingReason || lifecycle?.inFlight || lifecycle?.workerOffline || (lifecycle && offline)
     || (instance && AWAITING_CONFIRMATION_PREFIX.test(instance.statusReason?.trim() ?? '') && !hasObservedTerminalState(instance)),
   )
+  if (productionInstance(instance)) return { pending, start: false, restart: false, stop: false, kill: false }
   const drift = !!instance && hasRuntimeDrift(instance)
   const stop = status === 'RUNNING' || status === 'STARTING'
   return {

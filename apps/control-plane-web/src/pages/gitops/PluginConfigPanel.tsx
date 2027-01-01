@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Link } from 'react-router'
+import { Link, useSearchParams } from 'react-router'
 import { useTranslation } from 'react-i18next'
 import { ArrowRight, Layers3, ScanSearch } from 'lucide-react'
 import { Button } from '@jianmanager/ui/components/button'
@@ -50,7 +50,9 @@ export default function PluginConfigPanel({ onCreated }: { onCreated: (id: numbe
   const impact = usePluginImpact()
   const preview = useCreateImportPreview()
   const [commit, setCommit] = useState('')
-  const [environment, setEnvironment] = useState('')
+  const [params, setParams] = useSearchParams()
+  const environment = params.get('environment') ?? ''
+  const [keyword, setKeyword] = useState('')
   const [selected, setSelected] = useState<number[]>([])
   const candidates = (instances.data ?? []).filter(item => {
     const env = envOf(item)
@@ -60,6 +62,7 @@ export default function PluginConfigPanel({ onCreated }: { onCreated: (id: numbe
   const environments = [...new Set(candidates.map(envOf))].sort()
   const env = environment || (environments.length === 1 ? (environments[0] ?? '') : '')
   const matches = candidates.filter(i => envOf(i) === env)
+  const visible = matches.filter(item => (item.name + ' #' + item.id).toLowerCase().includes(keyword.trim().toLowerCase()))
   const ids = matches.filter(i => selected.includes(i.id)).map(i => i.id)
   const busy = impact.isPending || current.isPending || preview.isPending
   const error = instances.error ?? current.error ?? impact.error ?? preview.error
@@ -82,7 +85,7 @@ export default function PluginConfigPanel({ onCreated }: { onCreated: (id: numbe
     <div className="grid items-end gap-3 md:grid-cols-[minmax(9rem,1fr)_minmax(0,3fr)]">
       <div className="space-y-1.5">
         <Label htmlFor="plugin-environment">{t('gitOpsImport.environment')}</Label>
-        <Select value={env} disabled={busy || instances.isPending} onValueChange={next => { setEnvironment(next); setSelected([]); reset() }}>
+        <Select value={env} disabled={busy || instances.isPending} onValueChange={next => { const query = new URLSearchParams(params); query.set('environment', next); setParams(query); setKeyword(''); setSelected([]); reset() }}>
           <SelectTrigger id="plugin-environment" className="w-full"><SelectValue placeholder={t('gitOpsImport.plugins.choose')} /></SelectTrigger>
           <SelectContent>{environments.map(name => <SelectItem key={name} value={name}>{name}</SelectItem>)}</SelectContent>
         </Select>
@@ -101,8 +104,10 @@ export default function PluginConfigPanel({ onCreated }: { onCreated: (id: numbe
     </div>
     {instances.isPending && <p role="status" className="text-sm">{t('common.loading')}</p>}
     {!instances.isPending && !instances.isError && !candidates.length && <p className="text-sm text-muted-foreground">{t('gitOpsImport.plugins.noInstances')}</p>}
-    {matches.length > 0 && <div className="grid max-h-60 gap-2 overflow-auto py-1 sm:grid-cols-2 xl:grid-cols-3">
-      {matches.map(item => <Label key={item.id} className="flex cursor-pointer items-center gap-2 rounded-md border px-3 py-2 text-sm">
+    {matches.length > 0 && <Input aria-label={t('gitRelease.findPlugin')} placeholder={t('gitRelease.findPlugin')} value={keyword} onChange={e => setKeyword(e.target.value)} />}
+    {matches.length > 0 && !visible.length && <p className="text-sm text-muted-foreground">{t('gitRelease.empty')}</p>}
+    {visible.length > 0 && <div className="grid max-h-60 gap-2 overflow-auto py-1 sm:grid-cols-2 xl:grid-cols-3">
+      {visible.map(item => <Label key={item.id} className="flex cursor-pointer items-center gap-2 rounded-md border px-3 py-2 text-sm">
         <Checkbox checked={ids.includes(item.id)} disabled={busy || (!ids.includes(item.id) && ids.length >= 64)}
           onCheckedChange={on => { reset(); setSelected(on ? [...ids, item.id] : ids.filter(id => id !== item.id)) }} />
         <span className="min-w-0 break-all">{item.name}</span><span className="ml-auto text-xs text-muted-foreground">#{item.id}</span>
@@ -125,7 +130,7 @@ export default function PluginConfigPanel({ onCreated }: { onCreated: (id: numbe
             label={t('gitOpsImport.plugins.summary', { files: Object.keys(item.entries).length, changed: item.changed })} />}
           <Button size="sm" variant="outline" className="ml-auto" disabled={!!item.errorCode || busy} onClick={() => {
             preview.mutate({ sourceType: 'plugin_git', sourceId: 1, revision: report.revision, environment: report.environment, instanceId: item.instanceId },
-              { onSuccess: batch => onCreated(batch.id) })
+              { onSuccess: batch => { impact.reset(); onCreated(batch.id) } })
           }}>{t('gitOpsImport.plugins.review')}<ArrowRight aria-hidden /></Button>
         </div>
         {item.errorCode ? <ImportAlert error={item.errorCode} /> : <details>
@@ -144,6 +149,7 @@ export default function PluginConfigPanel({ onCreated }: { onCreated: (id: numbe
  * deliberately separate, and the manifest is pinned to the selected entries. */
 export function PluginActions({ batch }: { batch: ImportPreview }) {
   const { t } = useTranslation()
+  const canRead = usePermissionsStore(s => s.hasPerm('release.read') && s.hasPerm('instance.read'))
   const canAdopt = usePermissionsStore(s => s.hasPerm('instance.write') && s.hasPerm('workspace.write'))
   const canPublish = usePermissionsStore(s => s.hasPerm('release.read') && s.hasPerm('release.write'))
   const instanceId = batch.instanceId ?? 0
@@ -166,6 +172,7 @@ export function PluginActions({ batch }: { batch: ImportPreview }) {
       {!adopted && canAdopt && <Button size="sm" disabled={busy || files.isError} onClick={() => setConfirm(true)}>{t('gitOpsImport.plugins.adopt')}</Button>}
       {adopted && canPublish && !submit.data && <Button size="sm" variant="outline" disabled={busy}
         onClick={() => { submit.reset(); verify.mutate(batch) }}>{t('gitOpsImport.plugins.verify')}</Button>}
+      {canRead && adopted && verified && <Link className="text-sm text-primary hover:underline" to={'/gitops/manifests/' + verified.id}>{t('gitRelease.showManifest')}</Link>}
       {adopted && verified && <span className="text-xs">{t('gitOpsImport.plugins.verified', { id: verified.id })}</span>}
       {adopted && verified && canPublish && !submit.data && <Button size="sm" disabled={busy}
         onClick={() => submit.mutate({ instanceId, manifest: verified })}>{t('gitOpsImport.plugins.approval')}</Button>}

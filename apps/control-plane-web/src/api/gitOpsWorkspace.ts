@@ -85,10 +85,10 @@ export function useWorkspaceKey() {
   return ['gitops', 'workspaces', owner] as const
 }
 
-function useWorkspaceQuery<T>(path: string, params?: object) {
+function useWorkspaceQuery<T>(path: string, params?: object, enabled = true) {
   const key = useWorkspaceKey()
   return useQuery({
-    queryKey: [...key, path, params], retry: false, gcTime: 0, staleTime: 0,
+    queryKey: [...key, path, params], enabled, retry: false, gcTime: 0, staleTime: 0,
     // 编辑时只接受明确刷新或写操作回读，切回窗口或重连不应替换正在处理的草稿。
     refetchOnWindowFocus: false, refetchOnReconnect: false,
     queryFn: async ({ signal }) => (await api.get<T>(path, { signal, params, timeout: REMOTE_TIMEOUT })).data,
@@ -99,7 +99,7 @@ export function useGitOpsWorkspaces(page = 1) {
   return useWorkspaceQuery<Items<GitOpsWorkspace> & { total: number }>(WORKSPACES, { page, pageSize: 50 })
 }
 export function useGitOpsWorkspace(id: number) {
-  return useWorkspaceQuery<GitOpsWorkspace>(`${WORKSPACES}/${id}`)
+  return useWorkspaceQuery<GitOpsWorkspace>(`${WORKSPACES}/${id}`, undefined, id > 0)
 }
 export function useGitOpsWorkspaceFiles(id: number) {
   return useWorkspaceQuery<Items<GitOpsWorkspaceFile> & { nextCursor: string | null }>(`${WORKSPACES}/${id}/files`)

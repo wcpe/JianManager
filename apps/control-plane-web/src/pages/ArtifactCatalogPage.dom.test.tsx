@@ -175,7 +175,7 @@ describe('服务端制品版本', () => {
     const typeSelect = dialog.getByRole('combobox', { name: '类型' })
     await user.click(typeSelect)
     expect(await screen.findAllByRole('option')).toHaveLength(2)
-    await user.click(screen.getByRole('option', { name: type }))
+    await user.click(screen.getByRole('option', { name: type === 'plugin' ? '插件' : '核心' }))
     await user.type(dialog.getByLabelText('名称（可选）'), 'Synthetic')
     await user.upload(dialog.getByLabelText('文件'), new File([`jar-${type}`], 'synthetic.jar'))
     await user.click(dialog.getByRole('button', { name: '导入制品' }))

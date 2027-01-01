@@ -18,11 +18,13 @@
  */
 import { useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Coffee, Cpu, Package, SearchX, Trash2, Upload } from 'lucide-react'
+import { Box, ClipboardCheck, Coffee, Cpu, FileArchive, Package, Puzzle, Search, SearchX, Trash2, Upload } from 'lucide-react'
 import { Panel } from '@jianmanager/ui/components/panel'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@jianmanager/ui/components/tabs'
+import { PaginationBar } from '@jianmanager/ui/components/pagination'
 import { Progress } from '@jianmanager/ui/components/progress'
 import { Checkbox } from '@jianmanager/ui/components/checkbox'
-import { NativeSelect } from '@jianmanager/ui/components/native-select'
+import { NativeSelect, NativeSelectOption } from '@jianmanager/ui/components/native-select'
 import { PageHeader, PageShell } from '@jianmanager/ui/components/layout'
 import { EmptyState } from '@jianmanager/ui/components/empty-state'
 import { Button } from '@jianmanager/ui/components/button'
@@ -317,8 +319,11 @@ export function RuntimeAssetsInstancePickerView({
  * （插槽实现自带），本视图不持有。
  */
 export interface RuntimeAssetsPageViewProps {
+  tab?: 'files' | 'reconcile' | 'runtimes'
+  onTabChange?: (tab: string) => void
   /** 按权限注入服务端版本目录入口。 */
   catalogLink?: ReactNode
+  renderVersions?: (asset: AssetInfo) => ReactNode
   /** 聚合载荷（容器注入 `useRuntimeAssetsOverview().data`）；未拿到时为 undefined。 */
   overview?: RuntimeAssetsOverviewView
   /** 首次取数中：渲染加载文案（与原页一致，此时不渲染页壳）。 */
@@ -358,7 +363,10 @@ export interface RuntimeAssetsPageViewProps {
  * 删除受引用项由后端拒绝并指出占用方（045 引用保护），视图只负责把原因呈现为提示。
  */
 export function RuntimeAssetsPageView({
+  tab,
+  onTabChange,
   catalogLink,
+  renderVersions,
   overview,
   isLoading,
   isError,
@@ -378,6 +386,7 @@ export function RuntimeAssetsPageView({
 }: RuntimeAssetsPageViewProps) {
   const { t } = useTranslation()
 
+  const [importOpen, setImportOpen] = useState(false)
   if (isLoading) {
     return <p className="text-muted-foreground">{t('common.loading')}</p>
   }
@@ -391,33 +400,52 @@ export function RuntimeAssetsPageView({
       <PageHeader
         title={t('runtimeAssets.title')}
         description={t('runtimeAssets.subtitle')}
-        actions={catalogLink}
+        className="max-sm:[&>div]:flex-wrap"
+        actions={<>
+          {catalogLink}
+          {(!tab || tab === 'files') && <Button size="sm" onClick={() => setImportOpen(true)}>
+            <Upload />{t('runtimeAssets.import')}
+          </Button>}
+        </>}
       />
-
-      <JDKSection
-        jdks={overview.jdks}
-        summary={overview.jdkSummary}
-        runtimes={overview.runtimes}
-        syncedAt={overview.syncedAt}
-        onRefresh={onRefreshRuntimes}
-        refreshing={refreshing}
-        onDeleteJdk={onDeleteJdk}
-        deletingJdkId={deletingJdkId}
-      />
-      <AssetSection
-        groups={overview.assets}
-        summary={overview.assetSummary}
-        channels={overview.artifactChannels}
-        onDeleteAsset={onDeleteAsset}
-        deletingAssetId={deletingAssetId}
-        onImportAsset={onImportAsset}
-        importing={importing}
-        onBatchDeploy={onBatchDeploy}
-        deploying={deploying}
-        deployResult={deployResult}
-        renderInstancePicker={renderInstancePicker}
-      />
-      {renderReconcileSection({ channels: overview.artifactChannels })}
+      {importOpen && <ImportAssetDialog open onOpenChange={setImportOpen} onImportAsset={onImportAsset} importing={importing} />}
+      <Tabs defaultValue="files" value={tab} onValueChange={onTabChange} className="min-w-0 gap-4">
+        <TabsList variant="line" aria-label={t('runtimeAssets.title')}
+          className="w-full justify-start border-b max-sm:[&>button]:px-1 max-sm:[&>button]:text-xs sm:[&>button]:flex-none sm:[&>button]:px-4">
+          <TabsTrigger value="files"><Package className="max-sm:hidden" />{t('runtimeAssets.filesTab')}</TabsTrigger>
+          <TabsTrigger value="reconcile"><ClipboardCheck className="max-sm:hidden" />{t('runtimeAssets.reconcileTab')}</TabsTrigger>
+          <TabsTrigger value="runtimes"><Cpu className="max-sm:hidden" />{t('runtimeAssets.jdkRegion')}</TabsTrigger>
+        </TabsList>
+        <TabsContent value="files" className="min-w-0">
+          <AssetSection
+            groups={overview.assets}
+            renderVersions={renderVersions}
+            summary={overview.assetSummary}
+            channels={overview.artifactChannels}
+            onDeleteAsset={onDeleteAsset}
+            deletingAssetId={deletingAssetId}
+            onBatchDeploy={onBatchDeploy}
+            deploying={deploying}
+            deployResult={deployResult}
+            renderInstancePicker={renderInstancePicker}
+          />
+        </TabsContent>
+        <TabsContent value="reconcile" className="min-w-0">
+          {renderReconcileSection({ channels: overview.artifactChannels })}
+        </TabsContent>
+        <TabsContent value="runtimes" className="min-w-0">
+          <JDKSection
+            jdks={overview.jdks}
+            summary={overview.jdkSummary}
+            runtimes={overview.runtimes}
+            syncedAt={overview.syncedAt}
+            onRefresh={onRefreshRuntimes}
+            refreshing={refreshing}
+            onDeleteJdk={onDeleteJdk}
+            deletingJdkId={deletingJdkId}
+          />
+        </TabsContent>
+      </Tabs>
     </PageShell>
   )
 }
@@ -463,25 +491,13 @@ function JDKSection({
   return (
     <section className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <Cpu className="size-4 text-muted-foreground" />
-          <h2 className="text-base font-semibold">{t('runtimeAssets.jdkRegion')}</h2>
-        </div>
-        <div className="flex items-center gap-2">
-          <span className="text-xs text-muted-foreground">
-            {syncedAt
-              ? t('runtimeAssets.lastSync', { time: formatRelativeTime(syncedAt) })
-              : t('runtimeAssets.neverSynced')}
-          </span>
-          <RefreshButton
-            variant="outline"
-            pending={refreshing}
-            onClick={onRefresh}
-            label={t('runtimeAssets.refresh')}
-          />
-        </div>
+        <span className="text-xs text-muted-foreground">
+          {syncedAt
+            ? t('runtimeAssets.lastSync', { time: formatRelativeTime(syncedAt) })
+            : t('runtimeAssets.neverSynced')}
+        </span>
+        <RefreshButton variant="outline" pending={refreshing} onClick={onRefresh} label={t('runtimeAssets.refresh')} />
       </div>
-
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
         <StatCard label={t('runtimeAssets.nodeCount')} value={summary.nodeCount} />
         <StatCard label={t('runtimeAssets.jdkCount')} value={summary.jdkCount} />
@@ -679,18 +695,18 @@ function JDKCard({
 
 function AssetSection({
   groups,
+  renderVersions,
   summary,
   channels,
   onDeleteAsset,
   deletingAssetId,
-  onImportAsset,
-  importing,
   onBatchDeploy,
   deploying,
   deployResult,
   renderInstancePicker,
 }: {
   groups: AssetTypeGroup[]
+  renderVersions?: RuntimeAssetsPageViewProps['renderVersions']
   channels: RuntimeAssetsChannelRefView[]
   summary: {
     assetCount: number
@@ -703,8 +719,6 @@ function AssetSection({
   }
   onDeleteAsset: (args: RuntimeAssetDeleteArgs) => void
   deletingAssetId: number | null
-  onImportAsset: (args: RuntimeAssetImportArgs) => Promise<boolean>
-  importing: boolean
   onBatchDeploy: (args: RuntimeAssetBatchDeployArgs) => void
   deploying: boolean
   deployResult: PluginBatchDeployResultView | null
@@ -712,141 +726,129 @@ function AssetSection({
 }) {
   const { t } = useTranslation()
   // 筛选是纯本地过滤（不触发取数），故草稿留视图内；搜索词不进查询键。
-  const [filter, setFilter] = useState<AssetFilter>(DEFAULT_ASSET_FILTER)
-  const [importOpen, setImportOpen] = useState(false)
-  const filtered = filterAssetGroups(groups, filter)
+  const [filter, setFilterValue] = useState<AssetFilter>(DEFAULT_ASSET_FILTER)
+  const [page, setPage] = useState(1)
+  function setFilter(next: AssetFilter) {
+    setFilterValue(next)
+    setPage(1)
+  }
+  const [selection, setSelection] = useState<number | null>(null)
+  const selected = selection === null ? undefined : groups.flatMap(g => g.items).find(a => a.id === selection)
+  const filtered = filterAssetGroups(groups, filter).flatMap(g => g.items)
+  const pageSize = 20
+  const pages = Math.max(1, Math.ceil(filtered.length / pageSize))
+  const active = Math.min(page, pages)
+  const visible = filtered.slice((active - 1) * pageSize, active * pageSize)
+  const hasClient = visible.some(a => a.type === 'client-file')
+  const narrowed = !!filter.search || !!filter.storage || filter.type !== 'all' || filter.onlyReferenced
   const pluginAssets = groups.find((g) => g.type === 'plugin')?.items ?? []
 
   return (
-    <section className="space-y-3">
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <Package className="size-4 text-muted-foreground" />
-          <h2 className="text-base font-semibold">{t('runtimeAssets.assetRegion')}</h2>
-        </div>
-        <Button variant="outline" size="sm" onClick={() => setImportOpen(true)}>
-          <Upload className="size-4" />
-          {t('runtimeAssets.import')}
-        </Button>
-      </div>
-      {importOpen && (
-        <ImportAssetDialog
-          open={importOpen}
-          onOpenChange={setImportOpen}
-          onImportAsset={onImportAsset}
-          importing={importing}
-        />
+    <section className="min-w-0 space-y-3">
+      {selected && (
+        <Dialog open onOpenChange={(open) => { if (!open) setSelection(null) }}>
+          <DialogContent className={scrollableDialogContentClass}>
+            <DialogHeader>
+              <DialogTitle className="break-all">{selected.name || selected.filename}</DialogTitle>
+              <DialogDescription>{t('artifactCatalog.ops.library')} · #{selected.id} · {t(`runtimeAssets.assetTypes.${selected.type}`)}</DialogDescription>
+            </DialogHeader>
+            <ScrollableDialogBody>
+              <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-3 text-sm [&_dt]:text-muted-foreground [&_dd]:break-all">
+                <dt>{t('artifactCatalog.ops.sourceFile')}</dt><dd>{selected.filename}</dd>
+                <dt>{t('runtimeAssets.version')}</dt><dd>{selected.version || '—'}</dd>
+                <dt>{t('runtimeAssets.size')}</dt><dd>{formatFileSize(selected.size)}</dd>
+                <dt>{t('runtimeAssets.refs')}</dt><dd>{selected.refCount}</dd>
+                <dt>SHA-256</dt><dd className="select-all font-mono text-xs">{selected.sha256 || '—'}</dd>
+              </dl>
+            </ScrollableDialogBody>
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setSelection(null)}>{t('common.close')}</Button>
+              {(selected.type === 'core' || selected.type === 'plugin') && renderVersions?.(selected)}
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
       )}
-
-      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-        <StatCard label={t('runtimeAssets.assetCount')} value={summary.assetCount} />
-        <StatCard label={t('runtimeAssets.totalSize')} value={formatFileSize(summary.totalSize)} accent />
-        <StatCard label={t('runtimeAssets.referencedAssets')} value={summary.referencedCount} />
-        <StatCard
-          label={t('runtimeAssets.hotCold')}
-          value={
-            <span className="text-sm">
-              {summary.hotCount}
-              <span className="text-muted-foreground"> / {summary.archivedCount + summary.externalCount}</span>
-            </span>
-          }
-        />
-      </div>
-
-      {/* 筛选：类型 + 仅被引用 + 搜索（按实例/类型筛选的「类型」维度 + 内容搜索）。 */}
-      <div className="flex flex-wrap items-center gap-2">
-        <div className="flex flex-wrap gap-1">
-          {ASSET_TYPES.map((ty) => (
-            // 类型筛选 chips：实心/浅底两态是自绘配色，故取 invisible + auto 保留原视觉。
-            <Button
-              key={ty}
-              type="button"
-              variant="invisible"
-              size="auto"
-              onClick={() => setFilter((f) => ({ ...f, type: ty }))}
-              className={cn(
-                'rounded px-2 py-0.5 text-xs font-normal transition-colors',
-                filter.type === ty
-                  ? 'bg-primary text-primary-foreground'
-                  : 'bg-muted text-muted-foreground hover:bg-accent',
-              )}
-            >
-              {ty === 'all' ? t('runtimeAssets.typeAll') : ty}
-            </Button>
+      <Panel bodyClassName="p-0" footer={pages > 1 && (
+        <PaginationBar page={active} totalPages={pages} onChange={setPage} total={filtered.length}
+          totalLabel={t('artifactCatalog.total', { count: filtered.length })} className="flex-wrap"
+          prevLabel={t('common.prevPage')} nextLabel={t('common.nextPage')} />
+      )}>
+        <dl className="grid grid-cols-2 gap-y-3 border-b bg-muted/20 py-3 sm:grid-cols-4 sm:divide-x">
+          {[
+            [t('runtimeAssets.assetCount'), summary.assetCount],
+            [t('runtimeAssets.totalSize'), formatFileSize(summary.totalSize)],
+            [t('runtimeAssets.referencedAssets'), summary.referencedCount],
+            [t('runtimeAssets.hotCold'), `${summary.hotCount} / ${summary.archivedCount + summary.externalCount}`],
+          ].map(([label, value]) => (
+            <div key={label} className="px-4">
+              <dt className="text-xs text-muted-foreground">{label}</dt>
+              <dd className="mt-1 text-lg font-semibold tracking-tight tabular-nums">{value}</dd>
+            </div>
           ))}
+        </dl>
+        <div className="space-y-3 border-b p-3 sm:p-4">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative min-w-0 flex-1 basis-56 max-sm:basis-full">
+              <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
+              <Input type="search" value={filter.search} onChange={(e) => setFilter({ ...filter, search: e.target.value })}
+                placeholder={t('runtimeAssets.searchPlaceholder')} aria-label={t('runtimeAssets.searchPlaceholder')}
+                className="h-8 w-full pl-9 text-sm" />
+            </div>
+            <NativeSelect size="sm" aria-label={t('artifactCatalog.ops.storageFilter')} value={filter.storage ?? ''}
+              onChange={e => setFilter({ ...filter, storage: (e.target.value || undefined) as AssetFilter['storage'] })}>
+              <NativeSelectOption value="">{t('artifactCatalog.ops.allStorage')}</NativeSelectOption>
+              <NativeSelectOption value="hot">{t('runtimeAssets.storageHot')}</NativeSelectOption>
+              <NativeSelectOption value="archived">{t('runtimeAssets.storageArchived')}</NativeSelectOption>
+              <NativeSelectOption value="external">{t('runtimeAssets.storageExternal')}</NativeSelectOption>
+              <NativeSelectOption value="lost">{t('runtimeAssets.storageLost')}</NativeSelectOption>
+            </NativeSelect>
+            <label className="flex cursor-pointer items-center gap-1.5 px-1 text-xs text-muted-foreground">
+              <Checkbox checked={filter.onlyReferenced}
+                onCheckedChange={(v) => setFilter({ ...filter, onlyReferenced: v === true })} />
+              {t('runtimeAssets.onlyReferenced')}
+            </label>
+            <Button size="sm" variant="ghost" disabled={!narrowed} onClick={() => setFilter(DEFAULT_ASSET_FILTER)}>{t('common.reset')}</Button>
+          </div>
+          <div className="flex flex-wrap gap-1" role="group" aria-label={t('artifactCatalog.type')}>
+            {ASSET_TYPES.map(ty => (
+              <Button key={ty} type="button" variant={filter.type === ty ? 'secondary' : 'ghost'} size="xs"
+                className={cn(filter.type === ty ? 'bg-primary/10 text-primary hover:bg-primary/15' : 'text-muted-foreground')}
+                aria-pressed={filter.type === ty} value={ty} onClick={() => setFilter({ ...filter, type: ty })}>
+                {ty === 'all' ? t('runtimeAssets.typeAll') : t(`runtimeAssets.assetTypes.${ty}`)}
+              </Button>
+            ))}
+            {narrowed && <span className="ml-auto self-center text-xs text-muted-foreground tabular-nums">
+              {t('artifactCatalog.ops.files', { shown: filtered.length, total: summary.assetCount })}
+            </span>}
+          </div>
         </div>
-        <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
-          <Checkbox
-            checked={filter.onlyReferenced}
-            onCheckedChange={(v) => setFilter((f) => ({ ...f, onlyReferenced: v === true }))}
-          />
-          {t('runtimeAssets.onlyReferenced')}
-        </label>
-        <Input
-          value={filter.search}
-          onChange={(e) => setFilter((f) => ({ ...f, search: e.target.value }))}
-          placeholder={t('runtimeAssets.searchPlaceholder')}
-          className="h-8 w-48 text-xs"
-        />
-      </div>
-
-      {filtered.length === 0 ? (
-        <Panel>
-          {/* 区分「库为空」与「筛选无命中」：后者用 SearchX 提示与筛选条件相关。 */}
-          {summary.assetCount === 0 ? (
-            <EmptyState icon={<Package />} title={t('runtimeAssets.assetEmpty')} />
-          ) : (
-            <EmptyState icon={<SearchX />} title={t('runtimeAssets.noMatch')} />
-          )}
-        </Panel>
-      ) : (
-        filtered.map((g) => (
-          <Panel
-            key={g.type}
-            title={
-              <span className="flex items-center gap-2">
-                <span className="font-mono text-foreground">{g.type}</span>
-                <span className="font-normal text-muted-foreground">
-                  {g.items.length} · {formatFileSize(g.totalSize)}
-                </span>
-              </span>
-            }
-            bodyClassName="p-0"
-          >
-            <Table className="text-xs">
-              <TableHeader className="bg-muted/40">
-                <TableRow>
-                  <TableHead>{t('runtimeAssets.name')}</TableHead>
-                  <TableHead>{t('runtimeAssets.version')}</TableHead>
-                  <TableHead>{t('runtimeAssets.sha256')}</TableHead>
-                  <TableHead className="text-right">{t('runtimeAssets.size')}</TableHead>
-                  <TableHead className="text-center">{t('runtimeAssets.storage')}</TableHead>
-                  {g.type === 'client-file' && <TableHead>{t('runtimeAssets.storageLocation')}</TableHead>}
-                  {g.type === 'client-file' && <TableHead className="text-center">{t('runtimeAssets.reconcileState')}</TableHead>}
-                  <TableHead className="text-center">{t('runtimeAssets.refs')}</TableHead>
-                  <TableHead className="text-right">{t('common.actions')}</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {g.items.map((a) => (
-                  <AssetRow
-                    key={a.id}
-                    asset={a}
-                    pluginAssets={pluginAssets}
-                    channels={channels}
-                    onDeleteAsset={onDeleteAsset}
-                    deleting={deletingAssetId === a.id}
-                    onBatchDeploy={onBatchDeploy}
-                    deploying={deploying}
-                    deployResult={deployResult}
-                    renderInstancePicker={renderInstancePicker}
-                  />
-                ))}
-              </TableBody>
-            </Table>
-          </Panel>
-        ))
-      )}
+        {!filtered.length ? (
+          <EmptyState icon={narrowed ? <SearchX /> : <Package />} title={t(narrowed ? 'runtimeAssets.noMatch' : 'runtimeAssets.assetEmpty')} />
+        ) : (
+          <Table appearance="refined" aria-label={t('runtimeAssets.filesTab')} className="max-lg:block">
+            <TableHeader className="max-lg:sr-only">
+              <TableRow>
+                <TableHead>{t('runtimeAssets.name')}</TableHead>
+                <TableHead>{t('runtimeAssets.version')}</TableHead>
+                <TableHead>{t('runtimeAssets.sha256')}</TableHead>
+                <TableHead className="text-right">{t('runtimeAssets.size')}</TableHead>
+                <TableHead className="text-center">{t('runtimeAssets.storage')}</TableHead>
+                {hasClient && <TableHead>{t('runtimeAssets.storageLocation')}</TableHead>}
+                {hasClient && <TableHead className="text-center">{t('runtimeAssets.reconcileState')}</TableHead>}
+                <TableHead className="text-center">{t('runtimeAssets.refs')}</TableHead>
+                <TableHead className="text-right">{t('common.actions')}</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody className="max-lg:block">
+              {visible.map(asset => (
+                <AssetRow key={asset.id} asset={asset} showClientColumns={hasClient} onInspect={() => setSelection(asset.id)}
+                  pluginAssets={pluginAssets} channels={channels} onDeleteAsset={onDeleteAsset} deleting={deletingAssetId === asset.id}
+                  onBatchDeploy={onBatchDeploy} deploying={deploying} deployResult={deployResult} renderInstancePicker={renderInstancePicker} />
+              ))}
+            </TableBody>
+          </Table>
+        )}
+      </Panel>
     </section>
   )
 }
@@ -916,7 +918,7 @@ export function ImportAssetDialog({
               className="w-full"
             >
               {types.map((ty) => (
-                <option key={ty} value={ty}>{ty}</option>
+                <option key={ty} value={ty}>{t(`runtimeAssets.assetTypes.${ty}`)}</option>
               ))}
             </NativeSelect>
           </label>
@@ -969,6 +971,8 @@ export function ImportAssetDialog({
 
 function AssetRow({
   asset,
+  showClientColumns,
+  onInspect,
   pluginAssets,
   channels,
   onDeleteAsset,
@@ -979,6 +983,8 @@ function AssetRow({
   renderInstancePicker,
 }: {
   asset: AssetInfo
+  showClientColumns: boolean
+  onInspect: () => void
   pluginAssets: AssetInfo[]
   channels: RuntimeAssetsChannelRefView[]
   onDeleteAsset: (args: RuntimeAssetDeleteArgs) => void
@@ -1016,18 +1022,28 @@ function AssetRow({
     ? [asset.filename, metadata.path, metadata.codec].filter(Boolean).join(' · ')
     : ''
 
+  const Icon = asset.type === 'plugin' ? Puzzle : asset.type === 'core' ? Box : FileArchive
   return (
-    <TableRow>
-      <TableCell>
-        <div>{asset.name || asset.filename || '—'}</div>
-        {clientFileInfo && <div className="mt-0.5 max-w-64 truncate text-[11px] text-muted-foreground" title={clientFileInfo}>{clientFileInfo}</div>}
+    <TableRow className="max-lg:grid max-lg:grid-cols-[minmax(0,1fr)_auto] max-lg:items-center max-lg:gap-2 max-lg:border-b max-lg:p-3 max-lg:last:border-0 max-lg:[&>td]:border-0 max-lg:[&>td]:p-0">
+      <TableCell className="min-w-0 whitespace-normal max-lg:col-span-2 lg:max-w-52">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <span className="inline-flex size-8 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary"><Icon className="size-4" /></span>
+          <div className="min-w-0">
+            <button type="button" onClick={onInspect} title={t('artifactCatalog.ops.inspect')}
+              className="cursor-pointer text-left font-medium break-all underline-offset-4 hover:text-primary hover:underline focus-visible:underline">
+              {asset.name || asset.filename || '—'}
+            </button>
+            <div className="text-xs text-muted-foreground">{t(`runtimeAssets.assetTypes.${asset.type}`)} · #{asset.id}</div>
+          </div>
+        </div>
+        {clientFileInfo && <div className="mt-1 max-w-64 truncate text-xs text-muted-foreground" title={clientFileInfo}>{clientFileInfo}</div>}
       </TableCell>
-      <TableCell className="text-muted-foreground">{asset.version || '—'}</TableCell>
-      <TableCell className="font-mono text-[11px] text-muted-foreground" title={asset.sha256}>
+      <TableCell className="min-w-0 text-xs break-all whitespace-normal text-muted-foreground lg:max-w-36">{asset.version || '—'}</TableCell>
+      <TableCell className="select-all font-mono text-xs text-muted-foreground" title={asset.sha256}>
         {shortSha(asset.sha256)}
       </TableCell>
-      <TableCell className="text-right tabular-nums">{formatFileSize(asset.size)}</TableCell>
-      <TableCell className="text-center">
+      <TableCell className="text-xs tabular-nums lg:text-right">{formatFileSize(asset.size)}</TableCell>
+      <TableCell className="text-center max-lg:text-right">
         <span
           className={cn(
             'rounded px-1.5 py-0.5 text-[10px]',
@@ -1041,9 +1057,10 @@ function AssetRow({
           {storageLabel}
         </span>
       </TableCell>
-      {asset.type === 'client-file' && <TableCell>{storageLocation}</TableCell>}
-      {asset.type === 'client-file' && (
-        <TableCell className="text-center">
+      {showClientColumns && <TableCell className="min-w-0 text-xs break-all whitespace-normal text-muted-foreground lg:max-w-36">{storageLocation}</TableCell>}
+      {showClientColumns && (
+        <TableCell className="text-center max-lg:text-right">
+          {asset.type !== 'client-file' ? <span className="text-muted-foreground">—</span> : (
           <span
             className={cn(
               'rounded px-1.5 py-0.5 text-[10px]',
@@ -1055,9 +1072,11 @@ function AssetRow({
           >
             {asset.storageState === 'lost' ? t('runtimeAssets.reconcileLost') : t('runtimeAssets.reconcileOk')}
           </span>
+          )}
         </TableCell>
       )}
-      <TableCell className="text-center">
+      <TableCell className="lg:text-center">
+        <span className="mr-1 text-xs text-muted-foreground lg:hidden">{t('runtimeAssets.refs')}</span>
         <span
           className={cn(
             'inline-flex min-w-6 justify-center rounded px-1.5 py-0.5 font-mono text-[11px]',
@@ -1141,11 +1160,16 @@ function PluginBatchDeployDialog({
   const [selectedAssetIds, setSelectedAssetIds] = useState<number[]>([initialAsset.id])
   const [selectedInstanceIds, setSelectedInstanceIds] = useState<number[]>([])
   const [confirmOpen, setConfirmOpen] = useState(false)
+  const [submitted, setSubmitted] = useState(false)
 
   const toggleAsset = (id: number, checked: boolean) => {
+    setSubmitted(false)
+    setConfirmOpen(false)
     setSelectedAssetIds((ids) => (checked ? [...new Set([...ids, id])] : ids.filter((item) => item !== id)))
   }
   const toggleInstance = (id: number, checked: boolean) => {
+    setSubmitted(false)
+    setConfirmOpen(false)
     setSelectedInstanceIds((ids) => (checked ? [...new Set([...ids, id])] : ids.filter((item) => item !== id)))
   }
   const submit = () => {
@@ -1153,6 +1177,7 @@ function PluginBatchDeployDialog({
     setConfirmOpen(true)
   }
   const confirmDeploy = () => {
+    setSubmitted(true)
     onBatchDeploy({ assetIds: selectedAssetIds, target: { ids: selectedInstanceIds } })
     setConfirmOpen(false)
   }
@@ -1215,7 +1240,8 @@ function PluginBatchDeployDialog({
               </p>
             </div>
           )}
-          {deployResult && <PluginBatchDeployResultPanel result={deployResult} />}
+          <p className="text-xs text-muted-foreground md:col-span-2">{t('artifactCatalog.ops.cacheHint')}</p>
+          {submitted && !deploying && deployResult && <PluginBatchDeployResultPanel result={deployResult} />}
         </ScrollableDialogBody>
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)}>
@@ -1241,13 +1267,16 @@ function PluginBatchDeployDialog({
 function PluginBatchDeployResultPanel({ result }: { result: PluginBatchDeployResultView }) {
   const { t } = useTranslation()
   return (
-    <div role="status" className="rounded border border-status-success/30 bg-status-success/10 p-3 text-xs md:col-span-2">
-      <div className="font-medium text-status-success">
+    <div role="status" className={cn('rounded border p-3 text-xs md:col-span-2',
+      result.failed ? 'border-status-danger/30 bg-status-danger/10 text-danger-ink'
+        : result.skipped ? 'border-status-warning/30 bg-status-warning/10 text-warning-ink'
+          : 'border-status-success/30 bg-status-success/10 text-success-ink')}>
+      <div className="font-medium">
         {t('plugins.batchDeploy.result', { success: result.success, skipped: result.skipped, failed: result.failed })}
       </div>
       <div className="mt-1 text-muted-foreground">
         {result.results.map((item) => (
-          <span key={item.id} className="mr-3 inline-block">
+          <span key={item.id} className="mr-3 inline-block max-w-full break-all">
             {item.name}: {item.error || item.reason || t('plugins.batchDeploy.ok')}
           </span>
         ))}

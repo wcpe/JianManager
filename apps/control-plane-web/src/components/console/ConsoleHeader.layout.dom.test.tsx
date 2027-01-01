@@ -53,6 +53,7 @@ describe('ConsoleHeader 布局', () => {
     expect(within(workspaces).getAllByRole('button').map((b) => b.textContent)).toEqual([
       '服务器运维',
       '观测与自动化',
+      'GitOps',
       '运营与分发',
       '平台管理',
     ])

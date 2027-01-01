@@ -1,3 +1,5 @@
+import { consoleTitleKey } from './page-title'
+
 /** 
  * 路由 → 面包屑轨迹（统一页头/面包屑）。
  *
@@ -116,6 +118,12 @@ export function breadcrumbTrail(pathname: string): Crumb[] {
   const first = segs[0]
   // segs 非空（上面已判）故首段恒存在；判空只为收窄类型，顺带沿用「未知首段 → 空数组」的约定。
   if (first === undefined) return []
+  if (first === 'gitops') {
+    const domain = { labelKey: 'nav.workspaceGitOps' }
+    if (!segs[1]) return [domain]
+    const page = { labelKey: consoleTitleKey(pathname) }
+    return [domain, segs[2] ? { ...page, to: `/gitops/${segs[1]}` } : page]
+  }
   if (first === 'networks') {
     const pageKey = segs[1] === 'topology' ? 'nav.networkTopology' : 'nav.groupManagement'
     return [{ labelKey: 'nav.groupNetwork' }, { labelKey: pageKey }]

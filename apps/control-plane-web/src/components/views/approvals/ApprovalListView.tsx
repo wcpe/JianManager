@@ -1,4 +1,5 @@
 import { useTranslation } from 'react-i18next'
+import { DeliveryApproval } from './DeliveryApproval'
 import { Badge } from '@jianmanager/ui/components/badge'
 import { Button } from '@jianmanager/ui/components/button'
 import { EmptyState } from '@jianmanager/ui/components/empty-state'
@@ -32,6 +33,7 @@ export interface ApprovalListViewProps {
   onReject: (t: ApprovalTicketInfo) => void
   /** 无决策权限时隐藏按钮（后端仍有一道关，这里只是不显示会失败的入口）。 */
   canDecide?: boolean
+  viewerId?: number | null
   /** 仅在本人申请列表传入，仍由服务端检查申请人和有效期。 */
   onWithdraw?: (t: ApprovalTicketInfo) => void
 }
@@ -44,6 +46,7 @@ export function ApprovalListView({
   onApprove,
   onReject,
   canDecide = true,
+  viewerId,
   onWithdraw,
 }: ApprovalListViewProps) {
   const { t } = useTranslation()
@@ -88,8 +91,9 @@ export function ApprovalListView({
               onToggleExpand={onToggleExpand}
               onApprove={onApprove}
               onReject={onReject}
-              canDecide={canDecide}
-                onWithdraw={onWithdraw}
+              canDecide={canDecide && (row.action !== 'gitops.delivery.apply'
+                || (viewerId != null && viewerId !== row.applicantUserId))}
+              onWithdraw={onWithdraw}
               t={t}
             />
           )
@@ -215,13 +219,14 @@ function ApprovalDetail({ row }: { row: ApprovalTicketInfo }) {
           {row.status === 'pending' && <p>{t('approvals.mcpWithdraw', { id: row.id })}</p>}
         </div>
       )}
-      {row.payloadFrozen && (
+      <DeliveryApproval row={row} link />
+      {row.action !== 'gitops.delivery.apply' && row.payloadFrozen && (
         <div>
           <div className="mb-1 font-medium">{t('approvals.payload')}</div>
           <pre className="max-h-48 overflow-auto rounded bg-background p-2 text-xs">{row.payloadFrozen}</pre>
         </div>
       )}
-      {hasEvidence(row.evidence) ? (
+      {row.action !== 'gitops.delivery.apply' && hasEvidence(row.evidence) ? (
         <div>
           <div className="mb-1 font-medium">{t('approvals.evidence')}</div>
           <pre className="max-h-48 overflow-auto rounded bg-background p-2 text-xs">{row.evidence}</pre>

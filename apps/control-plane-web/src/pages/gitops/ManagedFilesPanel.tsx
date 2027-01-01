@@ -1,3 +1,6 @@
+import { InstancePicker } from '@/components/instances/InstancePicker'
+import { Link, useNavigate, useSearchParams } from 'react-router'
+import { useReleaseAction, type Manifest } from '@/api/gitOpsReleases'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { FileCheck2, RefreshCw } from 'lucide-react'
@@ -25,19 +28,38 @@ export default function ManagedFilesPanel({ batchId, instanceId }: ManagedFilesP
   const canWrite = usePermissionsStore(s => s.hasPerm('workspace.write') && s.hasPerm('instance.write'))
   const batchQuery = useImportPreview(batchId ?? null)
   const batch = batchQuery.data
-  const [draftInstance, setDraftInstance] = useState(instanceId ? String(instanceId) : '')
+  const [params, update] = useSearchParams()
+  const draftInstance = params.get('instanceId') ?? (instanceId ? String(instanceId) : '')
+  const [keyword, filter] = useState('')
+  const navigate = useNavigate()
+  const canPublish = usePermissionsStore(s => s.hasPerm('release.read') && s.hasPerm('release.write'))
+  const create = useReleaseAction<Manifest>()
+  const [building, setBuilding] = useState(false)
+  function setDraftInstance(value: string) {
+    const query = new URLSearchParams(params)
+    if (value) query.set('instanceId', value)
+    else query.delete('instanceId')
+    filter('')
+    setBuilding(false)
+    update(query, { replace: true })
+  }
   const [confirming, setConfirming] = useState<ManagedFile | null>(null)
   const [releasing, setReleasing] = useState<ManagedFile | null>(null)
   const id = Number(draftInstance)
-  const validId = /^[1-9]\d{0,9}$/.test(draftInstance) && Number.isSafeInteger(id)
+  const validId = /^[1-9]\d{0,9}$/.test(draftInstance) && id <= 0xffffffff
   const files = useManagedFiles(validId ? id : null)
   const adopt = useAdoptManagedFile()
   const release = useReleaseManagedFile()
-  const error = adopt.error ?? release.error ?? files.error
-  const rows = files.data?.items ?? []
-  const candidates = batch?.entries.filter(entry => entry.instanceId === id && entry.selected && entry.state === 'confirmed' && batch.sourceCommit && entry.sourceHash) ?? []
+  const error = adopt.error ?? release.error ?? files.error ?? batchQuery.error ?? create.error
+  const all = files.isError ? [] : files.data?.items ?? []
+  const rows = all.filter(file => file.path.toLowerCase().includes(keyword.trim().toLowerCase()))
+  const base = all.filter(file => !file.path.startsWith('plugins/'))
+  const first = base[0]
+  const ready = canPublish && !!first && !files.isFetching && base.every(f => f.instanceId === id &&
+    f.environment === first.environment && f.bindingRevision === first.bindingRevision && f.sourceCommit === first.sourceCommit)
+  const candidates = batch?.sourceType === 'plugin_git' ? [] : batch?.entries.filter(entry => entry.instanceId === id && entry.selected && entry.state === 'confirmed' && batch.sourceCommit && entry.sourceHash) ?? []
   const batchCommit = batch?.sourceCommit ?? ''
-  const busy = adopt.isPending || release.isPending
+  const busy = adopt.isPending || release.isPending || create.isPending
 
   return (
     <Panel title={t('gitOpsImport.managedTitle')} icon={<FileCheck2 className="size-4" aria-hidden />} bodyClassName="space-y-3"
@@ -45,17 +67,32 @@ export default function ManagedFilesPanel({ batchId, instanceId }: ManagedFilesP
         <RefreshCw aria-hidden className={files.isFetching ? 'motion-safe:animate-spin' : ''} />{t('common.refresh')}
       </Button>}>
       <div className="flex flex-wrap items-end gap-3">
+        <div className="min-w-40 flex-1 space-y-1.5">
+          <Label htmlFor="managed-picker">{t('gitRelease.findInstance')}</Label>
+          <InstancePicker id="managed-picker" enabled={canReadInstances} value={validId ? id : null} disabled={busy}
+            onChange={value => setDraftInstance(value ? String(value) : '')} placeholder={t('gitRelease.findInstance')} />
+        </div>
         <div className="min-w-32 flex-1 space-y-1.5">
           <Label htmlFor="managed-instance">{t('gitOpsImport.instance')}</Label>
-          <Input id="managed-instance" inputMode="numeric" value={draftInstance} aria-invalid={!!draftInstance && !validId}
+          <Input id="managed-instance" inputMode="numeric" disabled={busy} value={draftInstance} aria-invalid={!!draftInstance && !validId}
             onChange={e => setDraftInstance(e.target.value)} placeholder={t('gitOpsImport.instanceHint')} />
         </div>
         {!canReadInstances && <ImportAlert error="FORBIDDEN" />}
       </div>
       {!canWrite && <p className="text-xs text-muted-foreground">{t('gitOpsImport.managedReadOnly')}</p>}
       {error && <ImportAlert error={managedFileErrorCode(error)} />}
-      {files.isPending && <p role="status" className="text-sm">{t('common.loading')}</p>}
-      {validId && !files.isPending && !rows.length && <EmptyState icon={<FileCheck2 />} title={t('gitOpsImport.managedEmpty')} description={t('gitOpsImport.managedEmptyHint')} />}
+      {!draftInstance && <EmptyState icon={<FileCheck2 />} title={t('gitRelease.chooseInstance')} description={t('gitRelease.chooseInstanceHint')} />}
+      {validId && all.length > 0 && <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-3">
+        <Input placeholder={t('gitRelease.findFiles')} aria-label={t('gitRelease.findFiles')} className="min-w-36 flex-1 sm:max-w-sm"
+          value={keyword} onChange={e => filter(e.target.value)} />
+        <div className="flex flex-wrap items-center gap-2">
+          <Button variant="outline" size="sm" asChild><Link to={'/gitops/drift?instanceId=' + id}>{t('nav.gitDrift')}</Link></Button>
+          {ready && <Button size="sm" disabled={busy} onClick={() => setBuilding(true)}>{t('gitRelease.createManifest')}</Button>}
+        </div>
+      </div>}
+      {validId && files.isPending && <p role="status" className="text-sm">{t('common.loading')}</p>}
+      {validId && files.isSuccess && !all.length && <EmptyState icon={<FileCheck2 />} title={t('gitOpsImport.managedEmpty')} description={t('gitOpsImport.managedEmptyHint')} />}
+      {all.length > 0 && !rows.length && <p className="text-sm text-muted-foreground">{t('gitRelease.empty')}</p>}
       {rows.length > 0 && <ul className="divide-y border-y">
         {rows.map(file => <ManagedRow key={file.id} file={file} canWrite={canWrite} busy={busy} onRelease={setReleasing} />)}
       </ul>}
@@ -74,6 +111,12 @@ export default function ManagedFilesPanel({ batchId, instanceId }: ManagedFilesP
           </ul>
         </div>
       )}
+      {building && ready && first && <DangerConfirm open title={t('gitRelease.createManifest')}
+        description={t('gitRelease.createHint', { count: base.length, id, env: first.environment, commit: first.sourceCommit.slice(0, 12) })}
+        confirmLabel={t('gitRelease.createManifest')} pending={create.isPending} onCancel={() => setBuilding(false)}
+        onConfirm={() => create.mutate({ path: 'manifests', body: {
+          targetIds: [id], environment: first.environment, sourceCommit: first.sourceCommit, expectedRevision: first.bindingRevision,
+        } }, { onSuccess: result => navigate('/gitops/manifests/' + result.id), onSettled: () => setBuilding(false) })} />}
       {confirming && <DangerConfirm open scope="group" title={t('gitOpsImport.adoptConfirmTitle')} description={t('gitOpsImport.adoptConfirmHint', { path: confirming.path })}
         confirmLabel={t('gitOpsImport.adoptConfirm')} pending={adopt.isPending} onCancel={() => setConfirming(null)} onConfirm={() => adopt.mutate({
           instanceId: confirming.instanceId, batchId: confirming.batchId, entryId: confirming.entryId, sourceCommit: confirming.sourceCommit,
@@ -90,7 +133,7 @@ function ManagedRow({ file, canWrite, busy, onRelease }: { file: ManagedFile; ca
     <div className="min-w-0 space-y-1 text-xs text-muted-foreground">
       <code className="block break-all text-sm text-foreground">{file.path}</code>
       <code className="block break-all">{file.repoPath}</code>
-      <p>{t('gitOpsImport.managedSource')} <code>{file.sourceCommit}</code> · <ImportTime value={file.createdAt} /></p>
+      <p className="break-all">{t('gitOpsImport.managedSource')} <code>{file.sourceCommit}</code> · <ImportTime value={file.createdAt} /></p>
       <ImportHash label="SHA-256" value={file.expectedHash} />
     </div>
     {canWrite && <Button size="sm" variant="outline" disabled={busy} onClick={() => onRelease(file)}>{t('gitOpsImport.release')}</Button>}

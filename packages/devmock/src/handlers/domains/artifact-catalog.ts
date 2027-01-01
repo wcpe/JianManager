@@ -71,6 +71,36 @@ function failure(status: number, error: string) {
 }
 
 export const handlers = [
+  // 运行清单独立于磁盘库存，模拟部署不能直接改写本次运行的版本。
+  domainRoute('get', '/instances/:id/plugins/runtime', (info) => {
+    const denied = requirePlatformAdmin(info)
+    if (denied) return denied
+    const instanceId = Number(info.params.id)
+    const instance = db<{ id: number; status: string }>('instances').get(instanceId)
+    if (!instance) return failure(404, 'NOT_FOUND')
+    const available = instanceId === 1 && instance.status === 'RUNNING'
+    return HttpResponse.json({
+      instanceId, available, pid: available ? 101 : 0,
+      plugins: available ? [
+        { name: 'ViaVersion', version: '5.0.1', enabled: true },
+        { name: 'ExampleTools', version: '1.0', enabled: false },
+      ] : [],
+    })
+  }),
+  domainRoute('post', '/artifact-catalog/versions/:id/distribute', async (info) => {
+    const denied = requirePlatformAdmin(info)
+    if (denied) return denied
+    const body = await info.request.json().catch(() => null) as { nodeId?: number } | null
+    if (!body?.nodeId || !Number.isSafeInteger(body.nodeId) || Object.keys(body).length !== 1) return failure(400, 'INVALID_REQUEST')
+    const version = versions.get(Number(info.params.id))
+    const asset = version && getAssets().get(version.assetId)
+    if (!version || !asset) return failure(404, 'ASSET_NOT_FOUND')
+    if (entry(asset, version).state !== 'registered') return failure(422, 'ASSET_UNAVAILABLE')
+    const node = db<{ id: number; status: number; tunnelConnected: boolean }>('nodes').get(body.nodeId)
+    if (!node) return failure(404, 'NODE_NOT_FOUND')
+    if (node.status !== 1 || !node.tunnelConnected) return failure(503, 'NODE_OFFLINE')
+    return HttpResponse.json({ versionId: version.id, nodeId: node.id, sha256: version.sha256, size: asset.size })
+  }),
   domainRoute('get', '/artifact-catalog', (info) => {
     const denied = requirePlatformAdmin(info)
     if (denied) return denied

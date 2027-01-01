@@ -5,7 +5,8 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import { API } from '@jianmanager/devmock/api'
 import { server } from '@jianmanager/devmock/server'
 import { renderWithProviders } from '@/test/render'
-import { loginMockUser } from '@/test/auth'
+import { loginMockUser, loginMockUserAs } from '@/test/auth'
+import { ROLE_PLATFORM_ADMIN } from '@/lib/shared/roles'
 import { usePermissionsStore } from '@/stores/permissions'
 import GitOpsDeliveriesPage from './GitOpsDeliveriesPage'
 
@@ -51,14 +52,17 @@ describe('GitOps 发布看板', () => {
   })
 
   it('展示批次状态、审批入口和目标/步骤/事件详情', async () => {
+    loginMockUserAs(ROLE_PLATFORM_ADMIN)
     renderWithProviders(<GitOpsDeliveriesPage />, { route: '/gitops/deliveries?deliveryId=7' })
     expect(await screen.findByTestId('gitops-delivery-detail')).toBeVisible()
     expect(screen.getByText('manifest-2026-12-24')).toBeVisible()
-    expect(await screen.findByTestId('delivery-approval')).toHaveTextContent('#12')
+    const approval = await screen.findByTestId('delivery-approval')
+    expect(approval).toHaveTextContent('#12')
+    expect(within(approval).getByRole('link')).toHaveAttribute('href', '/approvals?view=mine&ticket=12')
     expect(screen.getByTestId('delivery-pause-reason')).toHaveTextContent('健康指标异常')
     expect(screen.getByText('WORKER_UNAVAILABLE')).toBeVisible()
     expect(screen.getByText('节点离线')).toBeVisible()
-    expect(screen.getByTestId('delivery-events')).toHaveTextContent('健康指标异常')
+    expect(screen.getByTestId('delivery-events')).toHaveTextContent('交付已暂停')
   })
 
   it('暂停后按 retry_failed 或 skip_failed 恢复，并传递明确语义', async () => {
@@ -74,6 +78,35 @@ describe('GitOps 发布看板', () => {
     await waitFor(() => expect(resumeBody).toEqual({ mode: 'retry_failed', idempotencyKey: expect.any(String) }))
     // 已暂停状态不会重复显示暂停按钮；暂停动作由独立状态机分支覆盖，此处验证恢复请求语义。
     expect(pauseBody).toBeUndefined()
+  })
+
+  it('读回尚未生效、多文件都不提供单文件撤管入口', async () => {
+    server.use(
+      http.get(API('/gitops/deliveries/7/targets'), () => HttpResponse.json({ items: [
+        { ...targets[0], state: 'readback_ok', currentStep: '' }, targets[1],
+      ], total: 2 })),
+      http.get(API('/gitops/deliveries/7/steps'), () => HttpResponse.json({ items: [
+        { id: 2, targetId: 2, name: 'activate', state: 'succeeded', attempt: 1, receipt: 'activated:2' },
+      ] })),
+    )
+    renderWithProviders(<GitOpsDeliveriesPage />, { route: '/gitops/deliveries?deliveryId=7' })
+    expect(await screen.findByText(/已核验磁盘内容/)).toBeVisible()
+    await screen.findByText('成功')
+    expect(screen.getByText('已确认生效 1')).toBeVisible()
+    expect(screen.getByText('仅磁盘核验 1')).toBeVisible()
+    expect(screen.queryByRole('button', { name: '撤管预览' })).not.toBeInTheDocument()
+  })
+
+  it('不符合条件的撤管回执只显示受控原因，不允许确认', async () => {
+    server.use(http.post(API('/gitops/reclaims/preview'), () =>
+      HttpResponse.json({ previewId: 'preview-x', manifestId: batch.manifestId, targetId: 32,
+        eligible: false, reason: 'PRIVATE_DETAIL' }, { status: 422 })))
+    const user = userEvent.setup()
+    renderWithProviders(<GitOpsDeliveriesPage />, { route: '/gitops/deliveries?deliveryId=7' })
+    await user.click(await screen.findByRole('button', { name: '撤管预览' }))
+    expect(await screen.findByRole('dialog')).toHaveTextContent('目标不满足撤管条件')
+    expect(screen.queryByText('PRIVATE_DETAIL')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '确认撤管' })).not.toBeInTheDocument()
   })
 
   it('撤管先预览再确认，并阻断不可撤管目标', async () => {
@@ -92,7 +125,7 @@ describe('GitOps 发布看板', () => {
     const row = rows.find((candidate) => within(candidate).queryByText('#32'))
     expect(row).toBeDefined()
     const reclaimableRow = row!
-    expect(within(reclaimableRow).getByRole('button', { name: '撤管预览' })).toBeEnabled()
+    expect(await within(reclaimableRow).findByRole('button', { name: '撤管预览' })).toBeEnabled()
     await user.click(within(reclaimableRow).getByRole('button', { name: '撤管预览' }))
     await user.click(screen.getByRole('button', { name: '确认撤管' }))
     await waitFor(() => expect(confirmed).toEqual({ previewId: 'preview-1', confirm: 'confirm', idempotencyKey: expect.any(String) }))

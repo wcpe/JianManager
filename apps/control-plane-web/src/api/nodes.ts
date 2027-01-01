@@ -25,6 +25,7 @@ export interface IssueEnrollTokenRequest {
 
 /** enrollment token 签发响应：含一次性明文 + 两端一键安装命令。 */
 export interface IssuedEnrollToken {
+  workerTLS?: boolean
   /** 明文 token，仅签发时一次性返回、不可二次读取。 */
   token: string
   tokenId: number
@@ -56,6 +57,7 @@ export interface EnrollTokenInfo {
 export function useIssueEnrollToken() {
   const qc = useQueryClient()
   return useMutation({
+    retry: false, gcTime: 0,
     mutationFn: async (req: IssueEnrollTokenRequest) => {
       const { data } = await api.post<IssuedEnrollToken>('/nodes/enroll-token', req)
       return data

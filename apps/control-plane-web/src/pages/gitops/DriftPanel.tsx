@@ -1,3 +1,5 @@
+import { Link, useSearchParams } from 'react-router'
+import { InstancePicker } from '@/components/instances/InstancePicker'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { GitCompareArrows, RefreshCw, ScanSearch } from 'lucide-react'
@@ -47,11 +49,18 @@ function DriftRow({ row, uncertain }: { row: DriftItem; uncertain: boolean }) {
 }
 
 export default function DriftPanel() {
+  const [params, setParams] = useSearchParams()
+  return <DriftResults key={params.toString()} params={params} apply={values => setParams(values)} />
+}
+
+function DriftResults({ params, apply }: { params: URLSearchParams; apply: (next: URLSearchParams) => void }) {
   const { t } = useTranslation()
-  const [instance, setInstance] = useState('')
-  const [environment, setEnvironment] = useState('')
-  const [state, setState] = useState<DriftState | 'all'>('all')
-  const [filters, setFilters] = useState<DriftFilters>({})
+  const selected = STATES.find(s => s === params.get('state'))
+  const [instance, setInstance] = useState(params.get('instanceId') ?? '')
+  const [environment, setEnvironment] = useState(params.get('environment') ?? '')
+  const [state, setState] = useState<DriftState | 'all'>(selected ?? 'all')
+  const filters: DriftFilters = { instanceId: positiveId(params.get('instanceId') ?? '') ?? undefined,
+    environment: params.get('environment') || undefined, state: selected }
   const [cursors, setCursors] = useState<string[]>([])
   const instanceId = positiveId(instance)
   const query = useDriftList({ ...filters, cursor: cursors.at(-1) })
@@ -82,8 +91,16 @@ export default function DriftPanel() {
         if (busy || (instance && !instanceId)) return
         sample.reset()
         setCursors([])
-        setFilters({ instanceId: instanceId ?? undefined, environment: environment.trim() || undefined, state: state === 'all' ? undefined : state })
+        const next = new URLSearchParams()
+        if (instanceId) next.set('instanceId', String(instanceId))
+        if (environment.trim()) next.set('environment', environment.trim())
+        if (state !== 'all') next.set('state', state)
+        apply(next)
       }}>
+        <div className="min-w-40 flex-1 space-y-1.5">
+          <Label htmlFor="drift-picker">{t('gitRelease.findInstance')}</Label>
+          <InstancePicker id="drift-picker" value={instanceId} onChange={value => setInstance(value ? String(value) : '')} allowAll />
+        </div>
         <div className="min-w-32 flex-1 space-y-1.5">
           <Label htmlFor="drift-instance">{t('gitOpsImport.instance')}</Label>
           <Input id="drift-instance" inputMode="numeric" placeholder={t('common.all')} value={instance} onChange={e => setInstance(e.target.value)} aria-invalid={!!instance && !instanceId} />
@@ -103,6 +120,7 @@ export default function DriftPanel() {
           </Select>
         </div>
         <Button type="submit" disabled={busy || (!!instance && !instanceId)}>{t('gitOpsImport.filter')}</Button>
+        {params.size > 0 && <Button type="button" variant="ghost" disabled={busy} onClick={() => apply(new URLSearchParams())}>{t('gitRelease.clear')}</Button>}
       </form>
       <p className="text-xs text-muted-foreground">{t('gitOpsImport.driftHint')}</p>
       {sample.isError && <ImportAlert error={sample.error} />}
@@ -112,7 +130,7 @@ export default function DriftPanel() {
       {[...groups].map(([id, rows]) => (
         <section key={id}>
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-muted/50 px-3 py-2">
-            <h3 className="text-sm font-medium">{t('gitOpsImport.instance')} #{id}</h3>
+            <Link className="text-sm font-medium text-primary hover:underline" to={'/gitops/managed?instanceId=' + id}>{t('gitOpsImport.instance')} #{id}</Link>
             <Button size="sm" variant="outline" disabled={busy} aria-label={t('gitOpsImport.sampleFor', { id })} onClick={() => sample.mutate(id)}>
               <ScanSearch aria-hidden />{t(sample.isPending && sample.variables === id ? 'gitOpsImport.sampling' : 'gitOpsImport.sample')}
             </Button>

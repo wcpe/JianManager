@@ -73,6 +73,15 @@ const POST_FREEZE_NAV_ENTRIES: CollectedEntry[] = [
   { to: '/gitops/source', labelKey: 'nav.gitHubSource', perm: [] },
   { to: '/gitops/workspaces', labelKey: 'nav.gitOpsWorkspace', perm: 'workspace.read' },
   { to: '/gitops/imports', labelKey: 'nav.gitOpsImport', perm: 'workspace.read' },
+  { to: '/gitops/managed', labelKey: 'nav.gitManaged', perm: 'instance.read' },
+  { to: '/gitops/plugins', labelKey: 'nav.gitPlugins', perm: 'instance.read' },
+  { to: '/gitops/drift', labelKey: 'nav.gitDrift', perm: 'instance.read' },
+  { to: '/gitops/guide', labelKey: 'nav.gitGuide', perm: 'release.read' },
+  { to: '/gitops/fleet', labelKey: 'nav.gitFleet', perm: 'release.read' },
+  { to: '/gitops/workbench', labelKey: 'nav.releaseDesk', perm: 'release.read' },
+  { to: '/runtime-assets/versions', labelKey: 'nav.gitCatalog', perm: [] },
+  { to: '/gitops/manifests', labelKey: 'nav.gitManifests', perm: 'release.read' },
+  { to: '/gitops/rollback', labelKey: 'nav.gitRollback', perm: 'release.rollback' },
   { to: '/gitops/deliveries', labelKey: 'nav.gitOpsDeliveries', perm: 'release.read' },
 ]
 /** 冻结后新增的导航目的地路径集合。 */
@@ -251,12 +260,13 @@ function assertPermissionEquivalence(nodes: Set<string>, admin: boolean, label: 
   }
 }
 
-describe('workspace-navigation：四工作区 × 组 × 页面（阶段 5）', () => {
+describe('workspace-navigation：五工作区 × 组 × 页面（阶段 5）', () => {
   it('工作区顺序、分组 key 与逐条页面归位对齐 CSV', () => {
-    expect(WORKSPACES.map((w) => w.key)).toEqual(['ops', 'observability', 'operation', 'platform'])
+    expect(WORKSPACES.map((w) => w.key)).toEqual(['ops', 'observability', 'gitops', 'operation', 'platform'])
     expect(WORKSPACES.map((w) => w.labelKey)).toEqual([
       'nav.workspaceOps',
       'nav.workspaceObservability',
+      'nav.workspaceGitOps',
       'nav.workspaceOperation',
       'nav.workspacePlatform',
     ])
@@ -299,10 +309,6 @@ describe('workspace-navigation：四工作区 × 组 × 页面（阶段 5）', (
               '/tasks',
               '/schedules',
               '/backups',
-              '/gitops/source',
-              '/gitops/workspaces',
-              '/gitops/imports',
-              '/gitops/deliveries',
               '/config-baselines',
               '/config-files',
               '/config-adopt',
@@ -311,6 +317,14 @@ describe('workspace-navigation：四工作区 × 组 × 页面（阶段 5）', (
             ],
           },
           { key: 'obsMessages', labelKey: 'nav.messages', pages: ['/notifications'] },
+        ],
+      },
+      {
+        key: 'gitops',
+        groups: [
+          { key: 'gitSources', labelKey: 'nav.gitSources', pages: ['/gitops/guide', '/gitops/source', '/gitops/workspaces', '/gitops/imports'] },
+          { key: 'gitConfig', labelKey: 'nav.gitConfig', pages: ['/gitops/managed', '/gitops/plugins', '/gitops/drift'] },
+          { key: 'gitRelease', labelKey: 'nav.gitRelease', pages: ['/gitops/fleet', '/gitops/workbench', '/runtime-assets/versions', '/gitops/manifests', '/gitops/deliveries', '/gitops/rollback'] },
         ],
       },
       {
@@ -375,18 +389,37 @@ describe('workspace-navigation：四工作区 × 组 × 页面（阶段 5）', (
     expect(flatWorkspaceItems(new Set(['instance.read', 'workspace.write']), false)).not.toContainEqual(imports)
   })
 
-  it('登记条数对账 CSV：54 条进工作区 + 3 条认证页 = 57；三层结构无 sections', () => {
+  it('GitOps 实例页同时要求两项读取权限，回退和制品目录独立授权', () => {
+    const paths = (...nodes: string[]) => flatWorkspaceItems(new Set(nodes), false).map(item => item.to)
+    for (const path of ['/gitops/drift', '/gitops/plugins', '/gitops/managed']) {
+      expect(paths('workspace.read')).not.toContain(path)
+      expect(paths('instance.read')).not.toContain(path)
+      expect(paths('workspace.read', 'instance.read')).toContain(path)
+    }
+    expect(paths('release.read')).not.toContain('/gitops/manifests')
+    expect(paths('release.read')).toContain('/gitops/deliveries')
+    expect(paths('release.read', 'instance.read')).toContain('/gitops/manifests')
+    expect(paths('release.read')).not.toContain('/gitops/rollback')
+    expect(paths('release.rollback')).toContain('/gitops/rollback')
+    expect(paths('node.read')).not.toContain('/runtime-assets/versions')
+    expect(workspaceOfPath('/gitops/manifests/9')).toBe('gitops')
+    expect(workspaceOfPath('/runtime-assets/versions')).toBe('gitops')
+    expect(workspaceOfPath('/runtime-assets')).toBe('platform')
+  })
+
+  it('63 个工作区入口和 3 个认证页，三层结构无 sections', () => {
     // 三层结构：工作区 → 组 → 页面；组是容器（无自身 to、无二级 sections）
     expect(WORKSPACE_GROUP_LIST.every((g) => g.to === undefined)).toBe(true)
     expect(WORKSPACE_GROUP_LIST.every((g) => g.sections === undefined)).toBe(true)
     expect(WORKSPACE_GROUP_LIST.every((g) => (g.children?.length ?? 0) > 0)).toBe(true)
 
-    // 观测与自动化含冻结后新增的探针托管、配置源、工作区和导入与漂移。
+    // GitOps 独立分组，探针托管留在观测与自动化。
     expect(
       WORKSPACES.map((w) => [w.key, w.groups.length, w.groups.reduce((n, g) => n + (g.children?.length ?? 0), 0)]),
     ).toEqual([
       ['ops', 3, 11],
-      ['observability', 3, 17],
+      ['observability', 3, 13],
+      ['gitops', 3, 13],
       ['operation', 2, 6],
       ['platform', 5, 20],
     ])
@@ -407,8 +440,8 @@ describe('workspace-navigation：四工作区 × 组 × 页面（阶段 5）', (
       '四类路径互不相交且覆盖全部登记项',
     ).toBe(allPaths.length)
 
-    // 57 = 49 导航（40 旧 + 4 自助入口 + 5 冻结后新增） + 5 子路由 + 3 认证页
-    expect(allPaths.length + AUTH_ROUTE_PATHS.length).toBe(57)
+    // 工作区入口与认证页不重复。
+    expect(allPaths.length + AUTH_ROUTE_PATHS.length).toBe(66)
 
     // 组 key 全局唯一（折叠态 / 图标映射按 key 记账）
     const groupKeys = WORKSPACE_GROUP_LIST.map((g) => g.key)
@@ -667,8 +700,11 @@ describe('workspace-navigation：四工作区 × 组 × 页面（阶段 5）', (
 
     // 冻结后新增的页面同样必须归位（否则侧栏高亮与命令面板会指向别的工作区）。
     for (const entry of POST_FREEZE_NAV_ENTRIES) {
-      expect(workspaceOfPath(entry.to), `${entry.to} 的工作区`).toBe('observability')
-      expect(resolveWorkspacePath(entry.to)?.groupKey, `${entry.to} 的分组`).toBe('obsAutomation')
+      const group = entry.to === '/probe/managed' ? 'obsAutomation'
+        : ['/gitops/guide', '/gitops/source', '/gitops/workspaces', '/gitops/imports'].includes(entry.to) ? 'gitSources'
+          : ['/gitops/managed', '/gitops/drift', '/gitops/plugins'].includes(entry.to) ? 'gitConfig' : 'gitRelease'
+      expect(workspaceOfPath(entry.to), `${entry.to} 的工作区`).toBe(group === 'obsAutomation' ? 'observability' : 'gitops')
+      expect(resolveWorkspacePath(entry.to)?.groupKey, `${entry.to} 的分组`).toBe(group)
       expect(resolveWorkspacePath(entry.to)?.pattern, `${entry.to} 命中自身`).toBe(entry.to)
     }
   })
@@ -774,6 +810,7 @@ describe('workspace-navigation：四工作区 × 组 × 页面（阶段 5）', (
     expect(workspacesForRole(ROLE_PLATFORM_ADMIN).map((w) => w.key)).toEqual([
       'ops',
       'observability',
+      'gitops',
       'operation',
       'platform',
     ])

@@ -16,12 +16,16 @@ import { toast } from 'sonner'
 import { renderWithProviders } from '@/test/render'
 import { loginMockUser } from '@/test/auth'
 import { server } from '@jianmanager/devmock/server'
+import { db } from '@jianmanager/devmock/db'
 
 import { MockWebSocket, resetTerminalHarness, wsSockets } from '@/test/xterm-ws-harness'
 import { terminalSessionManager } from '@/lib/console/terminal-session-manager'
 import TerminalPane from './TerminalPane'
 
 beforeEach(() => {
+  // Default seeds are prod. The generic writable-terminal contract is for
+  // test instances; the dedicated production case below asserts read-only.
+  for (const id of [1, 2]) db<{ id: number; tags: string }>('instances').update(id, { tags: '["environment:test","namespace:test"]' })
   resetTerminalHarness()
   vi.stubGlobal('WebSocket', MockWebSocket)
 })
@@ -535,4 +539,14 @@ describe('TerminalPane 活路径接线（名册与提示通道必须注入）', 
 
     await waitFor(() => expect(toast.success).toHaveBeenCalledWith('已复制'))
   })
+})
+
+
+it('正式服终端保留输出，不开放原始命令输入和停机启动快捷方式', async () => {
+  loginMockUser()
+  db<{ id: number; tags: string }>('instances').update(1, { tags: '["environment:prod","namespace:prod"]' })
+  renderWithProviders(<TerminalPane instanceId={1} hideHeader />)
+  await findSocket()
+  expect(await screen.findByTestId('console-command-input')).toBeDisabled()
+  expect(screen.queryByTestId('instance-operate-start-from-terminal')).not.toBeInTheDocument()
 })

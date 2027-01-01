@@ -161,6 +161,9 @@ function HeaderTools() {
             操作不经审批直接生效——必须让使用者一眼知道自己处在这种形态里，
             否则「我在 dev 上试出来的流程」会被误当成生产行为。
             琥珀色实底 + 脉冲圆点，刻意区别于状态 chip 的弱底样式：这是警告不是状态。 */}
+        {systemInfo?.deployment && <Badge className={systemInfo.deployment === 'production' ? 'bg-danger-weak text-danger-ink' : 'bg-muted text-foreground'}>
+          {t('guide.' + systemInfo.deployment)}
+        </Badge>}
         {systemInfo?.devMode ? (
           <Badge
             data-slot="dev-mode-badge"

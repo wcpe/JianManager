@@ -1,5 +1,5 @@
 /**
- * 工作区导航数据层（四工作区 × 组 × 页面）。
+ * 工作区导航数据层（五工作区 × 组 × 页面）。
  *
  * 【这是导航的**唯一真源**】
  * 侧栏（`WorkspaceSidebar`）、移动导航（`MobileConsoleNav`）、命令面板（`CommandPalette`）
@@ -23,6 +23,7 @@
  */
 
 import {
+  Layers3, BookOpen,
   Activity,
   AlertTriangle,
   Archive,
@@ -52,6 +53,9 @@ import {
   MessageSquare,
   Network,
   RefreshCw,
+  RotateCcw,
+  Package,
+  FileCheck2,
   ScrollText,
   Server,
   Settings2,
@@ -70,8 +74,8 @@ import type { NavGroup } from '@/lib/shared/navigation-types'
 // 不必再分头去 navigation-types 取类型。
 export type { NavEntry, NavGroup, NavSection } from '@/lib/shared/navigation-types'
 
-/** 四个工作区的稳定标识（顶栏切换、当前工作区判定、URL 前缀决策共用）。 */
-export type WorkspaceKey = 'ops' | 'observability' | 'operation' | 'platform'
+/** 五个工作区的稳定标识（顶栏切换、当前工作区判定、URL 前缀决策共用）。 */
+export type WorkspaceKey = 'ops' | 'observability' | 'gitops' | 'operation' | 'platform'
 
 /** 一个工作区：一组带标题的分组，分组内部复用现有 {@link NavGroup} 结构（不另造平行类型）。 */
 export interface WorkspaceDef {
@@ -100,7 +104,7 @@ export const SUB_ROUTE_PATTERNS = [
 export const AUTH_ROUTE_PATHS = ['/login', '/setup', '/invite'] as const
 
 /** 
- * 四工作区定义（未裁剪的原始数据）。
+ * 五工作区定义（未裁剪的原始数据）。
  * 顺序即顶栏顺序：服务器运维 → 观测与自动化 → 运营与分发 → 平台管理。
  */
 export const WORKSPACES: WorkspaceDef[] = [
@@ -173,11 +177,6 @@ export const WORKSPACES: WorkspaceDef[] = [
           { to: '/tasks', labelKey: 'nav.tasks', icon: ListChecks, perm: 'task.read' },
           { to: '/schedules', labelKey: 'nav.schedules', icon: FileClock, perm: 'schedule.read' },
           { to: '/backups', labelKey: 'nav.backups', icon: Archive, perm: 'backup.read' },
-          // 空数组表示没有可委派的权限节点，仅平台管理员能通过权限判定。
-          { to: '/gitops/source', labelKey: 'nav.gitHubSource', icon: FolderGit2, perm: [] },
-          { to: '/gitops/workspaces', labelKey: 'nav.gitOpsWorkspace', icon: GitBranch, perm: 'workspace.read' },
-          { to: '/gitops/imports', labelKey: 'nav.gitOpsImport', icon: GitPullRequest, perm: 'workspace.read' },
-          { to: '/gitops/deliveries', labelKey: 'nav.gitOpsDeliveries', icon: CloudUpload, perm: 'release.read' },
           { to: '/config-baselines', labelKey: 'nav.configBaselines', icon: GitCompareArrows, perm: ['file.read', 'instance.read'] },
           // 分层配置：与配置基线同属「配置」语境，但语义是「一条配置跨作用域分层 + 有效值预览」，
           // 基线那边是「集群级模板 + 漂移收敛」。放在同组，运维找配置时不用跨工作区。
@@ -199,6 +198,49 @@ export const WORKSPACES: WorkspaceDef[] = [
         icon: Bell,
         children: [
           { to: '/notifications', labelKey: 'nav.notifications', icon: Bell, perm: 'notification.read' },
+        ],
+      },
+    ],
+  },
+  {
+    key: 'gitops',
+    labelKey: 'nav.workspaceGitOps',
+    icon: GitBranch,
+    groups: [
+      {
+        key: 'gitSources',
+        labelKey: 'nav.gitSources',
+        icon: FolderGit2,
+        children: [
+          { to: '/gitops/guide', labelKey: 'nav.gitGuide', icon: BookOpen, perm: 'release.read', requires: 'instance.read' },
+          { to: '/gitops/source', labelKey: 'nav.gitHubSource', icon: FolderGit2, perm: [] },
+          { to: '/gitops/workspaces', labelKey: 'nav.gitOpsWorkspace', icon: GitBranch, perm: 'workspace.read' },
+          { to: '/gitops/imports', labelKey: 'nav.gitOpsImport', icon: GitPullRequest, perm: 'workspace.read' },
+        ],
+      },
+      {
+        // 旧导入页的实例视图同时要求工作区和实例读取权限。
+        key: 'gitConfig',
+        labelKey: 'nav.gitConfig',
+        icon: Layers,
+        perm: 'workspace.read',
+        children: [
+          { to: '/gitops/managed', labelKey: 'nav.gitManaged', icon: FileCheck2, perm: 'instance.read' },
+          { to: '/gitops/plugins', labelKey: 'nav.gitPlugins', icon: Layers, perm: 'instance.read' },
+          { to: '/gitops/drift', labelKey: 'nav.gitDrift', icon: GitCompareArrows, perm: 'instance.read' },
+        ],
+      },
+      {
+        key: 'gitRelease',
+        labelKey: 'nav.gitRelease',
+        icon: CloudUpload,
+        children: [
+          { to: '/gitops/fleet', labelKey: 'nav.gitFleet', icon: Layers3, perm: 'release.read', requires: 'instance.read' },
+          { to: '/gitops/workbench', labelKey: 'nav.releaseDesk', icon: CloudUpload, perm: 'release.read', requires: 'instance.read' },
+          { to: '/runtime-assets/versions', labelKey: 'nav.gitCatalog', icon: Package, perm: [] },
+          { to: '/gitops/manifests', labelKey: 'nav.gitManifests', icon: ListChecks, perm: 'release.read', requires: 'instance.read' },
+          { to: '/gitops/deliveries', labelKey: 'nav.gitOpsDeliveries', icon: CloudUpload, perm: 'release.read' },
+          { to: '/gitops/rollback', labelKey: 'nav.gitRollback', icon: RotateCcw, perm: 'release.rollback' },
         ],
       },
     ],
@@ -312,6 +354,10 @@ export const WORKSPACE_I18N_KEYS_TO_ADD: string[] = [
   // 工作区名
   'nav.workspaceOps',
   'nav.workspaceObservability',
+  'nav.workspaceGitOps',
+  'nav.gitSources',
+  'nav.gitConfig',
+  'nav.gitRelease',
   'nav.workspaceOperation',
   'nav.workspacePlatform',
   // 新增分组名（其余分组复用既有 nav.* 键）
@@ -351,9 +397,10 @@ function filterGroups(groups: NavGroup[], nodes: Set<string>, admin: boolean): N
       if (permOk(g.perm, nodes, admin)) out.push(g)
       continue
     }
-    const children = (g.children ?? []).filter((c) => permOk(c.perm, nodes, admin))
+    if (!permOk(g.perm, nodes, admin)) continue
+    const children = (g.children ?? []).filter((c) => permOk(c.perm, nodes, admin) && permOk(c.requires, nodes, admin))
     const sections = (g.sections ?? [])
-      .map((s) => ({ ...s, children: s.children.filter((c) => permOk(c.perm, nodes, admin)) }))
+      .map((s) => ({ ...s, children: s.children.filter((c) => permOk(c.perm, nodes, admin) && permOk(c.requires, nodes, admin)) }))
       .filter((s) => s.children.length > 0)
     if (children.length === 0 && sections.length === 0) continue
     out.push({

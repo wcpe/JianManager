@@ -1,8 +1,8 @@
 import { useState } from 'react'
-import { Link } from 'react-router'
+import { Link, useLocation } from 'react-router'
 import { useTranslation } from 'react-i18next'
 import { isAxiosError } from 'axios'
-import { ArrowLeft, Package, RefreshCw, SearchX, Upload } from 'lucide-react'
+import { ArrowLeft, Package, RefreshCw, Search, SearchX, Upload } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@jianmanager/ui/components/button'
 import { EmptyState } from '@jianmanager/ui/components/empty-state'
@@ -50,8 +50,11 @@ function AssetDetails({ entry, onClose }: { entry: CatalogEntry; onClose: () => 
 /** 仅在管理员路由下挂载。筛选分页由目录接口完成，避免载入全量资产与运行时清单。 */
 export default function ArtifactCatalogPage() {
   const { t } = useTranslation()
-  const [filters, setFilters] = useState(INITIAL_FILTERS)
-  const [search, setSearch] = useState('')
+  const { state } = useLocation()
+  const [filters, setFilters] = useState<CatalogFilters>(() => ({
+    ...INITIAL_FILTERS, type: SERVER_ARTIFACT_TYPES.find(type => type === state?.assetType),
+  }))
+  const [search, setSearch] = useState<string>(() => typeof state?.assetName === 'string' ? state.assetName.slice(0, 128) : '')
   const keyword = useDebounced(search.trim(), 300)
   const [dialog, setDialog] = useState<CatalogDialog | null>(null)
   const list = useArtifactCatalog({ ...filters, keyword: keyword || undefined })
@@ -82,20 +85,23 @@ export default function ArtifactCatalogPage() {
           <Button size="sm" onClick={() => setDialog({ kind: 'import' })}><Upload />{t('runtimeAssets.import')}</Button>
         </>} />
       <div className="flex flex-wrap items-center gap-2">
-        <Input type="search" className="h-8 min-w-48 flex-1 sm:max-w-sm" value={search}
-          aria-label={t('artifactCatalog.search')} placeholder={t('artifactCatalog.search')}
-          onChange={(e) => { setSearch(e.target.value); filter({}) }} />
-        <NativeSelect size="sm" aria-label={t('artifactCatalog.type')} value={filters.type ?? ''}
+        <div className="relative min-w-0 flex-1 basis-64 max-sm:basis-full">
+          <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
+          <Input type="search" className="h-8 w-full pl-9" value={search} maxLength={128}
+            aria-label={t('artifactCatalog.search')} placeholder={t('artifactCatalog.search')}
+            onChange={(e) => { setSearch(e.target.value); filter({}) }} />
+        </div>
+        <NativeSelect className="max-sm:flex-1" size="sm" aria-label={t('artifactCatalog.type')} value={filters.type ?? ''}
           onChange={(e) => filter({ type: SERVER_ARTIFACT_TYPES.find((type) => type === e.target.value) })}>
           <NativeSelectOption value="">{t('artifactCatalog.allTypes')}</NativeSelectOption>
           {SERVER_ARTIFACT_TYPES.map((type) => <NativeSelectOption key={type} value={type}>{t(`artifactCatalog.types.${type}`)}</NativeSelectOption>)}
         </NativeSelect>
-        <NativeSelect size="sm" aria-label={t('artifactCatalog.state')} value={filters.state ?? ''}
+        <NativeSelect className="max-sm:flex-1" size="sm" aria-label={t('artifactCatalog.state')} value={filters.state ?? ''}
           onChange={(e) => filter({ state: CATALOG_STATES.find((state) => state === e.target.value) })}>
           <NativeSelectOption value="">{t('artifactCatalog.allStates')}</NativeSelectOption>
           {CATALOG_STATES.map((state) => <NativeSelectOption key={state} value={state}>{t(`artifactCatalog.states.${state}`)}</NativeSelectOption>)}
         </NativeSelect>
-        <Button size="sm" variant="ghost" onClick={() => { setSearch(''); setFilters(INITIAL_FILTERS) }}>{t('common.reset')}</Button>
+        <Button size="sm" variant="ghost" disabled={!filtered && !search && filters.page === 1 && filters.pageSize === 20} onClick={() => { setSearch(''); setFilters(INITIAL_FILTERS) }}>{t('common.reset')}</Button>
         <Button size="sm" variant="outline" className="ml-auto" disabled={list.isFetching} onClick={() => void list.refetch()}>
           <RefreshCw className={list.isFetching ? 'animate-spin motion-reduce:animate-none' : ''} />{t('common.refresh')}
         </Button>
