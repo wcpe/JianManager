@@ -43,45 +43,47 @@ const (
 
 // DeliveryBatch 记录一次不可变输入绑定的 GitOps 交付批次。
 type DeliveryBatch struct {
-	JarLockID      string             `gorm:"size:64" json:"jarLockId,omitempty"`
-	JarLockDigest  string             `gorm:"size:64" json:"jarLockDigest,omitempty"`
-	JarPlugin      string             `gorm:"size:128" json:"jarPlugin,omitempty"`
-	JarVersion     string             `gorm:"size:128" json:"jarVersion,omitempty"`
-	JarSHA256      string             `gorm:"size:64" json:"jarSha256,omitempty"`
-	JarReceipt     string             `gorm:"type:text" json:"jarReceipt,omitempty"`
-	JarBaseline    string             `gorm:"type:text" json:"-"`
-	ID             uint               `gorm:"primaryKey" json:"id"`
-	UUID           string             `gorm:"type:char(36);uniqueIndex;not null" json:"uuid"`
-	ManifestID     string             `gorm:"type:varchar(128);not null;index" json:"manifestId"`
-	ManifestDigest string             `gorm:"type:char(64)" json:"manifestDigest,omitempty"`
-	PolicyDigest   string             `gorm:"type:char(64)" json:"policyDigest,omitempty"`
-	Mode           string             `gorm:"type:varchar(16);not null" json:"mode"`
-	State          DeliveryBatchState `gorm:"type:varchar(24);not null;index" json:"state"`
-	IdempotencyKey string             `gorm:"type:varchar(128);uniqueIndex;not null" json:"idempotencyKey"`
-	ApprovalID     *uint              `gorm:"index" json:"approvalId,omitempty"`
-	TaskID         string             `gorm:"type:varchar(64);index" json:"taskId,omitempty"`
-	PauseReason    string             `gorm:"type:varchar(512)" json:"pauseReason,omitempty"`
-	ResumeMode     string             `gorm:"type:varchar(32)" json:"resumeMode,omitempty"`
-	CreatedBy      uint               `gorm:"index" json:"createdBy"`
-	CreatedAt      time.Time          `json:"createdAt"`
-	UpdatedAt      time.Time          `json:"updatedAt"`
+	Verification   *DeliveryVerification `gorm:"type:text;serializer:json" json:"verification,omitempty"`
+	JarLockID      string                `gorm:"size:64" json:"jarLockId,omitempty"`
+	JarLockDigest  string                `gorm:"size:64" json:"jarLockDigest,omitempty"`
+	JarPlugin      string                `gorm:"size:128" json:"jarPlugin,omitempty"`
+	JarVersion     string                `gorm:"size:128" json:"jarVersion,omitempty"`
+	JarSHA256      string                `gorm:"size:64" json:"jarSha256,omitempty"`
+	JarReceipt     string                `gorm:"type:text" json:"jarReceipt,omitempty"`
+	JarBaseline    string                `gorm:"type:text" json:"-"`
+	ID             uint                  `gorm:"primaryKey" json:"id"`
+	UUID           string                `gorm:"type:char(36);uniqueIndex;not null" json:"uuid"`
+	ManifestID     string                `gorm:"type:varchar(128);not null;index" json:"manifestId"`
+	ManifestDigest string                `gorm:"type:char(64)" json:"manifestDigest,omitempty"`
+	PolicyDigest   string                `gorm:"type:char(64)" json:"policyDigest,omitempty"`
+	Mode           string                `gorm:"type:varchar(16);not null" json:"mode"`
+	State          DeliveryBatchState    `gorm:"type:varchar(24);not null;index" json:"state"`
+	IdempotencyKey string                `gorm:"type:varchar(128);uniqueIndex;not null" json:"idempotencyKey"`
+	ApprovalID     *uint                 `gorm:"index" json:"approvalId,omitempty"`
+	TaskID         string                `gorm:"type:varchar(64);index" json:"taskId,omitempty"`
+	PauseReason    string                `gorm:"type:varchar(512)" json:"pauseReason,omitempty"`
+	ResumeMode     string                `gorm:"type:varchar(32)" json:"resumeMode,omitempty"`
+	CreatedBy      uint                  `gorm:"index" json:"createdBy"`
+	CreatedAt      time.Time             `json:"createdAt"`
+	UpdatedAt      time.Time             `json:"updatedAt"`
 }
 
 func (DeliveryBatch) TableName() string { return "delivery_batches" }
 
 // DeliveryTarget 记录一次交付批次中的实例目标。
 type DeliveryTarget struct {
-	ID             uint                `gorm:"primaryKey" json:"id"`
-	BatchID        uint                `gorm:"not null;uniqueIndex:ux_delivery_target_batch_target,priority:1;index:idx_delivery_target_batch" json:"batchId"`
-	TargetID       uint                `gorm:"not null;uniqueIndex:ux_delivery_target_batch_target,priority:2;index:idx_delivery_target_batch" json:"targetId"`
-	State          DeliveryTargetState `gorm:"type:varchar(24);not null;index" json:"state"`
-	CurrentStep    string              `gorm:"type:varchar(32)" json:"currentStep,omitempty"`
-	RetryCount     int                 `gorm:"not null;default:0" json:"retryCount"`
-	LastError      string              `gorm:"type:varchar(512)" json:"lastError,omitempty"`
-	ExpectedDigest string              `gorm:"type:char(64)" json:"expectedDigest,omitempty"`
-	AppliedDigest  string              `gorm:"type:char(64)" json:"appliedDigest,omitempty"`
-	CreatedAt      time.Time           `json:"createdAt"`
-	UpdatedAt      time.Time           `json:"updatedAt"`
+	ServingConfirmed bool                `gorm:"-" json:"servingConfirmed,omitempty"`
+	ID               uint                `gorm:"primaryKey" json:"id"`
+	BatchID          uint                `gorm:"not null;uniqueIndex:ux_delivery_target_batch_target,priority:1;index:idx_delivery_target_batch" json:"batchId"`
+	TargetID         uint                `gorm:"not null;uniqueIndex:ux_delivery_target_batch_target,priority:2;index:idx_delivery_target_batch" json:"targetId"`
+	State            DeliveryTargetState `gorm:"type:varchar(24);not null;index" json:"state"`
+	CurrentStep      string              `gorm:"type:varchar(32)" json:"currentStep,omitempty"`
+	RetryCount       int                 `gorm:"not null;default:0" json:"retryCount"`
+	LastError        string              `gorm:"type:varchar(512)" json:"lastError,omitempty"`
+	ExpectedDigest   string              `gorm:"type:char(64)" json:"expectedDigest,omitempty"`
+	AppliedDigest    string              `gorm:"type:char(64)" json:"appliedDigest,omitempty"`
+	CreatedAt        time.Time           `json:"createdAt"`
+	UpdatedAt        time.Time           `json:"updatedAt"`
 }
 
 func (DeliveryTarget) TableName() string { return "delivery_targets" }
@@ -160,4 +162,18 @@ type JarReceipt struct {
 	State         string `json:"state"`
 	JarLockID     string `json:"jarLockId"`
 	JarLockDigest string `json:"jarLockDigest"`
+}
+
+// DeliveryVerification 区分历史同内容读回、运行观测和被新版替代。只保存核对事实，不保存配置正文或节点路径。
+type DeliveryVerification struct {
+	EvidenceRestricted bool       `json:"evidenceRestricted,omitempty"`
+	Kind               string     `json:"kind"`
+	CheckedAt          time.Time  `json:"checkedAt"`
+	ManifestDigest     string     `json:"manifestDigest"`
+	TargetCount        int        `json:"targetCount"`
+	FileCount          int        `json:"fileCount"`
+	EvidenceBatches    []uint     `json:"evidenceBatches,omitempty"`
+	Generation         string     `json:"generation,omitempty"`
+	ProcessStartedAt   *time.Time `json:"processStartedAt,omitempty"`
+	ObservedMax        int        `json:"observedMax,omitempty"`
 }

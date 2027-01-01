@@ -48,11 +48,29 @@ func (h *DeliveryHandler) RegisterRoutes(rg *gin.RouterGroup, read, write, recla
 	}
 }
 
+// 核对证据可能来自包含其它实例的批次。仅不限范围的管理员可见引用编号。
+func showEvidenceIDs(c *gin.Context) bool {
+	a := getAccess(c)
+	return a != nil && a.IsPlatformAdmin && a.TokenScopedNodeIDs == nil && a.TokenScopedInstanceIDs == nil && middleware.GetAgentPrincipal(c) == nil && middleware.GetUserTokenPrincipal(c) == nil
+}
+
+func projectDeliveryEvidence(c *gin.Context, b *model.DeliveryBatch) {
+	if b.Verification != nil && len(b.Verification.EvidenceBatches) > 0 && !showEvidenceIDs(c) {
+		proof := *b.Verification
+		proof.EvidenceBatches = nil
+		proof.EvidenceRestricted = true
+		b.Verification = &proof
+	}
+}
+
 func (h *DeliveryHandler) List(c *gin.Context) {
 	rows, total, err := h.svc.List(c.Query("state"), c.Query("manifestId"), deliveryQueryInt(c, "page", 1), deliveryQueryInt(c, "pageSize", 20))
 	if err != nil {
 		h.err(c, err)
 		return
+	}
+	for i := range rows {
+		projectDeliveryEvidence(c, &rows[i])
 	}
 	c.JSON(http.StatusOK, gin.H{"items": rows, "total": total})
 }
@@ -85,6 +103,7 @@ func (h *DeliveryHandler) Create(c *gin.Context) {
 			}
 		}(row.ID)
 	}
+	projectDeliveryEvidence(c, row)
 	c.JSON(status, row)
 }
 
@@ -129,6 +148,14 @@ func (h *DeliveryHandler) Events(c *gin.Context) {
 	if next != "" {
 		cursor = next
 	}
+	if !showEvidenceIDs(c) {
+		for i := range rows {
+			switch rows[i].Kind {
+			case "delivery.historical_readback", "delivery.superseded":
+				rows[i].Payload = ""
+			}
+		}
+	}
 	c.JSON(http.StatusOK, gin.H{"items": rows, "nextCursor": cursor})
 }
 
@@ -155,6 +182,7 @@ func (h *DeliveryHandler) Get(c *gin.Context) {
 		h.err(c, err)
 		return
 	}
+	projectDeliveryEvidence(c, row)
 	c.JSON(http.StatusOK, row)
 }
 

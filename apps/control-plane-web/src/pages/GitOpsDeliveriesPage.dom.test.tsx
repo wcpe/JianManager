@@ -24,7 +24,7 @@ const batch = {
 }
 const targets = [
   { id: 1, batchId: 7, targetId: 31, state: 'failed', currentStep: 'apply', retryCount: 2, lastError: 'WORKER_UNAVAILABLE', createdAt: batch.createdAt, updatedAt: batch.updatedAt },
-  { id: 2, batchId: 7, targetId: 32, state: 'activated', currentStep: 'activate', retryCount: 0, createdAt: batch.createdAt, updatedAt: batch.updatedAt },
+  { id: 2, batchId: 7, targetId: 32, state: 'activated', currentStep: '', servingConfirmed: true, expectedDigest: 'a'.repeat(64), appliedDigest: 'a'.repeat(64), retryCount: 0, createdAt: batch.createdAt, updatedAt: batch.updatedAt },
 ]
 
 function allow(...nodes: string[]) {
@@ -80,10 +80,73 @@ describe('GitOps 发布看板', () => {
     expect(pauseBody).toBeUndefined()
   })
 
+  it.each([
+    { kind: 'runtime_verified', title: '运行值已核验', detail: '代理实测展示上限 60 人' },
+    { kind: 'historical_readback', title: '历史已核对', detail: '原任务取消记录保留' },
+    { kind: 'superseded', title: '已被后续版本替代', detail: '不追认生效' },
+  ])('交付详情展示核对结论 $kind 并保留原始事件', async ({ kind, title, detail }) => {
+    const digest = 'a'.repeat(64)
+    const verification = {
+      kind, checkedAt: '2026-12-24T08:12:00Z', manifestDigest: digest, targetCount: 1, fileCount: 1,
+      ...(kind === 'runtime_verified'
+        ? { processStartedAt: '2026-12-24T08:11:00Z', generation: 'b'.repeat(64), observedMax: 60 }
+        : { evidenceBatches: [9], generation: 'c'.repeat(64) }),
+    }
+    server.use(
+      http.get(API('/gitops/deliveries/7'), () => HttpResponse.json({ ...batch, state: 'succeeded', manifestDigest: digest, verification })),
+      http.get(API('/gitops/deliveries/7/targets'), () => HttpResponse.json({
+        items: [{ ...targets[0], lastError: undefined, state: kind === 'historical_readback' ? 'activated' : 'readback_ok', currentStep: '', expectedDigest: digest, appliedDigest: digest }], total: 1,
+      })),
+      http.get(API('/gitops/deliveries/7/steps'), () => HttpResponse.json({ items: [
+        { id: 1, targetId: 1, name: 'activate', state: 'skipped', attempt: 1, receipt: 'disk_written_pending_restart:1' },
+      ] })),
+    )
+    renderWithProviders(<GitOpsDeliveriesPage />, { route: '/gitops/deliveries?deliveryId=7' })
+    const summary = await screen.findByTestId('delivery-verification')
+    expect(summary).toHaveTextContent(title)
+    expect(summary).toHaveTextContent(detail)
+    expect(await screen.findByTestId('delivery-events')).toBeVisible()
+    expect(screen.queryByText(/已核验磁盘内容/)).not.toBeInTheDocument()
+    expect(screen.queryByText('仅磁盘核验 1')).not.toBeInTheDocument()
+  })
+
+  it('旧激活事件没有运行凭据时不展示已生效', async () => {
+    const digest = 'e'.repeat(64)
+    server.use(
+      http.get(API('/gitops/deliveries/7'), () => HttpResponse.json({ ...batch, state: 'succeeded' })),
+      http.get(API('/gitops/deliveries/7/targets'), () => HttpResponse.json({
+        items: [{ ...targets[1], servingConfirmed: false, currentStep: '', expectedDigest: digest, appliedDigest: digest }], total: 1,
+      })),
+      http.get(API('/gitops/deliveries/7/events'), () => HttpResponse.json({
+        items: [{ id: 4, kind: 'delivery.target_activated', payload: JSON.stringify({ activation: 'disk_written_pending_restart' }) }],
+      })),
+    )
+    renderWithProviders(<GitOpsDeliveriesPage />, { route: '/gitops/deliveries?deliveryId=7' })
+    expect(await screen.findByText('已记录原始激活事件')).toBeVisible()
+    expect(await screen.findByText('已确认生效 0')).toBeVisible()
+    expect(screen.queryByText('已确认实例生效')).not.toBeInTheDocument()
+  })
+
+  it('缺少进程代次时显示结果待核验', async () => {
+    const digest = 'd'.repeat(64)
+    server.use(
+      http.get(API('/gitops/deliveries/7'), () => HttpResponse.json({
+        ...batch, state: 'succeeded', manifestDigest: digest,
+        verification: { kind: 'runtime_verified', fileCount: 1, targetCount: 1, observedMax: 60, checkedAt: batch.updatedAt, manifestDigest: digest },
+      })),
+      http.get(API('/gitops/deliveries/7/targets'), () => HttpResponse.json({
+        items: [{ ...targets[0], state: 'readback_ok', currentStep: '' }], total: 1,
+      })),
+    )
+    renderWithProviders(<GitOpsDeliveriesPage />, { route: '/gitops/deliveries?deliveryId=7' })
+    expect((await screen.findAllByText('结果待核验')).length).toBeGreaterThan(0)
+    expect(screen.queryByTestId('delivery-verification')).not.toBeInTheDocument()
+  })
+
   it('读回尚未生效、多文件都不提供单文件撤管入口', async () => {
     server.use(
       http.get(API('/gitops/deliveries/7/targets'), () => HttpResponse.json({ items: [
-        { ...targets[0], state: 'readback_ok', currentStep: '' }, targets[1],
+        { ...targets[0], state: 'readback_ok', currentStep: '', expectedDigest: 'a'.repeat(64), appliedDigest: 'a'.repeat(64) }, { ...targets[1], servingConfirmed: false },
       ], total: 2 })),
       http.get(API('/gitops/deliveries/7/steps'), () => HttpResponse.json({ items: [
         { id: 2, targetId: 2, name: 'activate', state: 'succeeded', attempt: 1, receipt: 'activated:2' },
@@ -91,8 +154,8 @@ describe('GitOps 发布看板', () => {
     )
     renderWithProviders(<GitOpsDeliveriesPage />, { route: '/gitops/deliveries?deliveryId=7' })
     expect(await screen.findByText(/已核验磁盘内容/)).toBeVisible()
-    await screen.findByText('成功')
-    expect(screen.getByText('已确认生效 1')).toBeVisible()
+    expect(await screen.findByText('运行生效待核验')).toBeVisible()
+    expect(screen.getByText('已确认生效 0')).toBeVisible()
     expect(screen.getByText('仅磁盘核验 1')).toBeVisible()
     expect(screen.queryByRole('button', { name: '撤管预览' })).not.toBeInTheDocument()
   })

@@ -24,7 +24,22 @@ export type GitOpsDeliveryTargetState =
   | 'skipped'
 export type GitOpsDeliveryStepState = 'pending' | 'running' | 'succeeded' | 'failed' | 'skipped'
 
+export interface DeliveryVerification {
+  kind: 'historical_readback' | 'superseded' | 'runtime_verified'
+  checkedAt: string
+  manifestDigest: string
+  targetCount: number
+  fileCount: number
+  evidenceBatches?: number[]
+  evidenceRestricted?: boolean
+  generation?: string
+  processStartedAt?: string
+  observedMax?: number
+}
+
 export interface GitOpsDeliveryBatch extends JarLock {
+  verification?: DeliveryVerification
+  manifestDigest?: string
   jarReceipt?: string
   jarPlugin?: string
   jarVersion?: string
@@ -45,6 +60,7 @@ export interface GitOpsDeliveryBatch extends JarLock {
 }
 
 export interface GitOpsDeliveryTarget {
+  servingConfirmed?: boolean
   id: number
   batchId: number
   targetId: number
@@ -126,6 +142,7 @@ export function useGitOpsDelivery(id: number | null) {
     queryFn: async () => (await api.get<GitOpsDeliveryBatch>(`${ROOT}/${id}`)).data,
     refetchInterval: (query) => {
       const state = query.state.data?.state
+      if (state === 'succeeded' && !query.state.data?.verification) return 15000
       return state === 'pending' || state === 'approved' || state === 'awaiting_approval' || state === 'preparing' || state === 'applying' ? 3000 : false
     },
   })

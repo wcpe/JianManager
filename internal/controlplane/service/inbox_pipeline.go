@@ -125,7 +125,7 @@ func (v *inboxView) releases() error {
 		return err
 	}
 	var batches []model.DeliveryBatch
-	q = v.db.Select("id,state,created_at,updated_at,approval_id,task_id,created_by,manifest_id,manifest_digest,policy_digest,mode,jar_lock_id,jar_lock_digest,jar_plugin,jar_version,jar_sha256,jar_receipt,jar_baseline")
+	q = v.db.Select("id,state,created_at,updated_at,approval_id,task_id,created_by,manifest_id,manifest_digest,policy_digest,verification,mode,jar_lock_id,jar_lock_digest,jar_plugin,jar_version,jar_sha256,jar_receipt,jar_baseline")
 	states := []string{"pending", "approved", "preparing", "applying", "paused", "awaiting_approval"}
 	q = q.Where("state IN ? OR approval_id IN ? OR updated_at >= ? OR task_id IN (?)", states, linked, since,
 		activeJobs.Session(&gorm.Session{}).Select("task_id").Where("kind = ?", TaskKindGitOpsDelivery))
@@ -153,14 +153,14 @@ func (v *inboxView) releases() error {
 		var tids []uint
 		for _, r := range rows {
 			targets[r.BatchID] = append(targets[r.BatchID], r)
-			if v.full || activeBatches[r.BatchID] {
+			if v.full || activeBatches[r.BatchID] || r.State == model.DeliveryTargetStateActivated {
 				tids = append(tids, r.ID)
 			}
 		}
 		for len(tids) > 0 {
 			m := min(400, len(tids))
 			var list []model.DeliveryStep
-			if err := v.db.Select("target_id,name,state,updated_at").Where("target_id IN ?", tids[:m]).Order("id").Find(&list).Error; err != nil {
+			if err := v.db.Select("target_id,name,state,updated_at,receipt").Where("target_id IN ?", tids[:m]).Order("id").Find(&list).Error; err != nil {
 				return err
 			}
 			for _, s := range list {
@@ -272,11 +272,15 @@ func (v *inboxView) releases() error {
 		case "succeeded":
 			it.State = "activated"
 			for _, r := range targets[b.ID] {
+				if r.State == "activated" && b.JarLockID == "" && !servingConfirmed(v.db, b, r) {
+					it.State, it.Priority = "unconfirmed", 1
+					break
+				}
 				if r.State != "activated" && r.State != "readback_ok" {
 					it.State, it.Priority = "unconfirmed", 1
 					break
 				}
-				if r.ExpectedDigest != "" && r.ExpectedDigest != r.AppliedDigest {
+				if !validSum(r.ExpectedDigest) || r.ExpectedDigest != r.AppliedDigest || r.LastError != "" {
 					it.State, it.Priority = "unconfirmed", 1
 					break
 				}
@@ -316,6 +320,26 @@ func (v *inboxView) releases() error {
 				it.State, it.Priority = "unconfirmed", 1
 			}
 		}
+		// 没有任务读取权限时只看核验结论。校验关联任务的终态不会授予任务详情、跳转或通知访问权。
+		if !found && b.Verification != nil && a.Can("release.read") {
+			var linked model.Task
+			if err := v.db.Select("state").Where("task_id=? AND kind=? AND created_by=?", b.TaskID, TaskKindGitOpsDelivery, b.CreatedBy).Take(&linked).Error; err == nil {
+				found = true
+				job.State = linked.State
+			}
+		}
+		if v.acceptVerification(b, targets[b.ID], job, found, it.State) {
+			receipt := b.Verification
+			it.State = receipt.Kind
+			it.Priority = 3
+			if v.full {
+				it.MaxPlayers = receipt.ObservedMax
+				it.Steps = append(it.Steps, InboxStep{receipt.Kind, "succeeded", receipt.CheckedAt, it.Href, 0})
+			}
+			if receipt.CheckedAt.After(it.At) {
+				it.At = receipt.CheckedAt
+			}
+		}
 		if it.Running && (found && job.State.IsTerminal() || t.Status == "failed" || t.Status == "rejected" || t.Status == "withdrawn" || t.Status == "expired") {
 			it.State, it.Priority, it.Running = "unconfirmed", 1, false
 		}
@@ -339,10 +363,25 @@ func (v *inboxView) releases() error {
 					continue
 				}
 				state := string(s.State)
-				if s.State == "pending" && (b.State == "failed" || b.State == "cancelled") {
+				if (s.State == "pending" || s.State == "skipped" && b.State == "cancelled") && (b.State == "failed" || b.State == "cancelled") {
 					state = "not_started"
 				}
-				it.Steps = append(it.Steps, InboxStep{s.Name, state, s.UpdatedAt, "", r.TargetID})
+				at := s.UpdatedAt
+				// 暂停或失败的旧批次也可能保留成功的磁盘步骤，不能据此推断运行状态。
+				if s.Name == "activate" && s.State == model.DeliveryStepSucceeded && b.State != model.DeliveryBatchSucceeded && b.JarLockID == "" {
+					state = "unconfirmed"
+				}
+				if s.Name == "activate" && (it.State == historicalReadback || it.State == deliverySuperseded) {
+					state = "skipped"
+				}
+				if s.Name == "activate" && it.State == "activated" && s.State == model.DeliveryStepSkipped {
+					state = "succeeded"
+				}
+				if s.Name == "activate" && it.State == runtimeVerified {
+					state = "succeeded"
+					at = b.Verification.CheckedAt
+				}
+				it.Steps = append(it.Steps, InboxStep{s.Name, state, at, "", r.TargetID})
 			}
 		}
 		if uncertain[t.ID] {
@@ -513,4 +552,39 @@ func (v *inboxView) rolling() error {
 		v.items = append(v.items, InboxItem{Key: inboxKey("config", o.ID), Kind: "config", Label: "config", State: string(o.Status), Mine: o.CreatedBy == a.UserID, Priority: p, Running: slices.Contains([]string{"rolling", "rolling_back", "observing", "approved"}, string(o.Status)), Targets: ids, At: o.UpdatedAt, Started: o.CreatedAt, Href: fmt.Sprintf("/config-deliveries/%d", o.ID)})
 	}
 	return nil
+}
+
+// 不能由一份回执掩盖其它类型的异常。任务、批次和目标仍须属于同一操作。
+func (v *inboxView) acceptVerification(b model.DeliveryBatch, targets []model.DeliveryTarget, job model.Task, found bool, state string) bool {
+	proof := b.Verification
+	if proof == nil || b.State != model.DeliveryBatchSucceeded || b.JarLockID != "" || b.JarLockDigest != "" || !validSum(b.ManifestDigest) ||
+		proof.ManifestDigest != b.ManifestDigest || len(targets) == 0 || proof.TargetCount != len(targets) || proof.FileCount < len(targets) || proof.CheckedAt.IsZero() {
+		return false
+	}
+	for _, evidence := range proof.EvidenceBatches {
+		if evidence <= b.ID {
+			return false
+		}
+	}
+	switch proof.Kind {
+	case historicalReadback:
+		if b.ApprovalID != nil || len(proof.EvidenceBatches) == 0 || b.Mode != "auto" || !found || job.State != model.TaskStateCanceled {
+			return false
+		}
+		for _, target := range targets {
+			if !validSum(target.ExpectedDigest) || !validSum(target.AppliedDigest) || target.State != model.DeliveryTargetStateActivated || target.CurrentStep != "" || target.LastError != "" {
+				return false
+			}
+		}
+		return state == "unconfirmed"
+	case runtimeVerified, deliverySuperseded:
+		if state != "pending_restart" || len(targets) != 1 || targets[0].State != model.DeliveryTargetStateReadbackOK || targets[0].CurrentStep != "" || proof.FileCount != 1 || !found || job.State != model.TaskStateSucceeded {
+			return false
+		}
+		if proof.Kind == deliverySuperseded {
+			return validSum(proof.Generation) && len(proof.EvidenceBatches) <= 1
+		}
+		return validSum(proof.Generation) && proof.ProcessStartedAt != nil && proof.ProcessStartedAt.After(b.UpdatedAt) && proof.ProcessStartedAt.Before(proof.CheckedAt) && proof.ObservedMax > 0
+	}
+	return false
 }

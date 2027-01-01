@@ -55,7 +55,14 @@ func PingSLP(host string, port int, timeout time.Duration) (*SLPSnapshot, error)
 		return nil, fmt.Errorf("SLP 连接 %s 失败: %w", addr, err)
 	}
 	defer conn.Close()
-	_ = conn.SetDeadline(time.Now().Add(timeout))
+	return PingSLPConn(conn, host, port, timeout)
+}
+
+// PingSLPConn 用调用方已核验归属的同一条连接发送状态查询。
+func PingSLPConn(conn net.Conn, host string, port int, timeout time.Duration) (*SLPSnapshot, error) {
+	if err := conn.SetDeadline(time.Now().Add(timeout)); err != nil {
+		return nil, err
+	}
 
 	if _, err := conn.Write(buildSLPHandshake(host, port)); err != nil {
 		return nil, fmt.Errorf("SLP 发送握手失败: %w", err)

@@ -74,6 +74,10 @@ func TestSafeReleaseDelivery(t *testing.T) {
 		require.Equal(t, "succeeded", f.get(t, id).State)
 		require.NoError(t, f.db.First(&target, target.ID).Error)
 		require.Equal(t, model.DeliveryTargetStateActivated, target.State)
+		rows, _, err := f.delivery.Targets(target.BatchID, "", 1, 10)
+		require.NoError(t, err)
+		require.Len(t, rows, 1)
+		require.True(t, rows[0].ServingConfirmed)
 		var n int64
 		require.NoError(t, f.db.Model(&model.DeliveryEvent{}).Where("kind = ? AND target_id = ?", "delivery.serving_confirmed", target.ID).Count(&n).Error)
 		require.Equal(t, int64(1), n)

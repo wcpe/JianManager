@@ -13,6 +13,8 @@ service SafeLifecycleService {
 message SafeLifecycleTarget {
   string instance_uuid = 1;
   uint32 server_port = 2;
+  // 仅 Inspect 显式请求时直探本实例的运行值，不能作为停服条件。
+  bool observe_velocity = 3;
 }
 
 message SafeStopRequest {
@@ -28,4 +30,15 @@ message SafeLifecycleReceipt {
   string state = 3; // RUNNING 或 STOPPED，缺少证据时返回错误。
   string stopped_operation_id = 4; // 正常受控停服并核实退出时返回。
   int64 checked_at_ms = 5;
+  VelocityObservation velocity = 6;
+}
+
+// 只返回已核对的文件摘要、时间和实际状态查询值，不传文件正文、地址或进程号。
+message VelocityObservation {
+  string config_digest = 1;
+  int64 process_started_ms = 2;
+  int64 file_modified_ms = 3;
+  int32 configured_max = 4;
+  int32 observed_max = 5;
+  uint32 server_port = 6;
 }

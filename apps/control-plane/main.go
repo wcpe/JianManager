@@ -1128,7 +1128,6 @@ func runControlPlane(ctx context.Context, shutdown context.CancelFunc) error {
 			"tickets", n, "receipts", r, "note", "动作可能已生效，需人工核对目标状态")
 	}
 	taskSvc.SetNotificationService(notificationSvc)
-	go notificationSvc.ReconcileTasks(ctx)
 	jdkSvc.SetTaskService(taskSvc)
 	// 一键搭建异步化：后端服与代理的下载/配置在后台任务推进，不再受 HTTP 请求取消影响。
 	provisionSvc.SetTaskService(taskSvc)
@@ -1499,6 +1498,11 @@ func runControlPlane(ctx context.Context, shutdown context.CancelFunc) error {
 	if err := deliverySvc.ReconcileDeliveryTickets(0); err != nil {
 		log.Fatalf("交付审批终态对账失败: %v", err)
 	}
+	if err := deliverySvc.ReconcileDeliveryHistory(ctx); err != nil {
+		slog.Warn("历史交付核对未完成，保留待核验状态")
+	}
+	go notificationSvc.ReconcileTasks(ctx)
+	go deliverySvc.ObserveDeliveryRuntime(ctx, instanceSvc)
 	approvalSvc.StartExpiryLoop()
 	defer approvalSvc.Stop()
 	if err := gitOpsRollbackSvc.RecoverInterrupted(context.Background()); err != nil {
