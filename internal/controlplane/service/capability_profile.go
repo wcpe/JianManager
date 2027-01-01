@@ -51,7 +51,7 @@ var capabilityRegistry = map[profileKey]model.InstanceCapabilityProfile{
 		MCSemantics: false,
 		Capabilities: []model.Capability{
 			model.CapOverview, model.CapTerminal, model.CapFiles, model.CapBCTopology,
-			model.CapPlayers, model.CapPlugins, model.CapProcess, model.CapHealth, model.CapConfig, model.CapSettings, model.CapBackup,
+			model.CapPlayers, model.CapPlugins, model.CapBot, model.CapProcess, model.CapHealth, model.CapConfig, model.CapSettings, model.CapBackup,
 		},
 		Sources: map[model.Capability][]model.DataSource{
 			model.CapBCTopology: {model.SourceNode},

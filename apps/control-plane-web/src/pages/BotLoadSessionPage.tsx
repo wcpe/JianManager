@@ -34,7 +34,7 @@ export default function BotLoadSessionPage() {
     return (
       <div className="p-6">
         <p className="text-sm text-muted-foreground">{t('botLoad.invalidId')}</p>
-        <Link to="/bots" className="text-sm text-primary hover:underline">
+        <Link to="/bots?tab=sessions" className="text-sm text-primary hover:underline">
           {t('botLoad.backToBots')}
         </Link>
       </div>
@@ -49,7 +49,7 @@ export default function BotLoadSessionPage() {
     return (
       <div className="space-y-3 p-6">
         <p className="text-sm text-destructive">{t('botLoad.loadFailed')}</p>
-        <Link to="/bots" className="text-sm text-primary hover:underline">
+        <Link to="/bots?tab=sessions" className="text-sm text-primary hover:underline">
           {t('botLoad.backToBots')}
         </Link>
       </div>
@@ -60,11 +60,15 @@ export default function BotLoadSessionPage() {
     return (
       <div className="space-y-3 p-6" data-testid="session-legacy-hint">
         <h1 className="text-lg font-semibold">{snapshot.name ?? snapshot.namePrefix ?? `#${snapshot.id}`}</h1>
-        <p className="text-sm text-muted-foreground">{t('botLoad.legacySchemaHint')}</p>
-        <pre className="overflow-auto rounded border bg-muted/30 p-3 text-xs">
-          {JSON.stringify(snapshot, null, 2)}
-        </pre>
-        <Link to="/bots" className="text-sm text-primary hover:underline">
+        <p className="text-sm text-muted-foreground">{t('botPath.after')}</p>
+        <SessionBots runId={validId} instanceId={snapshot.instanceId} window={snapshot} />
+        {snapshot.orchestrationYaml && (
+          <details className="rounded border p-3">
+            <summary className="cursor-pointer">{t('bots.orchestrationYaml')}</summary>
+            <pre className="mt-2 overflow-auto text-xs">{snapshot.orchestrationYaml}</pre>
+          </details>
+        )}
+        <Link to="/bots?tab=sessions" className="text-sm text-primary hover:underline">
           {t('botLoad.backToBots')}
         </Link>
       </div>
@@ -101,9 +105,8 @@ function SessionPageBody({ runId }: { runId: number | string }) {
         },
         { replace: true },
       )
-      setTab(nextTab)
     },
-    [setSearchParams, setTab],
+    [setSearchParams],
   )
 
   if (!run) return null
@@ -131,7 +134,7 @@ function SessionPageBody({ runId }: { runId: number | string }) {
           <SessionOverview onNavigate={onNavigate} />
         </TabsContent>
         <TabsContent value="bots" className="mt-4">
-          {tab === 'bots' ? <SessionBots runId={runId} /> : null}
+          {tab === 'bots' ? <SessionBots runId={runId} instanceId={run.instanceId} window={run} /> : null}
         </TabsContent>
         <TabsContent value="metrics" className="mt-4">
           {tab === 'metrics' ? <SessionMetrics runId={runId} /> : null}

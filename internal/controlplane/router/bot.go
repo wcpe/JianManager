@@ -29,6 +29,9 @@ func NewBotHandler(botSvc *service.BotService, authz *service.AuthzService) *Bot
 // parseBotFilter 从查询参数构造 Bot 筛选条件（列表/摘要/批量共用）。
 func parseBotFilter(c *gin.Context) service.BotFilter {
 	var f service.BotFilter
+	if kind := model.BotKind(c.Query("kind")); kind != "" {
+		f.Kind = &kind
+	}
 	if v := c.Query("instanceId"); v != "" {
 		if id, err := strconv.ParseUint(v, 10, 64); err == nil {
 			u := uint(id)
@@ -341,7 +344,15 @@ func (h *BotHandler) Delete(c *gin.Context) {
 	}
 
 	if err := h.botSvc.Delete(id); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "INTERNAL_ERROR"})
+		if errors.Is(err, service.ErrGameBusy) {
+			gameError(c, err)
+			return
+		}
+		if errors.Is(err, service.ErrBotFleetManaged) {
+			c.JSON(http.StatusConflict, gin.H{"error": service.BotFleetManagedErrorCode, "message": err.Error()})
+			return
+		}
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "DELETE_FAILED", "message": "未能停止 Bot，删除未完成"})
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"message": "已删除"})
@@ -394,6 +405,10 @@ func (h *BotHandler) UpdateBehavior(c *gin.Context) {
 		target = *req.Target
 	}
 	if err := h.botSvc.UpdateBehavior(id, req.Behavior, target, req.Target != nil); err != nil {
+		if errors.Is(err, service.ErrGameBusy) {
+			gameError(c, err)
+			return
+		}
 		if errors.Is(err, service.ErrBotFleetManaged) {
 			c.JSON(http.StatusConflict, gin.H{"error": service.BotFleetManagedErrorCode, "message": err.Error()})
 			return
@@ -443,6 +458,14 @@ func (h *BotHandler) SendCommand(c *gin.Context) {
 	}
 
 	if err := h.botSvc.SendCommand(id, req.Command); err != nil {
+		if errors.Is(err, service.ErrGameBusy) {
+			gameError(c, err)
+			return
+		}
+		if errors.Is(err, service.ErrBotFleetManaged) {
+			c.JSON(http.StatusConflict, gin.H{"error": service.BotFleetManagedErrorCode, "message": err.Error()})
+			return
+		}
 		if errors.Is(err, service.ErrBotNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "NOT_FOUND", "message": "Bot 不存在"})
 			return

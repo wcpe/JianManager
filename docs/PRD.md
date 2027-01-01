@@ -734,6 +734,11 @@ git show origin/master:docs/PRD.md | grep -c '^| FR-XXX |'   # >0 ⇒ 只能标�
 | FR-629 | 按优先级汇总个人待办并关联审批、异步任务和发布回执 [规格](specs/operations-inbox/spec.md) | P0 | ✅ 已交付 |
 | FR-630 | 按面板配置和明确的实例标签区分演练与正式运维，兼容旧环境筛选 [规格](specs/gitops-guides/spec.md) | P0 | ✅ 已交付 |
 | FR-631 | 通过 MCP 为已安装 ServerProbe 的 BungeeCord 和 Velocity 代理检查托管状态、接入和补发身份 [规格](specs/probe-managed-mode/spec.md) | P1 | ✅ 已交付 |
+| FR-632 | 从实例直接发起 Bot 连接压测，按目标和状态检索会话，预检确认后启动并跟踪在线与停止结果 [规格](specs/bot-load-wizard/spec.md) | — | ✅ 已交付 |
+| FR-633 | 为 Bot 测试选择子服对应的代理，核对注册、代理文件、转发与实际玩家位置，区分连接和到服状态 [规格](specs/bot-load-wizard/spec.md) | — | ✅ 已交付 |
+| FR-634 | 独立 Bot 操作台与批量控制，展示逐项回执、行为目标、转服结果，隔离压测 Bot [规格](specs/bot-load-wizard/spec.md) | — | ✅ 已交付 |
+| FR-635 | 独立 Bot 自动化测试、条件断言、运行报告及可取消步骤 [规格](specs/bot-load-wizard/spec.md) | — | ✅ 已交付 |
+| FR-636 | 单体与多选游戏操作、坐标地图、键盘移动、背包装备、容器和实体交互 [规格](specs/bot-load-wizard/spec.md) | — | ✅ 已交付 |
 
 ### 范围外（后续版本，暂不纳入 V1）
 

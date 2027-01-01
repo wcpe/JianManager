@@ -1,0 +1,100 @@
+syntax = "proto3";
+
+package botgame.v1;
+option go_package = "github.com/wcpe/JianManager/proto/botgamepb";
+
+// 独立 Bot 专用。面板到节点复用反向隧道，节点到 mcbot 复用现有 Unix socket。
+service BotGameService {
+  rpc Snapshot(GameTarget) returns (GameSnapshot);
+  rpc Act(GameAction) returns (GameReceipt);
+}
+
+message GameTarget {
+  string bot_id = 1;
+}
+
+message GameAction {
+  string bot_id = 1;
+  string connection = 2;
+  string action = 3;
+  double x = 4;
+  double y = 5;
+  double z = 6;
+  float yaw = 7;
+  float pitch = 8;
+  int32 slot = 9;
+  int32 button = 10;
+  int32 hand = 11;
+  int32 face = 12;
+  int32 entity_id = 13;
+  int32 window_id = 14;
+  int32 state_id = 15;
+  int32 duration_ms = 16;
+  double radius = 17;
+  bool sprint = 18;
+  string text = 19;
+  uint32 spawn_round = 20;
+}
+
+message GameReceipt {
+  bool accepted = 1;
+  string action = 2;
+  uint32 message_cursor = 3;
+}
+
+message GameSlot {
+  int32 slot = 1;
+  int32 item_id = 2;
+  int32 count = 3;
+}
+
+message GameWindow {
+  int32 id = 1;
+  int32 state_id = 2;
+  int32 size = 3;
+  repeated GameSlot slots = 4;
+  GameSlot cursor = 5;
+}
+
+message GameEntity {
+  int32 id = 1;
+  string name = 2;
+  string type = 3;
+  bool player = 4;
+  double x = 5;
+  double y = 6;
+  double z = 7;
+  double distance = 8;
+}
+
+message GameMessage {
+  uint32 cursor = 1;
+  string text = 2;
+}
+
+message GameSnapshot {
+  string connection = 1;
+  uint32 spawn_round = 2;
+  bool ready = 3;
+  string dimension = 4;
+  double x = 5;
+  double y = 6;
+  double z = 7;
+  float yaw = 8;
+  float pitch = 9;
+  bool health_known = 10;
+  float health = 11;
+  int32 food = 12;
+  bool on_ground = 13;
+  string behavior = 14;
+  GameWindow inventory = 15;
+  GameWindow window = 16;
+  repeated GameEntity entities = 17;
+  repeated GameMessage messages = 18;
+  // z 从北到南，x 从西到东，以脚下方块为中心，未知列用 -2147483648 标记。
+  repeated int32 ground = 19;
+  int32 side = 20;
+  bool food_known = 21;
+  bool physics = 22;
+  int32 selected_slot = 23;
+}

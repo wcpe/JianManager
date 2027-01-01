@@ -7,8 +7,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"gorm.io/gorm"
 
@@ -38,6 +40,7 @@ func NewBotStressSessionService(db *gorm.DB, botSvc *BotService) *BotStressSessi
 // 旧 DTO 不认识这几个键，JSON 绑定直接丢弃，随后 validateCreateRequest 因「三个场景源皆空」
 // 判参数无效——于是不经模板的普通创建分支必 400。
 type CreateBotStressSessionRequest struct {
+	Name              string          `json:"name"`
 	InstanceID        uint            `json:"instanceId"`
 	Count             int             `json:"count"`
 	Behavior          string          `json:"behavior"`
@@ -80,6 +83,7 @@ type BotLoadBatchSummary struct {
 // `snapshot.schemaVersion === 2` 判是否渲染 V2 页面，缺它就整页退回旧版 JSON，六个 tab 与
 // 会话 SSE Provider 都不会挂上。此前 DTO 漏了这组字段，真实 V2 会话一律被降级。
 type BotStressSessionView struct {
+	InstanceName         string                         `json:"instanceName,omitempty"`
 	ID                   uint                           `json:"id"`
 	UUID                 string                         `json:"uuid"`
 	InstanceID           uint                           `json:"instanceId"`
@@ -127,8 +131,11 @@ type BotStressSessionView struct {
 
 // BotStressSessionListQuery 会话列表分页参数。
 type BotStressSessionListQuery struct {
-	Page     int
-	PageSize int
+	Q          string
+	InstanceID uint
+	RunState   string
+	Page       int
+	PageSize   int
 }
 
 // BotStressSessionListResult 会话列表结果。
@@ -181,9 +188,16 @@ func (s *BotStressSessionService) Create(req CreateBotStressSessionRequest) (*Bo
 		}
 	}
 
+	name := strings.TrimSpace(req.Name)
+	if name == "" {
+		name = strings.TrimSpace(req.NamePrefix)
+	}
+	if utf8.RuneCountInString(name) > 128 {
+		return nil, ErrBotStressSessionInvalid
+	}
 	sess := &model.BotStressSession{
 		InstanceID:           req.InstanceID,
-		Name:                 strings.TrimSpace(req.NamePrefix),
+		Name:                 name,
 		BotCount:             req.Count,
 		Behavior:             behavior,
 		Target:               target,
@@ -468,7 +482,7 @@ func (s *BotStressSessionService) LoadForBotLoad(ctx context.Context, id uint) (
 
 // IsLegacyBotStressSession 判断是否为仅使用 V1 字段、尚未生成分布式计划的兼容会话。
 func IsLegacyBotStressSession(session *model.BotStressSession) bool {
-	if session == nil || session.BotCount < 1 || session.BotCount > maxBotLoadBatchSize || session.Behavior == "scenario_v2" {
+	if session == nil || session.SchemaVersion >= 2 || session.BotCount < 1 || session.BotCount > maxBotLoadBatchSize || session.Behavior == "scenario_v2" {
 		return false
 	}
 	if strings.TrimSpace(session.AllocationPlan) != "" || !hasLegacyBotStressConfigShape(session.Config) {
@@ -513,6 +527,33 @@ func (s *BotStressSessionService) List(query BotStressSessionListQuery, scopeIDs
 	}
 
 	base := applyStressSessionScope(s.db.Model(&model.BotStressSession{}), scopeIDs, scope)
+	if query.InstanceID != 0 {
+		base = base.Where("instance_id = ?", query.InstanceID)
+	}
+	if kw := strings.TrimSpace(query.Q); kw != "" {
+		pattern := "%" + escapeLike(kw) + "%"
+		ids := s.db.Model(&model.Instance{}).Select("id").Where("name LIKE ? ESCAPE '!'", pattern)
+		search := s.db.Where("name LIKE ? ESCAPE '!' OR name_prefix LIKE ? ESCAPE '!' OR instance_id IN (?)", pattern, pattern, ids)
+		if id, e := strconv.ParseUint(strings.TrimPrefix(kw, "#"), 10, 63); e == nil && id != 0 {
+			search = search.Or("id = ?", id)
+		}
+		base = base.Where(search)
+	}
+	// 新会话优先使用运行态，例如 starting 在兼容列中仍为 pending。
+	switch query.RunState {
+	case "":
+	case "active":
+		base = base.Where("COALESCE(NULLIF(run_state, ''), status) IN ?", []string{"starting", "running", "degraded", "stopping", "cancelling"})
+	case "waiting":
+		base = base.Where("COALESCE(NULLIF(run_state, ''), status) IN ?", []string{"pending", "preflighting", "ready"})
+	case "ended":
+		base = base.Where("COALESCE(NULLIF(run_state, ''), status) IN ?", []string{"completed", "failed", "cancelled", "stopped", "error"})
+	case "failed":
+		base = base.Where("COALESCE(NULLIF(run_state, ''), status) IN ?", []string{"failed", "error"})
+	default:
+		return nil, ErrBotStressSessionInvalid
+	}
+
 	var total int64
 	if err := base.Count(&total).Error; err != nil {
 		return nil, fmt.Errorf("统计压测会话总数失败: %w", err)
@@ -525,12 +566,28 @@ func (s *BotStressSessionService) List(query BotStressSessionListQuery, scopeIDs
 		}
 	}
 
+	// 只回填授权后当前页的实例名，不为每一行再发起实例查询。
+	names := make(map[uint]string, len(sessions))
+	if len(sessions) > 0 {
+		ids := make([]uint, 0, len(sessions))
+		for _, session := range sessions {
+			ids = append(ids, session.InstanceID)
+		}
+		var instances []model.Instance
+		if err := s.db.Select("id", "name").Where("id IN ?", ids).Find(&instances).Error; err != nil {
+			return nil, fmt.Errorf("读取压测目标实例失败: %w", err)
+		}
+		for _, inst := range instances {
+			names[inst.ID] = inst.Name
+		}
+	}
 	items := make([]BotStressSessionView, 0, len(sessions))
 	for _, sess := range sessions {
 		view, err := s.viewFromSession(sess)
 		if err != nil {
 			return nil, err
 		}
+		view.InstanceName = names[sess.InstanceID]
 		items = append(items, *view)
 	}
 	return &BotStressSessionListResult{Items: items, Total: total, Page: page, PageSize: size}, nil

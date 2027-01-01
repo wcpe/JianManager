@@ -1324,6 +1324,11 @@ func (s *Server) SetBotBehavior(ctx context.Context, req *workerpb.SetBotBehavio
 
 // SendBotCommand 向 Bot 发送聊天/命令。
 func (s *Server) SendBotCommand(ctx context.Context, req *workerpb.SendBotCommandRequest) (*workerpb.SendBotCommandResponse, error) {
+	s.botOwnershipMu.Lock()
+	defer s.botOwnershipMu.Unlock()
+	if s.rejectLegacyFleetMutationLocked(req.BotUuid) {
+		return &workerpb.SendBotCommandResponse{Error: legacyFleetMutationError(req.BotUuid)}, nil
+	}
 	if s.botMgr == nil {
 		return &workerpb.SendBotCommandResponse{Success: false, Error: "本节点未启用 Bot 能力"}, nil
 	}
@@ -1546,10 +1551,10 @@ func botStateEventData(state *bot.BotState) map[string]any {
 		"name":     state.Name,
 		"behavior": state.Behavior,
 	}
-	if state.Health != 0 {
+	if state.Status == "connected" || state.Health != 0 {
 		data["health"] = state.Health
 	}
-	if state.Food != 0 {
+	if state.Status == "connected" || state.Food != 0 {
 		data["food"] = state.Food
 	}
 	if state.Position != nil {

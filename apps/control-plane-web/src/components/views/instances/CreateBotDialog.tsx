@@ -1,3 +1,8 @@
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@jianmanager/ui/components/select'
+import { BehaviorFields } from '@/components/views/bots/BehaviorFields'
+import { normalizedTarget, validTarget } from '@/lib/bots/bot-control'
+import type { useBotEntry } from '@/lib/bot-load/use-bot-entry'
+import { BotEntry } from '@/components/bot-load/BotEntry'
 import { useState, type FormEvent, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Button } from '@jianmanager/ui/components/button'
@@ -9,13 +14,6 @@ import {
   DialogTitle,
 } from '@jianmanager/ui/components/dialog'
 import { Input } from '@jianmanager/ui/components/input'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@jianmanager/ui/components/select'
 import { scrollableDialogContentClass, ScrollableDialogBody } from '@jianmanager/ui/components/scrollable-dialog'
 import { FieldLabel, FieldError } from '@jianmanager/ui/components/field-label'
 import { validateRequired, validateHost, validatePort, validateFields, hasErrors } from '@/lib/shared/form-validation'
@@ -38,10 +36,11 @@ export type CreateBotOutcome = { ok: true } | { ok: false; error: string }
 export interface CreateBotInstancePickerArgs {
   value: number | null
   /** 选中实例时一并回传其 serverPort，用于自动填充端口。 */
-  onChange: (id: number | null, inst?: { serverPort?: number }) => void
+  onChange: (id: number | null, inst?: { nodeId?: number; serverPort?: number }) => void
 }
 
 export interface CreateBotDialogProps {
+  entry?: ReturnType<typeof useBotEntry>
   open: boolean
   onOpenChange: (open: boolean) => void
   /** 归属实例的展示名（只读展示）；提供 `renderInstancePicker` 时忽略。 */
@@ -59,6 +58,10 @@ export interface CreateBotDialogProps {
     port: number
     auth: string
     behavior: string
+    version?: string
+    proxyId?: number
+    proxyAlias?: string
+    target?: string
   }) => Promise<CreateBotOutcome>
   /** 
    * 实例选择器插槽：提供时替代只读实例名（全局 Bot 管理页需先选实例）。
@@ -70,10 +73,11 @@ export interface CreateBotDialogProps {
   /** 插槽场景下的当前实例 id（受控，由外壳持有）。 */
   instanceId?: number | null
   /** 插槽选中实例时回调（外壳据此更新实例 id 与建议连接地址）。 */
-  onInstancePick?: (id: number | null, inst?: { serverPort?: number }) => void
+  onInstancePick?: (id: number | null, inst?: { nodeId?: number; serverPort?: number }) => void
 }
 
 export default function CreateBotDialog({
+  entry,
   open,
   onOpenChange,
   instanceName,
@@ -89,6 +93,8 @@ export default function CreateBotDialog({
   const { t } = useTranslation()
 
   const [name, setName] = useState('')
+  const [target, setTarget] = useState('')
+  const [version, setVersion] = useState('')
   const [auth, setAuth] = useState('offline')
   const [behavior, setBehavior] = useState('idle')
   const [error, setError] = useState('')
@@ -96,8 +102,9 @@ export default function CreateBotDialog({
   const [serverOverride, setServerOverride] = useState<string | null>(null)
   const [portOverride, setPortOverride] = useState<string | null>(null)
 
-  const server = serverOverride ?? suggestedServer
-  const port = portOverride ?? String(suggestedPort)
+  const wrongNode = !!entry?.route?.localNodeId && entry.route.localNodeId !== entry.route.backendNodeId
+  const server = entry?.proxyId ? entry.route?.server ?? '' : serverOverride ?? suggestedServer
+  const port = entry?.proxyId ? String(entry.route?.port ?? '') : portOverride ?? String(suggestedPort)
 
   const errors = validateFields(
     { name, server, port },
@@ -108,16 +115,15 @@ export default function CreateBotDialog({
     },
   )
 
-  const behaviorOptions = [
-    { value: 'idle', label: t('bots.idle') },
-    { value: 'guard', label: t('bots.guard') },
-    { value: 'follow', label: t('bots.follow') },
-    { value: 'patrol', label: t('bots.patrol') },
-  ]
+  const disabled = creating || wrongNode || entry?.blocked || !instanceSelected || hasErrors(errors)
+    || !validTarget(behavior, target) || !/^[a-zA-Z0-9_]{1,16}$/.test(name)
 
   const resetForm = () => {
     setName('')
+    setTarget('')
+    setVersion('')
     setAuth('offline')
+    entry?.select(null)
     setBehavior('idle')
     setError('')
     setServerOverride(null)
@@ -126,9 +132,13 @@ export default function CreateBotDialog({
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault()
-    if (hasErrors(errors)) return
+    if (disabled) return
     setError('')
-    const outcome = await onCreate({ name, server, port: Number(port), auth, behavior })
+    const outcome = await onCreate({
+      name, server, port: Number(port), auth: entry?.proxyId ? 'offline' : auth, behavior,
+      target: normalizedTarget(behavior, target) || undefined,
+      version: version.trim() || undefined, proxyId: entry?.route?.proxyId, proxyAlias: entry?.route?.alias,
+    })
     if (!outcome.ok) {
       // 创建成功但委托失败：留在弹窗内显示可操作原因，不静默关窗。
       setError(outcome.error)
@@ -139,7 +149,11 @@ export default function CreateBotDialog({
   }
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={value => {
+      if (creating) return
+      if (!value) resetForm()
+      onOpenChange(value)
+    }}>
       <DialogContent className={`${scrollableDialogContentClass} sm:max-w-md`}>
         <DialogHeader>
           <DialogTitle>{t('bots.createBot')}</DialogTitle>
@@ -154,7 +168,18 @@ export default function CreateBotDialog({
             <div className="space-y-1">
               <FieldLabel required={!!renderInstancePicker}>{t('bots.instance')}</FieldLabel>
               {renderInstancePicker ? (
-                renderInstancePicker({ value: instanceId, onChange: (id, inst) => onInstancePick?.(id, inst) })
+                renderInstancePicker({
+                  value: instanceId,
+                  onChange: (id, inst) => {
+                    setVersion('')
+                    setAuth('offline')
+                    setServerOverride(null)
+                    setPortOverride(null)
+                    setError('')
+                    entry?.select(null)
+                    onInstancePick?.(id, inst)
+                  },
+                })
               ) : (
                 <Input value={instanceName ?? ''} disabled readOnly />
               )}
@@ -168,16 +193,21 @@ export default function CreateBotDialog({
               <Input
                 value={name}
                 onChange={(e) => setName(e.target.value)}
+                aria-label={t('bots.name')}
+                maxLength={16}
                 placeholder="GuardBot"
                 aria-invalid={!!errors.name}
               />
-              <FieldError error={errors.name} />
+              <FieldError error={errors.name || (name && !/^[a-zA-Z0-9_]{1,16}$/.test(name) ? t('botControl.invalidName') : undefined)} />
             </div>
 
+            {instanceId && entry && <BotEntry entry={entry} disabled={creating} onChange={() => setError('')} />}
+            {wrongNode && <p role="alert" className="text-sm text-destructive">{t('botPath.wrongNode')}</p>}
             <div className="grid grid-cols-3 gap-3">
               <div className="col-span-2 space-y-1">
                 <FieldLabel required>{t('bots.serverAddr')}</FieldLabel>
                 <Input
+                  readOnly={!!entry?.proxyId}
                   value={server}
                   onChange={(e) => setServerOverride(e.target.value)}
                   placeholder="mc.example.com"
@@ -188,6 +218,7 @@ export default function CreateBotDialog({
               <div className="space-y-1">
                 <FieldLabel required>{t('bots.port')}</FieldLabel>
                 <Input
+                  readOnly={!!entry?.proxyId}
                   value={port}
                   onChange={(e) => setPortOverride(e.target.value)}
                   type="number"
@@ -197,34 +228,24 @@ export default function CreateBotDialog({
               </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-2 gap-3 text-sm">
+              <label className="space-y-1">{t('botsLoad.mcVersion')}
+                <Input value={version} placeholder="1.20.1" maxLength={32} onChange={e => setVersion(e.target.value)} />
+              </label>
               <div className="space-y-1">
-                <FieldLabel>{t('bots.authMethod')}</FieldLabel>
-                <Select value={auth} onValueChange={setAuth}>
-                  <SelectTrigger className="w-full">
-                    <SelectValue />
-                  </SelectTrigger>
+                <span>{t('bots.authMethod')}</span>
+                <Select value={entry?.proxyId ? 'offline' : auth} disabled={!!entry?.proxyId} onValueChange={setAuth}>
+                  <SelectTrigger className="w-full" aria-label={t('bots.authMethod')}><SelectValue /></SelectTrigger>
                   <SelectContent>
                     <SelectItem value="offline">{t('bots.offline')}</SelectItem>
-                    <SelectItem value="microsoft">{t('bots.microsoft')}</SelectItem>
+                    <SelectItem value="online">{t('botControl.onlineAuth')}</SelectItem>
                   </SelectContent>
                 </Select>
               </div>
-              <div className="space-y-1">
-                <FieldLabel>{t('bots.initialBehavior')}</FieldLabel>
-                <Select value={behavior} onValueChange={setBehavior}>
-                  <SelectTrigger className="w-full">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {behaviorOptions.map((opt) => (
-                      <SelectItem key={opt.value} value={opt.value}>
-                        {opt.label}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
+            </div>
+            <div className="space-y-1">
+              <FieldLabel>{t('bots.initialBehavior')}</FieldLabel>
+              <BehaviorFields behavior={behavior} target={target} onChange={setBehavior} onTarget={setTarget} />
             </div>
           </ScrollableDialogBody>
 
@@ -232,6 +253,7 @@ export default function CreateBotDialog({
             <Button
               type="button"
               variant="outline"
+              disabled={creating}
               onClick={() => {
                 onOpenChange(false)
                 resetForm()
@@ -239,7 +261,7 @@ export default function CreateBotDialog({
             >
               {t('common.cancel')}
             </Button>
-            <Button type="submit" disabled={creating || hasErrors(errors)}>
+            <Button type="submit" disabled={disabled}>
               {creating ? t('common.creating') : t('common.create')}
             </Button>
           </DialogFooter>

@@ -400,11 +400,13 @@ func normalizeV2OfflineConfig(raw json.RawMessage) (string, error) {
 		return "", ErrBotStressSessionInvalid
 	}
 	var cfg struct {
-		Server   string `json:"server"`
-		Port     int    `json:"port"`
-		Auth     string `json:"auth"`
-		Version  string `json:"version,omitempty"`
-		Password string `json:"password"`
+		ProxyID    uint   `json:"proxyId"`
+		ProxyAlias string `json:"proxyAlias"`
+		Server     string `json:"server"`
+		Port       int    `json:"port"`
+		Auth       string `json:"auth"`
+		Version    string `json:"version,omitempty"`
+		Password   string `json:"password"`
 		// 拒绝凭据字段
 		AccessToken  string `json:"accessToken"`
 		RefreshToken string `json:"refreshToken"`
@@ -423,6 +425,13 @@ func normalizeV2OfflineConfig(raw json.RawMessage) (string, error) {
 		return "", ErrBotStressSessionInvalid
 	}
 	out := map[string]any{"server": strings.TrimSpace(cfg.Server), "port": cfg.Port, "auth": "offline"}
+	if cfg.ProxyID != 0 || cfg.ProxyAlias != "" {
+		if cfg.ProxyID == 0 || !aliasRe.MatchString(cfg.ProxyAlias) {
+			return "", ErrBotStressSessionInvalid
+		}
+		out["proxyId"] = cfg.ProxyID
+		out["proxyAlias"] = cfg.ProxyAlias
+	}
 	if v := strings.TrimSpace(cfg.Version); v != "" {
 		out["version"] = v
 	}

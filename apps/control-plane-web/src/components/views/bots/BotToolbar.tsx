@@ -59,13 +59,13 @@ export function BotToolbar({
         onChange={(e) => onSearch(e.target.value)}
         placeholder={t('bots.searchPlaceholder')}
         aria-label={t('bots.searchPlaceholder')}
-        className="h-9 w-56"
+        className="h-9 min-w-44 flex-1 max-sm:basis-full"
       />
       <Select
         value={nodeId === null ? SENTINEL_ALL : String(nodeId)}
         onValueChange={(v: string) => onNode(v === SENTINEL_ALL ? null : Number(v))}
       >
-        <SelectTrigger size="sm" className="w-40" aria-label={t('bots.allNodes')}>
+        <SelectTrigger size="sm" className="w-36 max-sm:flex-1" aria-label={t('bots.allNodes')}>
           <SelectValue placeholder={t('bots.allNodes')} />
         </SelectTrigger>
         <SelectContent>
@@ -81,7 +81,7 @@ export function BotToolbar({
         value={status === '' ? SENTINEL_ALL : status}
         onValueChange={(v: string) => onStatus(v === SENTINEL_ALL ? '' : v)}
       >
-        <SelectTrigger size="sm" className="w-36" aria-label={t('bots.allStatus')}>
+        <SelectTrigger size="sm" className="w-32 max-sm:flex-1" aria-label={t('bots.allStatus')}>
           <SelectValue placeholder={t('bots.allStatus')} />
         </SelectTrigger>
         <SelectContent>
@@ -94,11 +94,11 @@ export function BotToolbar({
         </SelectContent>
       </Select>
 
-      <div className="ml-auto flex items-center gap-2">
+      <div className="ml-auto flex flex-wrap items-center justify-between gap-2 max-sm:w-full">
         {/* 分组维度收敛到布局层分段原语：凹槽轨道 + 选中块由 `Segments` 一处决定。
             维度标题移到轨道**外部**——`Segments` 是 `role="tablist"`，把纯文本留在轨道里会
             成为 tablist 的非 tab 子节点（无效 ARIA 结构）。 */}
-        <span className="px-2 text-xs text-muted-foreground">{t('bots.groupBy')}</span>
+        <span className="px-2 text-xs text-muted-foreground max-sm:sr-only">{t('bots.groupBy')}</span>
         <Segments aria-label={t('bots.groupBy')}>
           {GROUP_BY_DIMS.map((dim) => (
             <Segment key={dim} active={groupBy === dim} onClick={() => onGroupBy(dim)}>

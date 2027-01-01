@@ -2182,6 +2182,9 @@ Velocity 代理使用 `PUT` 和请求体 `{"versionId":12,"managedVelocity":true
 - **错误**: 400 `INVALID_REQUEST`（instanceId 缺失/非法）| 403 `FORBIDDEN`（缺 `bot:read`）| 404 `NOT_FOUND`（实例不存在或无权）| 500 `INTERNAL_ERROR`
 
 ### GET /api/v1/bots
+
+列表与摘要可选 `kind=persistent`（独立 Bot）或 `kind=temporary`（压测 Bot）。`stressSessionId`、`loadBatchId` 任一非空即由会话管理。权限范围在计数和分页前生效。
+
 - **运行态** 手动 Bot 仍期望运行、原为在线或连接中，但成功获取的 Worker 清单没有对应进程时，返回断开状态和 `RUNTIME_MISSING`。目标实例已删除且没有独立执行节点时，列表、详情和节点重连对账通过创建时记录的 Worker 核对运行名单。此回退仅用于查询，不能据此下发操作。查询失败不清空原记录。重新连接成功后清除该原因，压测或编队管理的 Bot 沿用各自的状态机。
 - **描述**: Bot 列表，分页 + 多维筛选（替换原扁平数组返回，FR-038）
 - **关联 FR**: FR-009, FR-038
@@ -2228,6 +2231,9 @@ Velocity 代理使用 `PUT` 和请求体 `{"versionId":12,"managedVelocity":true
 - **错误**: `groupBy` 非法值 → 400 `INVALID_REQUEST`
 
 ### POST /api/v1/bots/batch
+
+批量筛选接受与列表相同的 `filter.kind`。普通批量操作按项检查会话归属，`start`、`stop`、`delete`、`set-behavior` 均拒绝接管压测成员。已有会话自身的收尾和受控回收流程仍可操作对应成员。HTTP 200 仍可能包含失败或跳过项。调用方需检查 `requested`、`succeeded`、`failed`、`skipped` 与 `errors`。
+
 - **描述**: 按 id 列表或筛选条件批量执行操作，经 gRPC 委托对应 Worker，返回成功/失败计数（FR-038）
 - **关联 FR**: FR-038
 - **权限**: `bot:manage`（资源级按可管理实例隔离）
@@ -2254,7 +2260,7 @@ Velocity 代理使用 `PUT` 和请求体 `{"versionId":12,"managedVelocity":true
     "succeeded": 2,
     "failed": 1,
     "skipped": 0,
-    "errors": [ { "botId": 3, "errorCode": "BOT_FLEET_MANAGED", "error": "Bot 由 Fleet 场景管理，禁止通过旧行为接口修改" } ]
+    "errors": [ { "botId": 3, "errorCode": "BOT_FLEET_MANAGED", "error": "该 Bot 由压测会话管理，请在对应会话中操作" } ]
   }
   ```
   - `skipped`：请求 `ids` 中越权/不存在被静默剔除的数量（存在性隐藏）
@@ -2265,24 +2271,22 @@ Velocity 代理使用 `PUT` 和请求体 `{"versionId":12,"managedVelocity":true
 ### POST /api/v1/bots
 - **描述**: 创建 Bot
 - **关联 FR**: FR-009
-- **权限**: `bot.create`
+- **权限**: `bot.manage`
 - **请求**:
   ```json
   {
     "instanceId": 1,
     "name": "GuardBot",
-    "config": {
-      "server": "mc.example.com",
-      "port": 25565,
-      "auth": "offline"
-    },
+    "config": "{\"server\":\"mc.example.com\",\"port\":25565,\"auth\":\"offline\",\"version\":\"1.20.1\"}",
     "behavior": "guard",
     "target": "0,64,0"
   }
   ```
+  - `config` 是序列化后的 JSON 字符串。选择代理时记录入口地址、端口和 `proxyId`、`proxyAlias`。创建成功仍需核对返回的 `status` 和 `lastError`。
   - `target` 可选：行为目标（follow 为玩家名，patrol/guard 为分号分隔坐标点），随 Bot 落账并在重连/reconcile 时继续下发。
 
 ### DELETE /api/v1/bots/:id
+- 压测成员返回 409 `BOT_FLEET_MANAGED`。独立 Bot 的 Worker 删除请求失败时返回 503 `DELETE_FAILED` 并保留记录。
 - **描述**: 删除 Bot
 - **关联 FR**: FR-009
 - **权限**: `bot:manage`（且须可访问该 Bot 所属实例所在组）
@@ -2293,6 +2297,7 @@ Velocity 代理使用 `PUT` 和请求体 `{"versionId":12,"managedVelocity":true
 - **权限**: `bot:read`（按 Bot 所属实例隔离）
 
 ### GET /api/v1/bots/:id/events
+- 在线状态帧保留零血量和零饥饿值。缺少指标或事件流断开时，界面清除旧值。
 - **描述**: 单 Bot 实时事件 SSE（状态、血量、饥饿、位置、聊天/行为事件）
 - **关联 FR**: FR-041
 - **权限**: `bot:read`（按 Bot 所属实例隔离）
@@ -2319,6 +2324,7 @@ Velocity 代理使用 `PUT` 和请求体 `{"versionId":12,"managedVelocity":true
 - **错误**: 409 `BOT_FLEET_MANAGED`（Bot 的 `loadBatchId` 或 `stressSessionId` 非空，由 Fleet 场景账本管理，禁止旧行为接口修改）；500 `INTERNAL_ERROR`（Worker 委托或 DB 更新失败，DB 行为保持原值）
 
 ### POST /api/v1/bots/:id/command
+- 手动命令只适用于独立 Bot，压测成员返回 409 `BOT_FLEET_MANAGED`。多选控制逐个调用该接口，每次最多 4 个并发请求。转服成功需另行核对实际子服名册。
 - **描述**: 向 Bot 下发聊天/控制命令（链路：CP → Worker SendBotCommand → mcbot SendCommand）
 - **关联 FR**: FR-009
 - **权限**: `bot:manage`（且须可访问该 Bot 所属实例所在组）
@@ -2326,7 +2332,49 @@ Velocity 代理使用 `PUT` 和请求体 `{"versionId":12,"managedVelocity":true
 - **响应**: `200 { "message": "已发送" }`；mcbot 已确认发送，不证明游戏服接受、权限通过或业务生效。
 - **错误**: 400 `INVALID_REQUEST`（缺 command）；404 `NOT_FOUND`（Bot 不存在或无权访问）；503 `COMMAND_FAILED`（Worker 未连接、gRPC 调用失败或 mcbot 拒绝）。
 
+### 独立 Bot 游戏操作与自动化（FR-635、FR-636）
+
+所有接口需要 `bot.manage` 和目标 Bot 的管理范围。只对显式的独立 Bot ID 操作。压测成员的动作和测试返回 409 `BOT_FLEET_MANAGED`，不支持新服务的执行节点返回 501 `BOT_GAME_UNAVAILABLE`。并发写或重复运行返回 409 `BOT_BUSY`。批量调用逐个提交，逐个核对状态。
+
+| 方法 | 路径 | 结果 |
+|---|---|---|
+| GET | `/api/v1/bots/:id/game` | 当前连接、世界轮次、坐标、朝向、血量、饥饿值、行为、物品和容器、附近实体、地形、最近 32 条消息。不会主动连接 |
+| POST | `/api/v1/bots/:id/game/actions` | 传 `action`、快照的 `connection` 和 `spawnRound` 及动作参数。200 返回 `accepted`、动作名和发送前的消息游标 |
+| POST | `/api/v1/bots/:id/automation` | 提交 `steps` 数组和可选布尔值 `cleanup`。202 返回运行编号和初始状态 |
+| GET | `/api/v1/bots/:id/automation` | 最近一次报告，包含 `id`、`state`、每步 `kind/state/detail/elapsedMs` 和可选下线结果。没有记录时状态为 `idle` |
+| POST | `/api/v1/bots/:id/automation/:runId/cancel` | 202 接受取消，轮询报告确认终态。运行编号失配返回 404 |
+
+动作字段见 `proto/bot_game.proto`，HTTP 使用 lowerCamelCase。移动 `move_to` 接受 `x/y/z/radius`，需持续驱动，长距离使用自动化。同组还有 `stop`、`jump`、`look`（`yaw/pitch`）和 `respawn`。聊天和命令使用 `chat/command` 及 `text`。物品使用 `switch_item`（槽位 0–8）或 `use_item`（`hand` 0 或 1）。`click_slot` 要求快照对应的 `windowId/stateId/slot/button`，`close_window` 传 `windowId`。实体使用 `interact_entity/attack` 和 `entityId`，攻击仅允许非玩家。方块使用 `interact/place/dig` 和整格坐标、`face`，挖掘可传 `durationMs`。客户端受理后需另行确认业务效果。
+
+测试计划示例
+
+```json
+{
+  "steps": [
+    {"kind":"connect","timeoutMs":15000},
+    {"kind":"switch_server","serverId":2,"timeoutMs":20000},
+    {"kind":"command","params":{"action":"command","text":"/list"}},
+    {"kind":"wait_message","text":"online","timeoutMs":5000},
+    {"kind":"assert_health","minimum":1}
+  ],
+  "cleanup":false
+}
+```
+
+每个步骤有 `kind` 和可选 `timeoutMs`（默认 15000，最多 120000）。游戏动作的 `params.action` 与步骤同名，不接受指定 Bot、连接、世界或运行时窗口编号。点击容器前需要 `wait_window`，并在点击步骤传 `container:true`。另有 `wait_ready`、`wait_server`（`serverId`）、`wait`（`durationMs`）、`assert_item`（`itemId/count`）、`assert_position`（`params.action` 为 `move_to`，只检查坐标）、`log`（`text`）、末步 `disconnect`。转服按登记别名调用并核对在线名册，要求代理可读、`network.read` 或 `network.manage`、`file.read`、`player.read` 和目标实例访问权限。等待消息只匹配游标之后的新消息。
+
+单次计划最多 64 步、64 KiB。单个 Bot 同时运行一个计划，控制面并发上限 32，每次最长 10 分钟。终态为 `completed/failed/cancelled`，失败或取消会跳过后续步骤。启用 `cleanup` 时在收尾阶段重新核对连接，再尝试让该 Bot 下线。报告留在当前控制面内存中，每个 Bot 保留最新一份，最多 256 份。报告保留用户显式填写的备注，避免在其中写入敏感内容。
+
+### GET /api/v1/bots/route-check
+
+传入 `instanceId`（目标子服）和 `proxyId`（登录代理），需要 `bot.read`、`file.read` 和 `network.read` 或 `network.manage`，并须可访问两台实例。编号不合法返回 400，缺权限返回 403，不在可见范围或未注册返回 404。
+
+响应包含 `instanceId`、`instanceName`、`proxyId`、`proxyName`、`kind`、`server`、`port`、`alias`、可用时的 `defaultAlias` 和 `ready`、`blockers`、`warnings`。若入口仅监听回环地址，返回 `localNodeId`，预检和启动限定在该代理节点。`backendNodeId` 指目标子服所在节点。检查在控制面通过 Worker 读取固定配置文件，每份上限 256 KiB，超限不解析。响应不返回原始文件、转发密钥。检查范围为面板运行状态与配置一致性，不建立玩家连接。
+
 ### POST /api/v1/bots/stress-sessions
+- 选择注册代理时 `instanceId` 仍为目标子服，`config.server` 和 `config.port` 指向入口，`config.proxyId` 与 `config.proxyAlias` 成对记录代理编号和目标别名。创建、预检和启动都会复核映射，映射变更或被阻断返回 409（`BOT_ROUTE_CHANGED`）。停止和取消不依赖当前转发配置。
+- 可选字段 `name` 用于显示和检索会话。去除首尾空白后最多 128 个字符，留空回退到 `namePrefix`。
+- 快速连接压测提交 `behavior: "idle"`、离线连接配置、正整数 `count` 和与数量一致的 `stable` 类型 `loadProfile`。创建后为待启动的 V2 会话。所有 V2 会话启动都要携带新鲜的预检凭据，旧会话保留兼容路径。
 - **描述**: 创建持久化 Bot 压测会话；FR-352 在原端点加性支持 Scenario V2，**不新增独立场景 HTTP endpoint**。
 - **关联 FR**: FR-352
 - **历史来源**: FR-042 / FR-274（仅追溯原端点与旧编排，不表示当前所有权）
@@ -2417,7 +2465,11 @@ Velocity 代理使用 `PUT` 和请求体 `{"versionId":12,"managedVelocity":true
 - **关联 FR**: FR-352
 - **历史来源**: FR-042 / FR-274（仅追溯原列表能力，不表示当前所有权）
 - **权限**: `bot:read`（按可访问实例集合收敛）
-- **Query**: `?page=1&pageSize=20`
+- 除 `page` 和 `pageSize` 外可组合以下查询参数。筛选在权限范围内、计数和分页之前生效，非法参数返回 400。
+  - `q` 最多 128 个字符，按会话名、Bot 前缀或实例名进行字面子串匹配。整数或 `#编号` 同时匹配会话 ID，请求中将 `#` 编码为 `%23`。
+  - `instanceId` 为正整数，限定目标实例。
+  - `runState` 可选 `active`（启动、运行、降级、停止或取消中）、`waiting`（待启动、预检中、就绪）、`ended`（全部终态）、`failed`（失败或错误）。优先使用 `runState`，历史会话回退到 `status`。
+- 列表项附带可用的 `instanceName`。`counts.total` 为已登记数量，在线数取 `loadCounts.connected` 或旧会话的 `counts.byStatus.connected`。
 - **响应**:
   ```json
   {

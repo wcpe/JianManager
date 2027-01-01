@@ -20,6 +20,7 @@ import (
 
 // BotStressSessionHandler Bot 压测会话路由处理器。
 type BotStressSessionHandler struct {
+	routeFiles service.BotRouteFiles
 	svc        *service.BotStressSessionService
 	authz      *service.AuthzService
 	preflight  *service.BotLoadPreflightService
@@ -67,6 +68,9 @@ func (h *BotStressSessionHandler) Create(c *gin.Context) {
 		}
 	}
 
+	if _, ok := h.validateRoute(c, req.InstanceID, string(req.Config)); !ok {
+		return
+	}
 	view, err := h.svc.Create(req)
 	targetID := uint(0)
 	if view != nil {
@@ -95,7 +99,24 @@ func (h *BotStressSessionHandler) List(c *gin.Context) {
 	}
 	page := parseIntDefault(c.Query("page"), 0)
 	pageSize := parseIntDefault(c.Query("pageSize"), 0)
-	res, err := h.svc.List(service.BotStressSessionListQuery{Page: page, PageSize: pageSize}, scopeIDs, scope)
+	query := service.BotStressSessionListQuery{Page: page, PageSize: pageSize, Q: strings.TrimSpace(c.Query("q")), RunState: c.Query("runState")}
+	if raw := c.Query("instanceId"); raw != "" {
+		id, parseErr := strconv.ParseUint(raw, 10, 63)
+		if parseErr != nil || id == 0 {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_REQUEST", "message": "实例编号无效"})
+			return
+		}
+		query.InstanceID = uint(id)
+	}
+	if utf8.RuneCountInString(query.Q) > 128 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_REQUEST", "message": "搜索条件过长"})
+		return
+	}
+	res, err := h.svc.List(query, scopeIDs, scope)
+	if errors.Is(err, service.ErrBotStressSessionInvalid) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_REQUEST", "message": "会话筛选无效"})
+		return
+	}
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "INTERNAL_ERROR", "message": "查询失败"})
 		return
@@ -139,6 +160,10 @@ func (h *BotStressSessionHandler) Preflight(c *gin.Context) {
 		writeBotLoadError(c, fmt.Errorf("%w: 当前状态为 %s", service.ErrBotLoadInvalidState, session.Status))
 		return
 	}
+	localNodeID, ok := h.validateRoute(c, session.InstanceID, session.Config)
+	if !ok {
+		return
+	}
 	var req botLoadPreflightRequest
 	if err := bindOptionalJSON(c, &req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_REQUEST", "message": "请求参数错误"})
@@ -148,6 +173,13 @@ func (h *BotStressSessionHandler) Preflight(c *gin.Context) {
 	if err != nil || (req.ConnectRatePerSecondPerNode != 0 && (req.ConnectRatePerSecondPerNode < 1 || req.ConnectRatePerSecondPerNode > 50)) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_REQUEST", "message": "预检参数无效"})
 		return
+	}
+	if localNodeID != 0 {
+		if len(nodeIDs) > 0 && (len(nodeIDs) != 1 || nodeIDs[0] != localNodeID) {
+			c.JSON(http.StatusConflict, gin.H{"error": "BOT_ROUTE_CHANGED", "message": "代理只监听回环地址，请在代理所在节点发压"})
+			return
+		}
+		nodeIDs = []uint{localNodeID}
 	}
 	result, err := h.preflight.Preflight(c.Request.Context(), session, service.BotLoadPreflightInput{
 		TargetBots: session.BotCount, ExecutorNodeIDs: nodeIDs,
@@ -179,6 +211,23 @@ func (h *BotStressSessionHandler) Start(c *gin.Context) {
 	session, ok := h.loadManagedSession(c, id)
 	if !ok {
 		return
+	}
+	localNodeID, ok := h.validateRoute(c, session.InstanceID, session.Config)
+	if !ok {
+		return
+	}
+	if localNodeID != 0 {
+		plan, planErr := service.DecodeBotLoadAllocationPlan(session.AllocationPlan)
+		if planErr != nil {
+			c.JSON(http.StatusConflict, gin.H{"error": "BOT_ROUTE_CHANGED", "message": "请在代理所在节点重新预检"})
+			return
+		}
+		for _, a := range plan.Allocations {
+			if a.ExecutorNodeID != localNodeID {
+				c.JSON(http.StatusConflict, gin.H{"error": "BOT_ROUTE_CHANGED", "message": "代理节点已变化，请重新预检"})
+				return
+			}
+		}
 	}
 	var req botLoadStartRequest
 	if err := bindOptionalJSON(c, &req); err != nil {
@@ -566,6 +615,7 @@ func writeBotCommandScheduleValidationError(c *gin.Context, err *service.Command
 
 // RegisterRoutes 注册压测会话路由。
 func (h *BotStressSessionHandler) RegisterRoutes(rg *gin.RouterGroup) {
+	rg.GET("/bots/route-check", h.RouteCheck)
 	rg.POST("/bots/stress-test", h.Create)
 	sessions := rg.Group("/bots/stress-sessions")
 	{

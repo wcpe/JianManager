@@ -37,9 +37,8 @@ test.describe('全局 Bot 管理页重构（mock 模式真浏览器）', () => {
     await expect(page.getByRole('heading', { name: 'Bot 管理' })).toBeVisible()
     await expect(page.getByText('2 实例 · 2 节点')).toBeVisible()
     await expect(page.getByText('舰队健康')).toBeVisible()
-    // 页头说明已收进问号图标（aria-label 含「压测舰队…」），会与下面的「压测」按钮撞名，
-    // 故这里必须 exact（旧写法会触发 strict mode violation）。
-    await expect(page.getByRole('button', { name: '压测', exact: true })).toBeVisible()
+    await expect(page.getByRole('button', { name: '快速压测', exact: true })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'YAML 编排', exact: true })).toBeVisible()
     await expect(page.getByRole('button', { name: '生存服', exact: true })).toBeVisible()
     await expect(page.getByRole('button', { name: '空岛服', exact: true })).toBeVisible()
     await expect(page.getByText('GuardBot')).toHaveCount(0)
@@ -56,7 +55,8 @@ test.describe('全局 Bot 管理页重构（mock 模式真浏览器）', () => {
     await page.getByRole('tab', { name: '实例', exact: true }).click()
     const survival = botGroupCard(page, '生存服')
     await survival.getByRole('button', { name: '在控制台打开' }).click()
-    await expect(page).toHaveURL(/\/instances\/1$/)
+    await expect(page).toHaveURL(/\/instances\/1\?tab=terminal&side=bot$/)
+    await expect(page.locator('#instance-tabpanel-bot')).toBeVisible()
     await expect(page.getByRole('heading', { name: 'survival-1', exact: true })).toBeVisible()
     await page.screenshot({ path: path.join(artifactsDir, 'bot-overview-open-console.png'), fullPage: true })
 
@@ -70,6 +70,10 @@ test.describe('全局 Bot 管理页重构（mock 模式真浏览器）', () => {
 
     await survivalAgain.getByRole('combobox').click()
     await page.getByRole('option', { name: '设为巡逻' }).click()
+    const target = page.getByRole('dialog')
+    await expect(target.getByRole('button', { name: '保存' })).toBeDisabled()
+    await target.getByRole('textbox').fill('0,64,0;10,64,3')
+    await target.getByRole('button', { name: '保存' }).click()
     await expect(page.getByText('成功 2 · 失败 0')).toBeVisible()
     await page.getByRole('tab', { name: '行为', exact: true }).click()
     const patrol = botGroupCard(page, 'patrol')

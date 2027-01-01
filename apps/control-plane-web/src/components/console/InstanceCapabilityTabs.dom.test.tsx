@@ -66,14 +66,14 @@ describe('InstanceConsolePage 能力画像门控', () => {
     }
   })
 
-  it('proxy（id=2）：合并监控并保留子服拓扑/玩家/插件/配置，无业务/Bot', async () => {
+  it('proxy（id=2）：合并监控并保留子服拓扑/玩家/插件/配置，包含 Bot，无业务', async () => {
     const user = userEvent.setup()
     renderWithProviders(<InstanceConsolePage instanceId={2} />)
     const bar = await tabBar()
-    for (const label of ['概览', '控制台', '文件配置', '子服拓扑', '监控', '玩家', '插件', '配置', '设置']) {
+    for (const label of ['概览', '控制台', '文件配置', '子服拓扑', '监控', '玩家', '插件', 'Bot', '配置', '设置']) {
       expect(within(bar).getByRole('tab', { name: label })).toBeInTheDocument()
     }
-    for (const label of ['进程', '健康检查', '业务', 'Bot']) {
+    for (const label of ['进程', '健康检查', '业务']) {
       expect(within(bar).queryByRole('tab', { name: label })).toBeNull()
     }
     await user.click(within(bar).getByRole('tab', { name: '监控' }))

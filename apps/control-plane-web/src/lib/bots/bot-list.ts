@@ -110,7 +110,8 @@ export function groupBots(bots: BotInfo[], groupBy: BotGroupBy): BotGroup[] {
 /** 安全解析 Bot 的 JSON 配置字符串，解析失败时返回占位（与 BotsPage 一致）。 */
 export function parseBotConfig(config: string): BotConfig {
   try {
-    return JSON.parse(config) as BotConfig
+    const value = JSON.parse(config)
+    return value && typeof value === 'object' ? value as BotConfig : { server: '', port: 0, auth: '' }
   } catch {
     return { server: '', port: 0, auth: '' }
   }

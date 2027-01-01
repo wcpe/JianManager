@@ -153,7 +153,7 @@ describe('BotsPage（mock 假后端）', () => {
     // 后会话列表在「压测会话」tab；舰队「压测」仍可创建，创建后切 tab 验收列表。
     renderWithProviders(<BotsPage />, { route: '/bots' })
 
-    await userEvent.click(await screen.findByRole('button', { name: '压测' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'YAML 编排' }))
     const dialog = await screen.findByRole('dialog')
     await userEvent.click(within(dialog).getByText('选择实例'))
     await userEvent.click(await screen.findByRole('button', { name: '生存服' }))
@@ -178,7 +178,7 @@ describe('BotsPage（mock 假后端）', () => {
     stubCrossDomain()
     renderWithProviders(<BotsPage />, { route: '/bots' })
 
-    await userEvent.click(await screen.findByRole('button', { name: '压测' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'YAML 编排' }))
     const dialog = await screen.findByRole('dialog')
     const yaml = within(dialog).getByLabelText('YAML 编排') as HTMLTextAreaElement
 
@@ -238,7 +238,7 @@ describe('BotsPage（mock 假后端）', () => {
 
     renderWithProviders(<BotsPage />, { route: '/bots' })
 
-    await userEvent.click(await screen.findByRole('button', { name: '压测' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'YAML 编排' }))
     const dialog = await screen.findByRole('dialog')
     await userEvent.click(within(dialog).getByText('选择实例'))
     await userEvent.click(await screen.findByRole('button', { name: '生存服' }))

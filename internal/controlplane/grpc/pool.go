@@ -5,11 +5,13 @@ import (
 
 	"google.golang.org/grpc"
 
+	"github.com/wcpe/JianManager/proto/botgamepb"
 	"github.com/wcpe/JianManager/proto/workerpb"
 )
 
 // Client gRPC 客户端封装。
 type Client struct {
+	BotGame       botgamepb.BotGameServiceClient
 	Conn          *grpc.ClientConn
 	Worker        workerpb.WorkerServiceClient
 	SafeLifecycle workerpb.SafeLifecycleServiceClient
@@ -67,7 +69,7 @@ func (p *ClientPool) Get(nodeUUID string) (*Client, bool) {
 	if tp != nil {
 		if ch, tunneled := tp.Channel(nodeUUID); tunneled {
 			// 隧道客户端按取即建（轻量封装，无底层 Conn 需管理）。
-			return &Client{Worker: workerpb.NewWorkerServiceClient(ch), SafeLifecycle: workerpb.NewSafeLifecycleServiceClient(ch), ArtifactCache: workerpb.NewArtifactCacheServiceClient(ch), NodeUUID: nodeUUID}, true
+			return &Client{BotGame: botgamepb.NewBotGameServiceClient(ch), Worker: workerpb.NewWorkerServiceClient(ch), SafeLifecycle: workerpb.NewSafeLifecycleServiceClient(ch), ArtifactCache: workerpb.NewArtifactCacheServiceClient(ch), NodeUUID: nodeUUID}, true
 		}
 		return nil, false
 	}

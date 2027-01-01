@@ -586,3 +586,45 @@ func mustJSONRawString(t *testing.T, value string) json.RawMessage {
 	require.NoError(t, err)
 	return raw
 }
+
+func TestBotStressSessionOperatorFilters(t *testing.T) {
+	db := newBotStressSessionTestDB(t)
+	inst := createBotStressInstance(t, db)
+	svc := newBotStressSessionService(t, db)
+	other := model.Instance{Name: "Other", NodeID: inst.NodeID, ServerPort: 25570}
+	require.NoError(t, db.Create(&other).Error)
+	for _, id := range []uint{inst.ID, other.ID, inst.ID} {
+		_, err := svc.Create(CreateBotStressSessionRequest{
+			InstanceID: id, Name: " Test_1 ", NamePrefix: "xyz", Count: 3, Behavior: "idle",
+			LoadProfile: json.RawMessage(`{"type":"stable","targetBots":3,"rampUpSeconds":5,"durationSeconds":60}`),
+		})
+		require.NoError(t, err)
+	}
+	scope := []uint{inst.ID}
+	for _, q := range []string{"test_1", "xyz", "inst"} {
+		list, err := svc.List(BotStressSessionListQuery{Q: q, RunState: "waiting", Page: 2, PageSize: 1}, scope, true)
+		require.NoError(t, err)
+		require.Equal(t, int64(2), list.Total)
+		require.Len(t, list.Items, 1)
+		require.Equal(t, "inst", list.Items[0].InstanceName)
+		require.Equal(t, "Test_1", list.Items[0].Name)
+		require.Equal(t, 2, list.Items[0].SchemaVersion)
+	}
+	byID, err := svc.List(BotStressSessionListQuery{Q: "#1"}, scope, true)
+	require.NoError(t, err)
+	require.Len(t, byID.Items, 1)
+	require.Equal(t, uint(1), byID.Items[0].ID)
+	for _, filter := range []BotStressSessionListQuery{
+		{InstanceID: other.ID}, {Q: "%"}, {Q: "other"}, {Q: "#2"}, {Q: "2"}, {RunState: "active"},
+	} {
+		list, err := svc.List(filter, scope, true)
+		require.NoError(t, err)
+		require.Zero(t, list.Total)
+	}
+	require.NoError(t, db.Model(&model.BotStressSession{}).Where("instance_id = ?", inst.ID).Updates(map[string]any{"run_state": "degraded", "status": "running"}).Error)
+	runList, err := svc.List(BotStressSessionListQuery{InstanceID: inst.ID, RunState: "active"}, nil, false)
+	require.NoError(t, err)
+	require.Equal(t, int64(2), runList.Total)
+	_, err = svc.List(BotStressSessionListQuery{RunState: "invalid"}, nil, false)
+	require.ErrorIs(t, err, ErrBotStressSessionInvalid)
+}

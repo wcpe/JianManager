@@ -10,7 +10,7 @@
  * @sync apps/control-plane-web/src/pages/BotsPage.tsx（容器保留 useBotBatch/useBots 取数与路由装配）
  * @since（组件受控化迁包；原页全局 Bot 页分组总览与单组批量会话与模板页签）
  */
-import type { ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Button } from '@jianmanager/ui/components/button'
@@ -25,7 +25,8 @@ import {
 } from '@jianmanager/ui/components/select'
 import { TableCell, TableRow } from '@jianmanager/ui/components/table'
 import { BotHealthBar } from '@/components/views/console/BotHealthBar'
-import { PeekRow } from '@/components/views/bots/BotListParts'
+import { acceptsTarget, behaviors, managed } from '@/lib/bots/bot-control'
+import { BehaviorConfigDialog, PeekRow } from '@/components/views/bots/BotListParts'
 import type { BotBatchAction, BotInfo, BotSummaryGroup } from '@/lib/bots/bot'
 import type { GroupByDim } from '@/lib/bots/bots-overview'
 
@@ -38,7 +39,7 @@ import type { GroupByDim } from '@/lib/bots/bots-overview'
 export const BOT_PEEK_PAGE_SIZE = 10
 
 /** 单组批量菜单可下发的行为集合（与后端 behavior 枚举对齐）。 */
-const BEHAVIOR_OPTIONS = ['idle', 'guard', 'follow', 'patrol'] as const
+const BEHAVIOR_OPTIONS = behaviors
 
 /** 
  * 分组操作区（卡片/行复用）：在控制台打开（仅实例维度）+ 单组批量菜单。
@@ -48,6 +49,7 @@ const BEHAVIOR_OPTIONS = ['idle', 'guard', 'follow', 'patrol'] as const
  * 路由跳转由容器注入（包内不依赖 react-router）。
  */
 export interface BotGroupActionsProps {
+  canManage?: boolean
   /** 分组维度：仅 instance 维度给「在控制台打开」入口（其余维度没有对应的实例深链）。 */
   groupBy: GroupByDim
   /** 在控制台打开该组实例页；仅 instance 维度会渲染该按钮。 */
@@ -55,10 +57,10 @@ export interface BotGroupActionsProps {
   /** 单组批量在途：禁用下拉，避免连点重复下发。 */
   pending?: boolean
   /** 单组批量下发（容器接 mutation 与结果提示）；`behavior` 仅在设行为动作时传入。 */
-  onRunBatch: (action: BotBatchAction, behavior?: string) => void
+  onRunBatch: (action: BotBatchAction, behavior?: string, target?: string) => void
 }
 
-export function BotGroupActions({ groupBy, onOpenInConsole, pending = false, onRunBatch }: BotGroupActionsProps) {
+export function BotGroupActions({ canManage = true, groupBy, onOpenInConsole, pending = false, onRunBatch }: BotGroupActionsProps) {
   const { t } = useTranslation()
   return (
     <>
@@ -67,7 +69,7 @@ export function BotGroupActions({ groupBy, onOpenInConsole, pending = false, onR
           {t('bots.openInConsole')}
         </Button>
       )}
-      <BotGroupBatchMenu pending={pending} onRunBatch={onRunBatch} />
+      {canManage && <BotGroupBatchMenu pending={pending} onRunBatch={onRunBatch} />}
     </>
   )
 }
@@ -80,18 +82,26 @@ function BotGroupBatchMenu({
   /** 批量在途：禁用下拉。 */
   pending: boolean
   /** 上报所选动作；选项值 `behavior:<name>` 表示「设为该行为」，其余为直接动作。 */
-  onRunBatch: (action: BotBatchAction, behavior?: string) => void
+  onRunBatch: (action: BotBatchAction, behavior?: string, target?: string) => void
 }) {
   const { t } = useTranslation()
+  const [config, setConfig] = useState('')
   return (
+    <>
+    <BehaviorConfigDialog open={!!config} behavior={config} target="" onClose={() => setConfig('')}
+      onApply={target => { onRunBatch('set-behavior', config, target); setConfig('') }} />
     <Select
       value=""
       onValueChange={(v: string) => {
-        if (v.startsWith('behavior:')) onRunBatch('set-behavior', v.slice('behavior:'.length))
+        if (v.startsWith('behavior:')) {
+          const name = v.slice('behavior:'.length)
+          if (acceptsTarget(name)) setConfig(name)
+          else onRunBatch('set-behavior', name, '')
+        }
         else onRunBatch(v as BotBatchAction)
       }}
     >
-      <SelectTrigger size="sm" className="w-28" disabled={pending}>
+      <SelectTrigger size="sm" className="w-20" disabled={pending}>
         <SelectValue placeholder={t('bots.batch')} />
       </SelectTrigger>
       <SelectContent>
@@ -104,6 +114,7 @@ function BotGroupBatchMenu({
         <SelectItem value="delete">{t('bots.batchDelete')}</SelectItem>
       </SelectContent>
     </Select>
+    </>
   )
 }
 
@@ -115,6 +126,7 @@ function BotGroupBatchMenu({
  * 两者均属应用侧装配。窥视插槽按函数传入且仅在展开时调用，故折叠行不会建窥视元素、也不会取数。
  */
 export interface BotGroupRowProps {
+  selectable?: boolean
   /** 本行对应的分组（键 / 展示名 / 在线数 / 总数）。 */
   group: BotSummaryGroup
   /** 本行是否被勾选（批量选择的成员）。 */
@@ -132,6 +144,7 @@ export interface BotGroupRowProps {
 }
 
 export function BotGroupRow({
+  selectable = true,
   group,
   checked,
   onCheck,
@@ -144,9 +157,9 @@ export function BotGroupRow({
 
   return (
     <>
-      <TableRow>
+      <TableRow className="max-md:grid max-md:grid-cols-[auto_minmax(0,1fr)_3rem_auto] max-md:items-center max-md:border-b max-md:[&>td]:border-0">
         <TableCell>
-          <Checkbox checked={checked} onCheckedChange={onCheck} aria-label={t('bots.select')} />
+          {selectable && <Checkbox checked={checked} onCheckedChange={onCheck} aria-label={t('bots.select')} />}
         </TableCell>
         <TableCell>
           <Button
@@ -154,7 +167,7 @@ export function BotGroupRow({
             variant="invisible"
             size="auto"
             // 分组名 + 折叠箭头：视觉上是单元格里的一段文字，故不自带按钮外壳（invisible + auto）
-            className="flex items-center justify-start gap-1.5 text-left font-medium hover:underline"
+            className="flex max-w-full items-center justify-start gap-1.5 text-left font-medium hover:underline"
             onClick={onToggleExpand}
           >
             <span className="text-muted-foreground">{expanded ? '▾' : '▸'}</span>
@@ -165,13 +178,13 @@ export function BotGroupRow({
           <BotHealthBar total={group.total} online={group.online} />
         </TableCell>
         <TableCell className="text-right tabular-nums">{group.total}</TableCell>
-        <TableCell>
-          <div className="flex items-center justify-end gap-1">{actions}</div>
+        <TableCell className="max-md:col-span-4">
+          <div className="flex flex-wrap items-center justify-end gap-1">{actions}</div>
         </TableCell>
       </TableRow>
       {expanded && renderPeek && (
-        <TableRow className="bg-muted/30 hover:bg-muted/30">
-          <TableCell colSpan={5} className="p-0">
+        <TableRow className="bg-muted/30 hover:bg-muted/30 max-md:block">
+          <TableCell colSpan={5} className="p-0 max-md:block">
             {renderPeek()}
           </TableCell>
         </TableRow>
@@ -187,6 +200,8 @@ export function BotGroupRow({
  * （规则同页码与筛选）；翻页只上报意图（`onPage`），钳制与请求由容器负责。
  */
 export interface BotGroupPeekProps {
+  selected?: number[]
+  onToggle?: (id: number) => void
   /** 本页成员；缺省按空列表渲染。 */
   items?: BotInfo[]
   /** 命中总数（分页信封口径，供总页数与「共 N 个」文案）。 */
@@ -201,7 +216,7 @@ export interface BotGroupPeekProps {
   onOpenBot: (id: number) => void
 }
 
-export function BotGroupPeek({ items, total, isLoading = false, page, onPage, onOpenBot }: BotGroupPeekProps) {
+export function BotGroupPeek({ selected, onToggle, items, total, isLoading = false, page, onPage, onOpenBot }: BotGroupPeekProps) {
   const { t } = useTranslation()
 
   if (isLoading) {
@@ -219,7 +234,8 @@ export function BotGroupPeek({ items, total, isLoading = false, page, onPage, on
     <div className="px-4 py-3">
       <ul className="divide-y text-sm">
         {list.map((bot) => (
-          <PeekRow key={bot.id} bot={bot} onOpen={() => onOpenBot(bot.id)} />
+          <PeekRow key={bot.id} bot={bot} onOpen={() => onOpenBot(bot.id)}
+            select={onToggle && !managed(bot) && <Checkbox aria-label={bot.name} checked={selected?.includes(bot.id)} onCheckedChange={() => onToggle(bot.id)} />} />
         ))}
       </ul>
       <PaginationBar

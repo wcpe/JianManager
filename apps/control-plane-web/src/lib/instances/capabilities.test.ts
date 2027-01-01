@@ -41,13 +41,13 @@ describe('capabilityProfileFor（本地兜底表）', () => {
     }
   })
 
-  it('proxy 画像：有 bcTopology/process/health/config，无 metrics(TPS)/business/bot', () => {
+  it('proxy 画像：有 bcTopology/process/health/config，含 Bot，无 metrics(TPS)/business', () => {
     const p = capabilityProfileFor('minecraft_java', 'proxy')
     expect(p.mcSemantics).toBe(false)
-    for (const cap of ['bcTopology', 'players', 'plugins', 'process', 'health', 'config'] as const) {
+    for (const cap of ['bcTopology', 'players', 'plugins', 'bot', 'process', 'health', 'config'] as const) {
       expect(p.capabilities).toContain(cap)
     }
-    for (const cap of ['metrics', 'business', 'bot'] as const) {
+    for (const cap of ['metrics', 'business'] as const) {
       expect(p.capabilities).not.toContain(cap)
     }
   })

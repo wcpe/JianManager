@@ -72,7 +72,7 @@ export function BotGroupOverview({
       {groups.length === 0 ? (
         <p className="rounded-lg border py-10 text-center text-muted-foreground">{t('bots.empty')}</p>
       ) : view === 'card' ? (
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
+        <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,19rem),1fr))] gap-3">
           {groups.map((group) => (
             <Fragment key={group.key}>
               {renderCard({
@@ -87,8 +87,8 @@ export function BotGroupOverview({
         </div>
       ) : (
         <div className="rounded-lg border">
-          <Table>
-            <TableHeader className="bg-muted/50">
+          <Table className="max-md:block">
+            <TableHeader className="bg-muted/50 max-md:hidden">
               <TableRow>
                 <TableHead className="w-10" />
                 <TableHead>{t(`bots.groupDim_${groupBy}`)}</TableHead>
@@ -97,7 +97,7 @@ export function BotGroupOverview({
                 <TableHead className="w-44 text-right">{t('bots.actions')}</TableHead>
               </TableRow>
             </TableHeader>
-            <TableBody>
+            <TableBody className="max-md:block">
               {groups.map((group) => (
                 <Fragment key={group.key}>
                   {renderRow({

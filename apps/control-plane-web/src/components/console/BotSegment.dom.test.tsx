@@ -52,6 +52,10 @@ describe('控制台实例内 Bot 管理段', () => {
     await userEvent.click(await screen.findByRole('option', { name: '巡逻' }))
     await userEvent.click(within(batchBar).getByRole('button', { name: '批量设行为' }))
 
+    const target = await screen.findByRole('dialog')
+    await userEvent.type(within(target).getByRole('textbox'), '0,64,0;10,64,3')
+    await userEvent.click(within(target).getByRole('button', { name: '保存' }))
+
     await waitFor(() => {
       const guardRow = screen.getByText('GuardBot').closest('li') as HTMLElement
       expect(within(guardRow).getByText('巡逻')).toBeInTheDocument()

@@ -38,17 +38,19 @@ export interface BotLoadNodesResponse {
 }
 
 
-export interface CreateBotLoadRunRequest {
+export type CreateBotLoadRunRequest = {
   instanceId: number
   count: number
   name: string
   namePrefix: string
-  config: { server: string; port: number; auth: 'offline'; version?: string }
+  config: { server: string; port: number; auth: 'offline'; version?: string; proxyId?: number; proxyAlias?: string }
   executorNodeIds?: number[]
   loadProfile?: BotLoadProfile
   thresholds?: BotLoadThresholds
-  commandSchedule?: BotLoadCommandSchedule
-}
+} & (
+  | { commandSchedule: BotLoadCommandSchedule; behavior?: never }
+  | { behavior: 'idle'; loadProfile: BotLoadProfile; commandSchedule?: never }
+)
 
 export interface CreateBotLoadRunFromTemplateRequest {
   instanceId: number
@@ -186,7 +188,9 @@ export function useCreateBotLoadRunFromTemplate() {
 
 /** 预检运行。 */
 export function usePreflightBotLoadRun() {
+  const qc = useQueryClient()
   return useMutation({
+    onSuccess: () => qc.invalidateQueries({ queryKey: RUNS_KEY }),
     mutationFn: async ({
       id,
       executorNodeIds,
