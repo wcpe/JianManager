@@ -108,7 +108,7 @@ func (h *AlertHandler) DeleteRule(c *gin.Context) {
 // ── 告警事件 ──
 
 func (h *AlertHandler) ListEvents(c *gin.Context) {
-	f := service.EventFilter{}
+	f := service.EventFilter{Viewer: currentUserID(c), Access: getAccess(c)}
 	// 严格解析：非法值必须 400。此前 `resolved=oops` 会被静默当成 false，
 	// 调用方得到的是一份「合法但含义相反」的列表（例如把非法值当成未解决）。
 	if v := c.Query("ruleId"); v != "" {
@@ -190,7 +190,7 @@ func (h *AlertHandler) AcknowledgeEvent(c *gin.Context) {
 	}
 	uid, _ := c.Get(middleware.CtxUserID)
 	userID, _ := uid.(uint)
-	event, err := h.alertSvc.Acknowledge(id, userID)
+	event, err := h.alertSvc.Acknowledge(id, userID, getAccess(c))
 	if err != nil {
 		if errors.Is(err, service.ErrAlertEventNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "NOT_FOUND"})
@@ -215,7 +215,7 @@ func (h *AlertHandler) MarkEventsRead(c *gin.Context) {
 		}
 		eventID = uint(parsed)
 	}
-	if err := h.alertSvc.MarkRead(eventID); err != nil {
+	if err := h.alertSvc.MarkReadFor(currentUserID(c), eventID, getAccess(c)); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "INTERNAL_ERROR"})
 		return
 	}
@@ -224,7 +224,7 @@ func (h *AlertHandler) MarkEventsRead(c *gin.Context) {
 
 // UnreadCount 返回未读告警数（站内角标）。
 func (h *AlertHandler) UnreadCount(c *gin.Context) {
-	n, err := h.alertSvc.UnreadCount()
+	n, err := h.alertSvc.UnreadFor(currentUserID(c), getAccess(c))
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "INTERNAL_ERROR"})
 		return
@@ -472,7 +472,7 @@ func (h *AlertHandler) QQBindTaskStatus(c *gin.Context) {
 
 // markAllRead 标记全部未读为已读（read-all 路由，避免与 :id/read 冲突单独成端点）。
 func (h *AlertHandler) markAllRead(c *gin.Context) {
-	if err := h.alertSvc.MarkRead(0); err != nil {
+	if err := h.alertSvc.MarkReadFor(currentUserID(c), 0, getAccess(c)); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "INTERNAL_ERROR"})
 		return
 	}

@@ -78,12 +78,10 @@ func TestRunAsync_LinksInstance(t *testing.T) {
 		BEFORE INSERT ON tasks
 		WHEN NEW.kind = 'import' AND NEW.instance_id != 42
 		BEGIN SELECT RAISE(ABORT, 'instance_id 必须随任务创建写入'); END`).Error)
-	// 阻止后台抢先推进到 running，使断言稳定观察刚创建的 pending 行。
-	require.NoError(t, db.Exec(`CREATE TRIGGER keep_runasync_pending
-		BEFORE UPDATE OF state ON tasks
-		WHEN NEW.state = 'running'
-		BEGIN SELECT RAISE(IGNORE); END`).Error)
-
+	// 在插入事务内记录初始值，后续真实的 running 更新必须成功才能执行任务。
+	require.NoError(t, db.Exec("CREATE TABLE initial_task (task_id TEXT, state TEXT, instance_id INTEGER)").Error)
+	require.NoError(t, db.Exec(`CREATE TRIGGER capture_runasync_pending AFTER INSERT ON tasks
+ BEGIN INSERT INTO initial_task VALUES(NEW.task_id,NEW.state,NEW.instance_id); END`).Error)
 	svc := NewTaskService(db)
 	block := make(chan struct{})
 	taskID := svc.RunAsync(RunSpec{NodeID: 1, InstanceID: 42, Kind: model.TaskKindImport, Title: "导入 x", CreatedBy: 1},
@@ -93,7 +91,7 @@ func TestRunAsync_LinksInstance(t *testing.T) {
 		})
 	require.NotEmpty(t, taskID, "INSERT 未携带 instance_id 时触发器会拒绝创建")
 	var task model.Task
-	require.NoError(t, db.Where("task_id = ?", taskID).First(&task).Error)
+	require.NoError(t, db.Table("initial_task").Where("task_id = ?", taskID).Take(&task).Error)
 	require.Equal(t, model.TaskStatePending, task.State)
 	require.Equal(t, uint(42), task.InstanceID)
 	close(block)
@@ -110,4 +108,22 @@ func TestRunAsync_DefaultDetail(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "排队中", task.Detail)
 	close(block)
+}
+
+func TestRunAsync_RequiresRunningTransition(t *testing.T) {
+	db := newRunAsyncDB(t)
+	require.NoError(t, db.Exec(`CREATE TRIGGER deny_running BEFORE UPDATE OF state ON tasks
+ WHEN NEW.state='running' BEGIN SELECT RAISE(IGNORE); END`).Error)
+	svc := NewTaskService(db)
+	ran := make(chan struct{})
+	id := svc.RunAsync(RunSpec{Kind: model.TaskKindApprovalExecute, CreatedBy: 1}, func(context.Context, func(int, string)) (string, error) {
+		close(ran)
+		return "", nil
+	})
+	require.Empty(t, id, "启动失败必须让调用方释放预占资源")
+	select {
+	case <-ran:
+		t.Fatal("执行权未取得仍启动了任务")
+	default:
+	}
 }

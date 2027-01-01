@@ -257,6 +257,7 @@ type Services struct {
 	Notification *service.NotificationService
 	// 统一通知中心：聚合站内信 + 告警为一条只读通知流。
 	NotificationFeed *service.NotificationFeedService
+
 	// Stats 对外只读统计契约：六组 /stats/* 只读端点；
 	// nil 时整组端点不注册（等价「未启用对外统计」）。
 	Stats *service.StatsService
@@ -873,14 +874,15 @@ func setupWithAccessLog(svcs *Services, jwtSecret string, access gin.LoggerConfi
 		// 站内信：认证用户只读/操作自己的站内信。
 		if svcs.Notification != nil {
 			notificationHandler := NewNotificationHandler(svcs.Notification)
-			notificationHandler.RegisterRoutes(permRead("notification.read", "alert.read"))
+			notificationHandler.RegisterRoutes(permRead("notification.read"))
 		}
 
 		// 统一通知中心：聚合站内信 + 告警为一条只读通知流，
-		// 页眉单铃铛 + 通知中心页消费。认证用户（消息按本人、告警全局）。
+		// 页眉单铃铛 + 通知中心页消费。认证用户（消息按本人、告警按授权范围）。
 		if svcs.NotificationFeed != nil {
+			registerInbox(protected, svcs.NotificationFeed, svcs.Authz, svcs.ApprovalExec)
 			notificationFeedHandler := NewNotificationFeedHandler(svcs.NotificationFeed)
-			notificationFeedHandler.RegisterRoutes(permRead("notification.read", "alert.read"))
+			notificationFeedHandler.RegisterRoutes(permRead("notification.read", "alert.read", "alert.manage"))
 		}
 	}
 

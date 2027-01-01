@@ -70,6 +70,9 @@ func NewApprovalExecutor(db *gorm.DB, svc *ApprovalService, tasks *TaskService) 
 	return &ApprovalExecutor{db: db, svc: svc, tasks: tasks, adapters: map[string]ApprovalAdapter{}}
 }
 
+// Supports 仅用于展示已装配的能力，不认领审批或触发执行。
+func (e *ApprovalExecutor) Supports(action string) bool { return e != nil && e.adapters[action] != nil }
+
 // RegisterAdapter 登记某 action 的执行器（供的登记表装配）。
 func (e *ApprovalExecutor) RegisterAdapter(action string, fn ApprovalAdapter) {
 	if e.adapters == nil {
@@ -195,9 +198,11 @@ func (e *ApprovalExecutor) Execute(ctx context.Context, ticketID uint) error {
 			Timeout:    timeout,
 			InstanceID: instanceIDFromTarget(&ticket),
 			Kind:       model.TaskKindApprovalExecute,
-			Title:      fmt.Sprintf("审批执行：%s", ticket.Action),
-			CreatedBy:  ticket.ApplicantUserID,
-			Detail:     "审批已批准，开始执行",
+			ApprovalID: ticket.ID,
+
+			Title:     fmt.Sprintf("审批执行：%s", ticket.Action),
+			CreatedBy: ticket.ApplicantUserID,
+			Detail:    "审批已批准，开始执行",
 		}, func(runCtx context.Context, stage func(int, string)) (string, error) {
 			stage(10, "执行中")
 			execErr := run(runCtx)
@@ -221,6 +226,9 @@ func (e *ApprovalExecutor) Execute(ctx context.Context, ticketID uint) error {
 		}
 		if taskID == "" && ticket.Action == safeReleaseAction {
 			return e.finish(ticketID, receiptID, ErrSafeReleaseBlocked)
+		}
+		if taskID == "" {
+			return e.finish(ticketID, receiptID, errors.New("审批任务未能启动"))
 		}
 		return nil
 	}

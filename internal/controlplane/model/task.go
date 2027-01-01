@@ -74,10 +74,11 @@ const (
 // Task 一条长耗时跨进程任务（如 JDK 安装）。
 // task_id 为业务唯一键（UUID），Worker 经心跳上报进度时据此 upsert。
 type Task struct {
-	ID     uint   `gorm:"primaryKey" json:"id"`
-	TaskID string `gorm:"type:varchar(64);uniqueIndex;not null" json:"taskId"`
-	NodeID uint   `gorm:"index" json:"nodeId"`
-	Kind   string `gorm:"type:varchar(64);not null;index" json:"kind"`
+	ApprovalID uint   `gorm:"index" json:"approvalId,omitempty"`
+	ID         uint   `gorm:"primaryKey" json:"id"`
+	TaskID     string `gorm:"type:varchar(64);uniqueIndex;not null" json:"taskId"`
+	NodeID     uint   `gorm:"index" json:"nodeId"`
+	Kind       string `gorm:"type:varchar(64);not null;index" json:"kind"`
 	// InstanceID 关联实例（provision/import/clone 等实例级长操作任务用）；0=无关联。
 	// 启动闸据此拦截「工作目录尚未就绪就点启动」的实例（在途任务未终态即拒启）。
 	InstanceID uint `gorm:"index" json:"instanceId"`

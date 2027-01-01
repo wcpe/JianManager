@@ -18,11 +18,12 @@ const (
 
 // Notification 站内信。一条投递给某用户的消息，可关联到产生它的任务。
 type Notification struct {
-	ID     uint              `gorm:"primaryKey" json:"id"`
-	UserID uint              `gorm:"index;not null" json:"userId"` // 收件人
-	Level  NotificationLevel `gorm:"type:varchar(16);not null;default:info" json:"level"`
-	Title  string            `gorm:"type:varchar(256);not null" json:"title"`
-	Body   string            `gorm:"type:text" json:"body"`
+	DeliveryKey *string           `gorm:"size:64;uniqueIndex" json:"-"`
+	ID          uint              `gorm:"primaryKey" json:"id"`
+	UserID      uint              `gorm:"index;not null" json:"userId"` // 收件人
+	Level       NotificationLevel `gorm:"type:varchar(16);not null;default:info" json:"level"`
+	Title       string            `gorm:"type:varchar(256);not null" json:"title"`
+	Body        string            `gorm:"type:text" json:"body"`
 	// TaskID 关联任务的业务 ID（可空，非任务类通知留空）。
 	TaskID string `gorm:"type:varchar(64);index" json:"taskId,omitempty"`
 	// ReadAt 已读时间，nil 表示未读。

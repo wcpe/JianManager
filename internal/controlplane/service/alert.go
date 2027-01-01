@@ -520,6 +520,8 @@ func (s *AlertService) DeleteRule(id uint) error {
 
 // EventFilter 告警事件列表筛选条件（：关键字 / 时间范围 / 分页）。
 type EventFilter struct {
+	Access       *UserAccess
+	Viewer       uint
 	RuleID       *uint
 	Resolved     *bool
 	Acknowledged *bool
@@ -557,6 +559,9 @@ func (s *AlertService) ListEvents(f EventFilter) ([]AlertEventView, int64, error
 		pageSize = 50
 	}
 	q := s.db.Model(&model.AlertEvent{})
+	if f.Access != nil {
+		q = scopedAlerts(s.db, f.Access)
+	}
 	if f.RuleID != nil {
 		q = q.Where("rule_id = ?", *f.RuleID)
 	}
@@ -588,6 +593,9 @@ func (s *AlertService) ListEvents(f EventFilter) ([]AlertEventView, int64, error
 	var events []model.AlertEvent
 	if err := q.Preload("Rule").Order("fired_at DESC").
 		Limit(pageSize).Offset((page - 1) * pageSize).Find(&events).Error; err != nil {
+		return nil, 0, err
+	}
+	if err := s.applyAlertReads(f.Viewer, events); err != nil {
 		return nil, 0, err
 	}
 	views := make([]AlertEventView, len(events))
@@ -724,13 +732,12 @@ func (s *AlertService) ListBurningAlertsAt(at time.Time) ([]AlertEventView, erro
 }
 
 // Acknowledge 确认/认领一条告警事件。记录确认人与时间，并置为已读。
-func (s *AlertService) Acknowledge(eventID uint, userID uint) (*model.AlertEvent, error) {
+func (s *AlertService) Acknowledge(eventID uint, userID uint, access ...*UserAccess) (*model.AlertEvent, error) {
 	now := time.Now()
-	result := s.db.Model(&model.AlertEvent{}).Where("id = ?", eventID).Updates(map[string]interface{}{
+	result := scopedAlerts(s.db, access...).Where("id = ?", eventID).Updates(map[string]interface{}{
 		"acknowledged":    true,
 		"acknowledged_by": userID,
 		"acknowledged_at": now,
-		"read":            true,
 	})
 	if result.Error != nil {
 		return nil, result.Error
@@ -742,6 +749,7 @@ func (s *AlertService) Acknowledge(eventID uint, userID uint) (*model.AlertEvent
 	if err := s.db.Preload("Rule").First(&event, eventID).Error; err != nil {
 		return nil, ErrAlertEventNotFound
 	}
+	event.Read = true
 	return &event, nil
 }
 
