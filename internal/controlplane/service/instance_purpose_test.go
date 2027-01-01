@@ -135,7 +135,33 @@ func TestStaleTagEditorCannotUndoBinding(t *testing.T) {
 	require.NoError(t, e)
 	require.NoError(t, desk.db.Model(&model.Instance{}).Where("id=?", 2).Update("tags", `["environment:test","namespace:test","blue"]`).Error)
 	edit := []string{"other"}
+	before := model.ParseTags(stale.Tags)
+	_, e = svc.Update(stale.ID, UpdateInstanceFields{Tags: &edit, ExpectedTags: &before})
+	require.ErrorIs(t, e, ErrInstanceTagsChanged)
+	plan := &beaconPlan{assignments: []beaconPlanAssignment{{instanceID: stale.ID, tags: []string{"zone:blue"}}}}
+	require.ErrorIs(t, applyTags(desk.db, plan, map[uint]*model.Instance{stale.ID: stale}, nil), ErrInstanceTagsChanged)
 	res := svc.instanceUpdateQuery(stale, UpdateInstanceFields{Tags: &edit}).Updates(map[string]any{"tags": `["other"]`})
 	require.NoError(t, res.Error)
 	require.Zero(t, res.RowsAffected)
+}
+
+func TestSameRouteLegacyOnboarding(t *testing.T) {
+	for _, env := range []string{"test", "prod"} {
+		desk, _, _ := newDesk(t)
+		id, role := uint(2), DevelopmentPlane
+		if env == "prod" {
+			id, role = 1, ProductionPlane
+		}
+		pinDesk(t, desk, role, "")
+		require.NoError(t, desk.db.Model(&model.Instance{}).Where("id=?", id).Updates(map[string]any{"tags": `["env:` + env + `","platform:velocity"]`, "status": model.InstanceStatusStopped, "work_dir": "sample"}).Error)
+		b := GuideBinding{NodeID: 1, Name: env + "-velocity", Environment: "dev", Platform: "velocity"}
+		_, e := desk.BindGuide(t.Context(), 7, id, b)
+		require.ErrorIs(t, e, ErrDeskBlocked)
+		b.Environment = env
+		progress, e := desk.BindGuide(t.Context(), 7, id, b)
+		require.NoError(t, e)
+		require.True(t, progress.Configured)
+		_, e = desk.BindGuide(t.Context(), 7, id, b)
+		require.ErrorIs(t, e, ErrDeskBlocked)
+	}
 }

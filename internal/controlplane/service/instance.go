@@ -910,6 +910,8 @@ func (s *InstanceService) GetByID(id uint) (*model.Instance, error) {
 	return &instance, nil
 }
 
+var ErrInstanceTagsChanged = errors.New("实例标签已变化，请刷新后重新编辑")
+
 // UpdateInstanceFields 实例可更新字段（nil 表示不变）。
 // tags 用于环境/标签多维分组：写入前规范化（去空/去重/保序），
 // 环境维度复用 `env:` 前缀标签，不单独建字段。
@@ -921,12 +923,13 @@ type UpdateInstanceFields struct {
 	// LaunchSpec MC 结构化启动规格 JSON（配置源明面化：startup.launchSpec 内联项写入）。
 	// nil=不变；写入仅更新持久化字段并同步 Worker 下次启动规格，不在 Update 内重派生 start_command
 	// （start_command 由 Create 派生，二者保持一致由调用方负责）。
-	LaunchSpec  *string
-	AutoStart   *bool
-	AutoRestart *bool
-	JDKID       *uint
-	EnvVars     *map[string]string
-	Tags        *[]string
+	LaunchSpec   *string
+	AutoStart    *bool
+	AutoRestart  *bool
+	JDKID        *uint
+	EnvVars      *map[string]string
+	Tags         *[]string
+	ExpectedTags *[]string
 	// Role 实例角色（backend/proxy/universal/beacon）；nil=不变。
 	// 允许改角色是为了纠正建实例时的误选（如把 BungeeCord 建成了 backend，
 	// 导致群组拓扑与注册关系都认不出它是代理）。变更只写本表，不做级联：
@@ -977,6 +980,9 @@ func (s *InstanceService) Update(id uint, f UpdateInstanceFields) (*model.Instan
 	// 推送判定要在写入**前**取旧值：GORM 的 Updates(map) 会把新值反射写回 instance 指针，
 	// 写入后再读 instance 已是新值，改名/改归属的比较必然相等（会静默漏推）。
 	if f.Tags != nil {
+		if f.ExpectedTags != nil && !sameTags(model.ParseTags(instance.Tags), *f.ExpectedTags) {
+			return nil, ErrInstanceTagsChanged
+		}
 		proposed := *instance
 		raw, _ := json.Marshal(model.NormalizeTags(*f.Tags))
 		proposed.Tags = string(raw)
@@ -984,7 +990,7 @@ func (s *InstanceService) Update(id uint, f UpdateInstanceFields) (*model.Instan
 		if before.production && (!after.production || deskEnvironment(instance) == "prod" && deskEnvironment(&proposed) != "prod") {
 			return nil, ErrProductionConfirmation
 		}
-		bound := before.environment != "" || before.namespace != ""
+		bound := before.environment != "" || before.namespace != "" || s.deployment != nil && s.deployment.Role == ProductionPlane
 		changedRoute := before.environment != after.environment || before.namespace != after.namespace || bound && before.alias != after.alias
 		if s.deployment != nil && (before.conflict || changedRoute || !s.deployment.accepts(&proposed)) {
 			return nil, ErrPlaneMismatch
@@ -1119,7 +1125,7 @@ func (s *InstanceService) Update(id uint, f UpdateInstanceFields) (*model.Instan
 			return nil, fmt.Errorf("更新实例失败: %w", result.Error)
 		}
 		if f.Tags != nil && result.RowsAffected != 1 {
-			return nil, ErrPlaneMismatch
+			return nil, ErrInstanceTagsChanged
 		}
 	}
 

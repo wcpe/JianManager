@@ -96,9 +96,12 @@ func applyTags(tx *gorm.DB, p *beaconPlan, instancesByID map[uint]*model.Instanc
 		if strings.TrimSpace(newRaw) == strings.TrimSpace(inst.Tags) {
 			continue // 标签无变化：不写库，幂等拉取不产生无谓的 updated_at 抖动
 		}
-		if err := tx.Model(&model.Instance{}).Where("id = ?", a.instanceID).
-			Update("tags", newRaw).Error; err != nil {
-			return fmt.Errorf("更新实例 %d 标签失败: %w", a.instanceID, err)
+		result := tx.Model(&model.Instance{}).Where("id = ? AND COALESCE(tags,'') = ?", a.instanceID, inst.Tags).Update("tags", newRaw)
+		if result.Error != nil {
+			return fmt.Errorf("更新实例 %d 标签失败: %w", a.instanceID, result.Error)
+		}
+		if result.RowsAffected != 1 {
+			return ErrInstanceTagsChanged
 		}
 	}
 	return nil

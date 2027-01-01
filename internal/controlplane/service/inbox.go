@@ -79,16 +79,17 @@ type InboxScope struct {
 }
 type inboxView struct {
 	InboxScope
-	db         *gorm.DB
-	now        time.Time
-	full       bool
-	history    bool
-	env        map[uint]string
-	items      []InboxItem
-	jobs       map[string]model.Task
-	executions map[uint]model.Task
-	linked     map[uint]bool
-	notes      map[string][]model.Notification
+	db            *gorm.DB
+	now           time.Time
+	full          bool
+	history       bool
+	env           map[uint]string
+	crashPriority map[uint]int
+	items         []InboxItem
+	jobs          map[string]model.Task
+	executions    map[uint]model.Task
+	linked        map[uint]bool
+	notes         map[string][]model.Notification
 }
 
 func inboxKey(kind string, id uint) string { return fmt.Sprintf("%s-%d", kind, id) }
@@ -101,6 +102,7 @@ func (v *inboxView) allowed(ids []uint) bool {
 	return true
 }
 func (v *inboxView) loadInstances() error {
+	v.crashPriority = make(map[uint]int)
 	ids, restricted, err := v.Auth.AccessibleInstanceIDs(v.Access)
 	if err != nil {
 		return err
@@ -143,15 +145,17 @@ func (v *inboxView) loadInstances() error {
 			env = "prod"
 		}
 		v.env[r.ID] = env
+		p := 1
+		switch {
+		case v.Auth.deployment.simulated(&r):
+			p = 2
+		case v.Auth.deployment.protects(&r) || env == "gateway":
+			p = 0
+		case env == "test" || env == "dev":
+			p = 2
+		}
+		v.crashPriority[r.ID] = p
 		if r.Status == model.InstanceStatusCrashed && v.Access.Can("instance.read") {
-			p := 1
-			if v.Auth.deployment.simulated(&r) {
-				p = 2
-			} else if env == "prod" || env == "gateway" {
-				p = 0
-			} else if env == "test" || env == "dev" {
-				p = 2
-			}
 			snapshot := snapshots[r.ID]
 			at := snapshot.OccurredAt
 			if at.IsZero() {
@@ -252,8 +256,10 @@ func (v *inboxView) incidents() error {
 		} else if r.Level == model.AlertLevelWarn && v.now.Sub(r.FiredAt) >= 10*time.Minute {
 			p = 1
 		}
-		if len(target) > 0 && label == "instance_crash" && (v.env[r.TargetID] == "test" || v.env[r.TargetID] == "dev") {
-			p = 2
+		if len(target) > 0 && label == "instance_crash" {
+			if priority, ok := v.crashPriority[r.TargetID]; ok && priority != 1 {
+				p = priority
+			}
 		}
 		if r.Acknowledged {
 			p, state = 2, "acknowledged"

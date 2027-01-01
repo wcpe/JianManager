@@ -63,6 +63,7 @@ export function freeTagsOf(inst: Pick<InstanceInfo, 'tags'>): string[] {
       !t.startsWith(ENV_TAG_PREFIX) &&
       !t.toLowerCase().startsWith(LEGACY_ENV_TAG_PREFIX) &&
       !t.toLowerCase().startsWith(NAMESPACE_TAG_PREFIX) &&
+      !/^(platform|role|purpose|deployment):/i.test(t) &&
       !t.startsWith(REGION_TAG_PREFIX) &&
       !t.startsWith(ZONE_TAG_PREFIX),
   )
@@ -77,8 +78,9 @@ export function collectInstanceFilterOptions(instances: InstanceInfo[]) {
   for (const inst of instances) {
     const parsed = parseTags(inst.tags)
     if (parsed.length === 0) continue
-    const { locked, free } = partitionInstanceTags(parsed)
-    const env = envOf({ tags: parsed })
+    const { locked, free, env: alias } = partitionInstanceTags(parsed)
+    // 旧版面板缺少筛选候选接口，只能按原标签查询旧环境。
+    const env = inst.labels ? envOf({ tags: parsed }) : alias
     for (const tag of locked) {
       if (!tag.startsWith(REGION_TAG_PREFIX) && !tag.startsWith(ZONE_TAG_PREFIX)) tags.add(tag)
     }
@@ -86,6 +88,14 @@ export function collectInstanceFilterOptions(instances: InstanceInfo[]) {
     for (const tag of free) tags.add(tag)
   }
   return { envOptions: [...envs].sort(), tagOptions: [...tags].sort() }
+}
+
+export function purposeBadgeKey(labels?: InstanceInfo['labels']) {
+  const purpose = labels?.purpose
+  if (purpose === 'simulation' || purpose === 'conflict' || purpose === 'unbound' || purpose === 'production') {
+    return `grouping.purpose_${purpose}`
+  }
+  return ''
 }
 
 /** 分组维度。 */

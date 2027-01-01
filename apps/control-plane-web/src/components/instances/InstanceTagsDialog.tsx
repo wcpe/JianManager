@@ -38,7 +38,7 @@ export default function InstanceTagsDialog({
       onClose={onClose}
       onSave={async (merged) => {
         try {
-          await update.mutateAsync({ id: instanceId, body: { tags: mergeEditedTags(tags, merged) } })
+          await update.mutateAsync({ id: instanceId, body: { tags: mergeEditedTags(tags, merged), expectedTags: tags } })
           toast.success(t('grouping.tagsSaved'))
           return true
         } catch {

@@ -1,3 +1,4 @@
+import type { InstanceLabels } from './instance-types'
 import { parseTags } from './instance-grouping'
 import type { StatusLevel } from '@jianmanager/ui'
 import { hasRuntimeDrift, type RuntimeDriftFields } from '@/lib/runtime-assets/runtime-drift'
@@ -6,6 +7,7 @@ export type InstanceLifecycleAction = 'start' | 'stop' | 'restart'
 export type InstanceLifecycleKind = 'running' | 'starting' | 'stopping' | 'stopped' | 'awaiting_confirmation' | 'failed' | 'provisioning' | 'notice' | 'submitting'
 export interface LifecycleInstanceLike extends RuntimeDriftFields {
   name?: string
+  labels?: InstanceLabels
   tags?: string | string[] | null
   status: string
   statusReason?: string
@@ -37,10 +39,18 @@ export function isRebuildingInstance(inst: Pick<LifecycleInstanceLike, 'status' 
   return inst.status === 'DAMAGED' && (inst.statusReason ?? '').trimStart().startsWith('重建中')
 }
 
-export function productionInstance(instance?: Pick<LifecycleInstanceLike, 'name' | 'tags'>) {
+export function productionInstance(instance?: Pick<LifecycleInstanceLike, 'name' | 'tags' | 'labels'>) {
   if (!instance) return false
-  if (/^prod(?:[-_]|$)/i.test(instance.name?.trim() ?? '')) return true
-  return parseTags(instance.tags).some(tag => /^(?:environment|env|namespace):\s*prod(?:uction)?$/i.test(tag))
+  const labels = instance.labels
+  if (labels) {
+    if (labels.conflict || labels.deployment === 'production') return true
+    if (labels.purpose === 'simulation') {
+      return labels.deployment !== 'development' || labels.environment !== 'prod' || labels.namespace !== 'prod'
+    }
+    if (labels.purpose === 'production' || labels.purpose === 'conflict') return true
+  }
+  // 兼容旧版面板的显式环境标签。实例名不参与判定。
+  return parseTags(instance.tags).some(tag => /^\s*(?:environment|env|namespace)\s*:\s*prod(?:uction)?\s*$/i.test(tag))
 }
 
 /** 状态栏、侧栏菜单和二次确认共用同一份进程状态，避免等待复核时重复启动。 */

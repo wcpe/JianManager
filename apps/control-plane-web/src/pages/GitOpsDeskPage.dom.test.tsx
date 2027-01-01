@@ -32,6 +32,17 @@ describe('发布工作台', () => {
     )
   })
 
+  it('演练路由不展示正式应急或维护入口', async () => {
+    server.use(http.get(API('/instances/22'), () => HttpResponse.json({
+      id: 22, name: 'sample', tags: ['environment:prod', 'namespace:prod'], status: 'RUNNING',
+      labels: { deployment: 'development', purpose: 'simulation', environment: 'prod', namespace: 'prod', conflict: false },
+    })))
+    show()
+    expect(await screen.findByText(/此实例用于模拟生产/)).toBeInTheDocument()
+    expect(screen.queryByRole('tab', { name: /应急/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '重启' })).not.toBeInTheDocument()
+  })
+
   it('只有申请人输入完整实例名才允许提交原摘要', async () => {
     const user = userEvent.setup()
     const write = vi.fn()

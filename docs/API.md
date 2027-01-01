@@ -16,7 +16,7 @@
 | --- | --- |
 | GET `/deployment` | 面板身份、Worker TLS、信任状态。仅平台管理员可看测试验收公钥 |
 | GET `/guide/:id` | 目标归属、最近完成快照、来源提交、本修订受管与采样计数、本人已验收测试及其回退 |
-| POST `/guide/:id/bind` | 管理员提交 nodeId、name、environment 和 platform，仅首次绑定已停服导入实例 |
+| POST `/guide/:id/bind` | 管理员提交 nodeId、name、environment 和 platform，仅首次绑定已停服导入实例或补全同环境缺失的标签 |
 | GET `/guide/:id/inventory` | 返回相对候选 paths、jars 与 omitted，不读取正文 |
 | POST `/guide/:id/draft` | workspaceId、revision、nodeId、paths、jars。省略 digest 预览，携带相同请求及摘要重新读取确认 |
 | GET `/orders/:id/proof` | 本人已验证的 test 单返回 claims 与 signature，含文件变更摘要和插件引用，无配置正文 |
@@ -426,7 +426,7 @@ MCP 工具 node_mcbot_check 与 node_mcbot_update 要求 node.operate 及目标�
   - `status` 状态（`RUNNING` 等）
   - `role` 角色（`backend`/`proxy`/`universal`/`beacon`）
   - `networkId` 群组（Network 软标签）ID（FR-047）
-  - `env` 环境维度（`dev`/`test`/`prod`，对应 `env:` 前缀标签，FR-047）
+  - `env` 环境维度（`dev`/`test`/`prod`，优先使用 `env:`，兼容 `environment:`，FR-047）
   - `tag` 单个自由标签精确匹配（FR-047）
 - 节点、用户组和群组的 ID 筛选值须为正整数。列表、分页搜索和计数均在收到空值、非数字或越界值时返回 `400 INVALID_REQUEST`。非平台管理员仍忽略 `groupId`。
 - **示例**: `?nodeId=1&networkId=2&env=prod&tag=survival&status=RUNNING`
@@ -464,7 +464,7 @@ MCP 工具 node_mcbot_check 与 node_mcbot_update 要求 node.operate 及目标�
 - **用途**。为实例列表提供跨页的环境与标签候选。沿用 FR-247 的实例搜索作用域。
 - **权限**。需要 `instance.read`。非平台管理员限定在可访问的用户组内，忽略请求中的 `groupId`。受限令牌还要同时满足节点和实例范围。
 - **查询** 支持与分页搜索相同的 `q`、`nodeId`、`networkId`、`groupId`、`instanceGroupId`、`processType`、`role`、`status`、`uuid`、`env` 和 `tag`。忽略排序、页码和每页数量。环境候选保留标签条件，忽略当前环境条件，标签候选反之。
-- **响应**。成功返回 200，例如 `{"envOptions":["dev","prod"],"tagOptions":["environment:legacy","lobby"]}`。两个数组按值去重、升序排列，空结果为 `[]`。首个有效的 `env:` 值作为环境。标签排除 `env:`、`region:`、`zone:`，旧版导入的 `environment:` 与 `namespace:` 保留原值用于标签查询。
+- **响应**。成功返回 200，例如 `{"envOptions":["dev","prod"],"tagOptions":["environment:legacy","lobby"]}`。两个数组按值去重、升序排列，空结果为 `[]`。首个有效的 `env:` 值作为环境，缺失时使用首个有效的 `environment:` 值。标签排除 `env:`、`region:`、`zone:`，旧版导入的 `environment:` 与 `namespace:` 保留原值用于标签查询。
 - **错误**。无效资源编号返回 400 `INVALID_REQUEST`，未认证返回 401，无读取权限返回 403 `FORBIDDEN`，查询失败返回 500 `INTERNAL_ERROR`。
 
 ### GET /api/v1/instances/aggregate
@@ -542,7 +542,7 @@ MCP 工具 node_mcbot_check 与 node_mcbot_update 要求 node.operate 及目标�
     "diskLimitMb": 0
   }
   ```
-- **说明**: `tags` 传数组（含空数组 `[]` 清空）覆盖标签；环境维度复用 `env:` 前缀（FR-047），无独立字段。`cpuLimit`/`memLimitMb`/`diskLimitMb` 传值覆盖，缺省或 `null` 不变，`0` 或负值清除显式配置。容器 CPU 和内存设置在 Docker 下次启动时生效。Linux daemon 使用实例的环境变量声明或 `-Xmx`，无法确定内存预算时默认拒绝启动。详见[部署指南](DEPLOY.md#用户内存上限与实例启动)。磁盘限额仅持久化展示。
+- **说明**: `tags` 传数组覆盖标签，须保留受管路由，只有无受管绑定时才可清空全部标签。编辑器同时传 `expectedTags` 原始标签数组。原值过期时返回 409 和 `TAGS_CHANGED`，受管维度冲突时返回 409 和 `PROTECTED_LABELS`。`cpuLimit`/`memLimitMb`/`diskLimitMb` 传值覆盖，缺省或 `null` 不变，`0` 或负值清除显式配置。容器 CPU 和内存设置在 Docker 下次启动时生效。Linux daemon 使用实例的环境变量声明或 `-Xmx`，无法确定内存预算时默认拒绝启动。详见[部署指南](DEPLOY.md#用户内存上限与实例启动)。磁盘限额仅持久化展示。
 - **`role`（FR-433）**: 取值 `backend`/`proxy`/`universal`/`beacon`。用于纠正建实例时的角色误选——如 BungeeCord 代理被建成 `backend` 时，群组拓扑（查 `role='proxy'`）与代理注册都认不出它。**非法值返回 400**（与 `POST /instances` 的 grandfather 语义刻意不同：创建时未指定/非法静默回落 `universal` 以兼容旧调用，而更新是显式改角色，静默回落会让调用方误以为改成功）。**不做隐式级联**：把 `proxy` 改成其他角色时，该实例原有的 `server_registrations` 保留而非自动清理——与「删除 network 不触及注册关系」同口径，避免误删运维数据；如需清理请走 `DELETE /proxies/:id/registrations/:rid`。`beacon` 为配套服务实例角色（如 Beacon 控制面），属非群组服角色：不参与 proxy↔backend 拓扑、不适用 MC 探针与后端注册、不参与玩家查询。
 - **`type`（FR-454）**: 取值 `minecraft_java`/`generic`（**非法值返回 400**）。与 `role` 是**两个独立字段**，改 `role` 不会替调用方猜 `type`。**硬不变量**：`role=beacon` ⇒ `type=generic`——传 `role=beacon` 时 `type` 一律被归一为 `generic`（即便同请求显式传 `minecraft_java`），并把 `probe_port` 归零；改为其它不适用探针的角色/类型（`proxy`、`generic`）时 `probe_port` 同样归零。因此把 Beacon 实例改回可加载探针的 MC 服务端时，必须**同时显式传** `{"role":"backend","type":"minecraft_java"}`——否则实例会停留在 `IsProbeApplicable=false`（不分配探针端口、不采集 `/metrics`）。未改 `role`/`type` 的普通更新不触碰 `type`/`probe_port`。
 - **关联 FR**: FR-005, FR-047, FR-079（资源限额）, FR-433（角色）, FR-454（role/type 与探针端口自洽）

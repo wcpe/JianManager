@@ -214,3 +214,28 @@ func TestInboxDeliveryOneActionAcrossApprovalAndSteps(t *testing.T) {
 	require.Equal(t, "activated", pair.State)
 	require.Zero(t, load("summary").Pending)
 }
+
+func TestInboxMergedCrashUsesDeploymentPurpose(t *testing.T) {
+	db := testdb.New(t)
+	auth := NewAuthzService(db)
+	feed := NewNotificationFeedService(db, NewNotificationService(db), NewAlertService(db))
+	scope := InboxScope{Access: &UserAccess{UserID: 3, IsPlatformAdmin: true}, Auth: auth}
+	rule := model.AlertRule{Name: "sample", TargetType: "instance"}
+	require.NoError(t, db.Create(&rule).Error)
+	item := model.Instance{UUID: "demo", Name: "sample", Status: model.InstanceStatusCrashed, Tags: `["environment:prod","namespace:prod"]`}
+	require.NoError(t, db.Create(&item).Error)
+	event := model.AlertEvent{RuleID: rule.ID, TargetID: item.ID, TriggerType: "instance_crash", Level: "critical", FiredAt: time.Now()}
+	require.NoError(t, db.Create(&event).Error)
+	auth.SetDeployment(&Deployment{Role: DevelopmentPlane, simulations: map[string]struct{}{item.UUID: {}}})
+	load := func() InboxItem {
+		r, e := feed.Inbox(t.Context(), scope, InboxFilter{View: "all", Size: 30})
+		require.NoError(t, e)
+		require.Len(t, r.Items, 1)
+		return r.Items[0]
+	}
+	require.Equal(t, 2, load().Priority)
+	auth.SetDeployment(&Deployment{Role: ProductionPlane})
+	require.NoError(t, db.Model(&item).Update("tags", "[]").Error)
+	require.NoError(t, db.Delete(&event).Error)
+	require.Zero(t, load().Priority)
+}

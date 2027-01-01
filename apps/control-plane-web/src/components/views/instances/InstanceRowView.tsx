@@ -23,7 +23,7 @@ import { Button } from '@jianmanager/ui/components/button'
 import { Checkbox } from '@jianmanager/ui/components/checkbox'
 import { TableCell, TableRow } from '@jianmanager/ui/components/table'
 import { cn } from '@jianmanager/ui'
-import { envOf, freeTagsOf, regionOf, zoneOf } from '@/lib/instances/instance-grouping'
+import { purposeBadgeKey, envOf, freeTagsOf, regionOf, zoneOf } from '@/lib/instances/instance-grouping'
 import { INSTANCE_KIND_LABEL_KEY, instanceKindOf, type InstanceKind } from '@/lib/instances/instance-kind'
 import type { InstanceInfo } from '@/lib/instances/instance-types'
 import { RoleBadge } from '@/components/views/instances/InstanceTableParts'
@@ -212,9 +212,8 @@ function InstanceRowViewImpl({
   const kindOf = (i: InstanceInfo) => instanceKindOf(i)
   const instEnv = envOf(inst)
   const free = freeTagsOf(inst)
-  const purpose = inst.labels?.purpose
-  const envLabel = purpose === 'simulation' || purpose === 'conflict' || purpose === 'unbound'
-    ? t(`grouping.purpose_${purpose}`)
+  const badge = purposeBadgeKey(inst.labels)
+  const envLabel = badge ? t(badge)
     : instEnv ? t(`grouping.env_${instEnv}`, { defaultValue: instEnv }) : ''
   // 环境 + 自由标签的完整列表：标签列单行裁剪后，靠 title 仍能看全（见下方标签列注释）。
   const tagsTitle = [envLabel, ...free].filter(Boolean).join(' · ')

@@ -576,6 +576,7 @@ describe('SidebarResourcePanel 实例右键菜单', () => {
     await waitFor(() =>
       expect(actions.onUpdateTags).toHaveBeenCalledWith({
         id: 7,
+        expectedTags: ['env:prod', 'region:r1', 'zone:z1', '自由'],
         tags: ['env:prod', 'region:r1', 'zone:z1', '自由', '新增'],
       }),
     )

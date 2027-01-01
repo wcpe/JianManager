@@ -446,6 +446,7 @@ export interface UpdateInstanceBody {
   jdkId?: number
   /** 传数组（含空数组）覆盖标签；不传则不变。 */
   tags?: string[]
+  expectedTags?: string[]
   /** 自定义启动环境变量：传对象（含空对象=清空）覆盖，不传则不变。变更对下次启动生效。 */
   envVars?: Record<string, string>
   /** docker 资源限额：传值（含 0=清除限制）覆盖，不传则不变。变更对下次启动生效。 */

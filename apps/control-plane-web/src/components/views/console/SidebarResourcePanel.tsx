@@ -95,7 +95,7 @@ import InstanceTagsDialog from '@/components/views/instances/InstanceTagsDialog'
 import DangerConfirm from '@/components/views/common/DangerConfirm'
 import { sidebarInstanceStatus, sidebarLifecycleControls, type StatusFilterKey } from '@/lib/console/sidebar-instance-status'
 import type { TopologyNetwork } from '@/api/topology'
-import { envOf, freeTagsOf, parseTags } from '@/lib/instances/instance-grouping'
+import { purposeBadgeKey, envOf, freeTagsOf, parseTags } from '@/lib/instances/instance-grouping'
 import {
   editableTagsOf,
   lockedTagsOf,
@@ -221,8 +221,8 @@ function environmentDisplayOf(raw: string, translate: (key: string) => string): 
 /** 自由标签可能与本地化后的环境名称相同，去重后再截取，给其他标签留出位置。 */
 function displayTagsOf(inst: InstanceInfo | undefined, translate: (key: string) => string) {
   const environment = inst ? envOf(inst) : ''
-  const environmentLabel = inst?.labels?.purpose === 'simulation'
-    ? translate('grouping.purpose_simulation')
+  const badge = purposeBadgeKey(inst?.labels)
+  const environmentLabel = badge ? translate(badge)
     : environmentDisplayOf(environment, translate)
   const tags = new Set(inst ? freeTagsOf(inst) : [])
   tags.delete('')
@@ -306,7 +306,7 @@ export interface SidebarResourceActions {
   }) => Promise<{ added?: number } | void>
   onRemoveGroupMembers: (payload: { id: number; instanceIds: number[] }) => Promise<void>
   /** 保存实例标签（调用方已完成 env/region/zone 合并）。 */
-  onUpdateTags: (payload: { id: number; tags: string[] }) => Promise<void>
+  onUpdateTags: (payload: { id: number; tags: string[]; expectedTags: string[] }) => Promise<void>
   onStartInstance: (id: number) => void
   onStopInstance: (id: number) => void
   onRestartInstance: (id: number) => void
@@ -719,6 +719,7 @@ export function SidebarResourcePanel({
       await actions.onUpdateTags({
         id: tagsTarget.id,
         tags: mergeEditedTags(tagsTarget.tags, merged),
+        expectedTags: tagsTarget.tags,
       })
       notify('success', t('grouping.tagsSaved'))
       return true

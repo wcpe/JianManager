@@ -15,7 +15,7 @@ export const ZONE_TAG_PREFIX = 'zone:'
 
 /** 自由标签编辑时需原样保留的维度前缀（环境由弹窗的独立选择器接管）。 */
 export const LOCKED_TAG_PREFIXES = [
-  REGION_TAG_PREFIX, ZONE_TAG_PREFIX, 'environment:', 'namespace:', 'deployment:', 'purpose:',
+  REGION_TAG_PREFIX, ZONE_TAG_PREFIX, 'environment:', 'namespace:', 'platform:', 'role:', 'deployment:', 'purpose:',
 ] as const
 
 /** 全部保留维度前缀：编辑标签时不允许被自由标签编辑抹掉。 */

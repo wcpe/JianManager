@@ -4,6 +4,18 @@ import { canRunBatchAction } from './instance-batch'
 import { instanceLifecycleControls, instanceLifecyclePresentation, isProvisioningInstance } from './instance-lifecycle-status'
 
 describe('instanceLifecyclePresentation', () => {
+  it('按面板用途控制操作，改名不会切换生产保护', () => {
+    const item = { name: 'prod-shadow', status: 'RUNNING', tags: ['environment:prod', 'namespace:prod'] }
+    const labels = { deployment: 'development', purpose: 'simulation', environment: 'prod', namespace: 'prod', conflict: false } as const
+    expect(instanceLifecycleControls({ ...item, labels }).restart).toBe(true)
+    expect(instanceLifecycleControls({ ...item, tags: ['env:test'] }).stop).toBe(true)
+    expect(instanceLifecycleControls(item).stop).toBe(false)
+    expect(instanceLifecycleControls({ ...item, labels: { ...labels, conflict: true } }).stop).toBe(false)
+    expect(instanceLifecycleControls({ status: 'STOPPED', labels: {
+      ...labels, deployment: 'production', purpose: 'production', environment: '', namespace: '',
+    } }).start).toBe(false)
+  })
+
   it('没有生命周期记录时，节点离线不等于有待确认的操作', () => {
     expect(instanceLifecycleControls({ status: 'DAMAGED' }, true).pending).toBe(false)
     expect(instanceLifecycleControls({ status: 'STOPPED', lifecycle: { inFlight: true } }, true).pending).toBe(true)

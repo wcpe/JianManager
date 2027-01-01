@@ -57,6 +57,8 @@ describe('collectInstanceFilterOptions', () => {
   })
   it('旧版环境在侧栏有可读名称，服务端筛选仍使用实际存储的标签', () => {
     const imported = inst(5, 2, ['environment:dev', 'namespace:dev', 'region:r1'])
+    expect(collectInstanceFilterOptions([imported]).envOptions).toEqual([])
+    imported.labels = { deployment: 'development', environment: 'dev', namespace: 'dev', purpose: 'development', conflict: false }
     const native = inst(6, 2, ['env:prod', 'zone:z1'])
     expect(envOf(imported)).toBe('dev')
     expect(freeTagsOf(imported)).toEqual([])

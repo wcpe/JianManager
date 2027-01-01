@@ -68,7 +68,7 @@ export default function InstanceTagsDialog({
   const [freeTags, setFreeTags] = useState<string[]>(tags.filter((tg) => !tg.startsWith(ENV_TAG_PREFIX)))
   const [draft, setDraft] = useState('')
 
-  const bound = hasRouteBinding(lockedTags) || !!labels?.namespace || labels?.purpose === 'simulation'
+  const bound = labels?.deployment === 'production' || hasRouteBinding(lockedTags) || !!labels?.namespace || labels?.purpose === 'simulation'
   const visibleLocked = labels ? lockedTags.filter((tag) => !hasRouteBinding([tag])) : lockedTags
   const options = ENV_VALUES.filter((item) => {
     if (labels?.deployment === 'production') return item === 'prod'

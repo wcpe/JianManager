@@ -336,7 +336,8 @@ export default function GitOpsDeskPage() {
   const lookup = useInstance(allowed && loaded && Number.isSafeInteger(targetId) && targetId > 0 ? targetId : 0)
   const linked = !lookup.isError && lookup.data?.id === targetId ? lookup.data : undefined
   const selected = targetId ? linked : instance
-  const target = targetInfo(selected)
+  const simulation = selected?.labels?.purpose === 'simulation'
+  const target = simulation ? undefined : targetInfo(selected)
   const order = target && linked && Number.isSafeInteger(orderId) && orderId > 0 ? orderId : undefined
   if (!loaded) return <PageSkeleton aria-label={t('common.loading')} />
   if (!allowed) return <p role="alert">{t('desk.denied')}</p>
@@ -348,9 +349,9 @@ export default function GitOpsDeskPage() {
       <InstancePicker ariaLabel={t('desk.target')} value={selected?.id ?? null} valueLabel={selected?.name}
         placeholder={t('desk.choose')} className="w-full sm:w-80" onChange={(_, item) => { setParams({}); setInstance(item) }} />
       {target && <span className="font-mono text-sm">{target.environment} · #{target.id}</span>}
-      {(lookup.isError || (selected && !target)) && <p role="alert" className="text-sm text-danger-ink">{t('desk.noBinding')}</p>}
+      {(lookup.isError || (selected && !target && !simulation)) && <p role="alert" className="text-sm text-danger-ink">{t('desk.noBinding')}</p>}
     </div>
-    {target ? <Desk key={[owner, target.id, publish, order].join(':')} target={target} publish={publish} order={order} /> :
+    {simulation ? <p role="status" className="text-sm text-muted-foreground">{t('grouping.simulationDesk')}</p> : target ? <Desk key={[owner, target.id, publish, order].join(':')} target={target} publish={publish} order={order} /> :
       <Panel title={t('desk.startHere')} bodyClassName="grid gap-4 text-sm sm:grid-cols-3">
         {['flowDrafts', 'flowTest', 'flowProd'].map((key, index) => <div key={key} className="flex items-start gap-3">
           <span className="flex size-7 shrink-0 items-center justify-center rounded-full bg-muted font-medium">{index + 1}</span>
