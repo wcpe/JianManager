@@ -61,7 +61,7 @@ try {
     $env:APPDATA = Join-Path $work 'Roaming'
     [IO.File]::WriteAllText((Join-Path $work 'fixture.go'), @'
 package main
-import ("fmt";"os";"path/filepath")
+import ("bufio";"fmt";"os";"path/filepath")
 var version, id string
 func main(){
  if len(os.Args)!=2 {os.Exit(2)}
@@ -73,8 +73,11 @@ func main(){
      os.Exit(4)
    }
    if os.Args[1]=="--hold-path-lock" {
+     input := bufio.NewScanner(os.Stdin)
+     if !input.Scan() {os.Exit(6)}
      fmt.Println("locked")
-     os.Stdin.Read(make([]byte, 1))
+     for input.Scan() {}
+     if input.Err()!=nil {os.Exit(7)}
    }
    if os.Remove(lock)!=nil {os.Exit(5)}
  case "--version": fmt.Println(version)
@@ -244,8 +247,18 @@ func main(){
         $holder = [Diagnostics.Process]::Start($start)
         try {
             $ready = $holder.StandardOutput.ReadLineAsync()
+            # A redirected console may write a preamble before the first message.
+            # Receiving bytes must not release the lock before the pipe closes.
+            $holder.StandardInput.WriteLine('hold')
+            $holder.StandardInput.Flush()
             Assert-Result ($ready.Wait(15000) -and $ready.Result -ceq 'locked') 'Go writer acquired the lock'
-            Assert-Rejected 'PowerShell must honor the Go writer' { Set-JmCliUserPath $registryKey $default }
+            Assert-Result (-not $holder.HasExited -and [IO.Directory]::Exists($pathLock)) 'Go writer still owns the lock'
+            $busy = $false
+            try { Set-JmCliUserPath $registryKey $default } catch {
+                if ($_.Exception.Message -notlike 'User PATH is locked*') { throw }
+                $busy = $true
+            }
+            Assert-Result $busy 'PowerShell must honor the Go writer'
             Assert-Result ($null -eq $testKey.GetValue('Path')) 'no write while blocked'
             Assert-Result ([IO.Directory]::Exists($pathLock)) 'contender preserved owner lock'
             & $installer -Source $one -Version 1.2.3 -NoPath
