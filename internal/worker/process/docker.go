@@ -155,7 +155,8 @@ func (d *dockerStrategy) Start(ctx context.Context) error {
 	}
 
 	// 核对本节点的实际引擎后才能清理、创建或启动容器。
-	if err := d.mgr.checkDockerBinding(ctx, d.cli, true); err != nil {
+	proof, err := d.mgr.dockerStartProof(ctx, d.cli)
+	if err != nil {
 		d.state = StateCrashed
 		return err
 	}
@@ -167,6 +168,10 @@ func (d *dockerStrategy) Start(ctx context.Context) error {
 	}
 
 	// 清理可能残留的同名旧容器（上次异常退出未清理），避免 create 撞名。
+	if current, err := d.mgr.dockerStartProof(ctx, d.cli); err != nil || current != proof {
+		d.state = StateCrashed
+		return errDockerBinding
+	}
 	if err := d.removeExistingContainer(ctx); err != nil {
 		return err
 	}
@@ -249,10 +254,16 @@ func (d *dockerStrategy) Start(ctx context.Context) error {
 		return err
 	}
 	// Engine 可能执行启动后丢失回执。发令前必须先留下可跨 Worker 代次核对的容器 ID。
-	if err := d.mgr.saveDockerRun(d.spec.UUID, d.containerID); err != nil {
+	if err := d.mgr.saveDockerRun(d.spec.UUID, d.containerID, proof); err != nil {
 		d.closeAttachLocked()
 		d.state = StateCrashed
 		return fmt.Errorf("记录容器启动信息失败: %w", err)
+	}
+	if current, err := d.mgr.dockerStartProof(ctx, d.cli); err != nil || current != proof || ctx.Err() != nil {
+		d.mgr.forgetDockerRun(d.containerID)
+		d.closeAttachLocked()
+		d.state = StateCrashed
+		return errDockerBinding
 	}
 	if err := d.cli.ContainerStart(ctx, d.containerID, client.ContainerStartOptions{}); err != nil {
 		// 不重放启动。按本次创建返回的 ID 复核，不能以请求取消推断新容器没有运行。
@@ -266,6 +277,9 @@ func (d *dockerStrategy) Start(ctx context.Context) error {
 				state = d.confirmStartLocked()
 			}
 		}
+		if d.containerID != "" {
+			d.mgr.retainDockerBinding(proof)
+		}
 		switch state {
 		case StateRunning:
 			return nil
@@ -275,6 +289,7 @@ func (d *dockerStrategy) Start(ctx context.Context) error {
 			return fmt.Errorf("启动容器失败: %w", err)
 		}
 	}
+	d.mgr.retainDockerBinding(proof)
 	d.activateLocked()
 	return nil
 }
@@ -389,7 +404,7 @@ func (d *dockerStrategy) waitLoop(cli dockerAPI, containerID string) {
 	select {
 	case st, ok := <-statusCh:
 		if ok && st.Error == nil {
-			d.mgr.forgetDockerRun(containerID)
+			d.mgr.forgetExitedDockerRun(containerID)
 		}
 		exitCode = st.StatusCode
 	case err := <-errCh:
@@ -498,7 +513,7 @@ func (d *dockerStrategy) Kill() error {
 	if err := cli.ContainerRemove(context.Background(), containerID, client.ContainerRemoveOptions{Force: true}); err != nil && !errdefs.IsNotFound(err) {
 		return err
 	}
-	d.mgr.forgetDockerRun(containerID)
+	d.mgr.forgetExitedDockerRun(containerID)
 	return nil
 }
 
@@ -666,6 +681,9 @@ func verifyDetachedDocker(m *Manager, uuid string) error {
 	defer cli.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
+	if _, err := m.dockerStartProof(ctx, cli); err != nil {
+		return err
+	}
 	d := dockerStrategy{mgr: m, cli: cli, spec: CommandSpec{UUID: uuid}}
 	return d.removeExistingContainer(ctx)
 }
@@ -696,7 +714,7 @@ func (d *dockerStrategy) removeExistingContainer(ctx context.Context) error {
 			if err := d.cli.ContainerRemove(ctx, c.ID, client.ContainerRemoveOptions{}); err != nil && !errdefs.IsNotFound(err) {
 				return fmt.Errorf("清理已停止容器失败: %w", err)
 			}
-			d.mgr.forgetDockerRun(c.ID)
+			d.mgr.forgetExitedDockerRun(c.ID)
 			return nil
 		}
 	}

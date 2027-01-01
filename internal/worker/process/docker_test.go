@@ -692,3 +692,92 @@ func TestDockerDelayedExitCannotCloseReplacement(t *testing.T) {
 	d.waitLoop(old, "old-generation")
 	require.Equal(t, StateRunning, d.State())
 }
+
+type initialEngine struct {
+	*fakeDockerClient
+	id   string
+	fail string
+}
+
+func (f *initialEngine) DockerDaemon(context.Context) (string, error) { return f.id, nil }
+
+func (f *initialEngine) ImageList(ctx context.Context, opts client.ImageListOptions) ([]imagetypes.Summary, error) {
+	if f.fail == "list" {
+		return nil, errors.New("image list failed")
+	}
+	return f.fakeDockerClient.ImageList(ctx, opts)
+}
+
+func (f *initialEngine) ContainerStart(ctx context.Context, id string, opts client.ContainerStartOptions) error {
+	if f.fail == "start" {
+		return errors.New("start failed")
+	}
+	return f.fakeDockerClient.ContainerStart(ctx, id, opts)
+}
+
+func (f *initialEngine) ContainerInspect(ctx context.Context, id string) (containertypes.InspectResponse, error) {
+	if f.fail == "start" {
+		return containertypes.InspectResponse{ID: id, State: &containertypes.State{Status: "created"}}, nil
+	}
+	return f.fakeDockerClient.ContainerInspect(ctx, id)
+}
+
+func TestDockerFirstBindingRetry(t *testing.T) {
+	for _, fail := range []string{"list", "start"} {
+		t.Run(fail, func(t *testing.T) {
+			dir := t.TempDir()
+			m := NewManager(dir)
+			m.instances["sample"] = &Instance{UUID: "sample", State: StateStopped, processType: ProcessTypeDocker}
+			require.NoError(t, m.WriteInstanceIndex(dir))
+			d := newDockerStrategy(m, CommandSpec{UUID: "sample", Image: "example:1"})
+			wrong := &initialEngine{newFakeDockerClient(), "unintended", fail}
+			d.cli = wrong
+			require.ErrorContains(t, d.Start(t.Context()), fail+" failed")
+			require.NoFileExists(t, filepath.Join(dir, DockerBindingFile))
+			require.NoFileExists(t, filepath.Join(dir, dockerRunName("fakecontainerid0001")))
+			if wrong.attachConn != nil {
+				require.NoError(t, wrong.attachConn.Close())
+			}
+			correct := &initialEngine{newFakeDockerClient(), "original", ""}
+			d.cli = correct
+			t.Cleanup(func() {
+				_ = d.Close()
+				correct.signalExit(0)
+				if correct.attachConn != nil {
+					_ = correct.attachConn.Close()
+				}
+				d.wg.Wait()
+			})
+			require.NoError(t, d.Start(t.Context()))
+			expected, err := m.dockerBinding(t.Context(), correct, "")
+			require.NoError(t, err)
+			actual, err := m.readDockerBinding()
+			require.NoError(t, err)
+			require.Equal(t, expected, actual)
+			_, err = m.dockerStartProof(t.Context(), wrong)
+			require.ErrorIs(t, err, errDockerBinding)
+		})
+	}
+}
+
+func TestDockerFirstBindingKeepsUnconfirmedHistory(t *testing.T) {
+	dir := t.TempDir()
+	m := NewManager(dir)
+	path := filepath.Join(dir, InstanceIndexFilename)
+	data := []byte(`{"instances":[{"uuid":"sample","state":"STOPPED","processType":"docker"}]}`)
+	require.NoError(t, os.WriteFile(path, data, 0600))
+	require.ErrorIs(t, m.WriteInstanceIndex(dir), errDockerUnbound)
+	raw, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, data, raw)
+	cli := newFakeDockerClient()
+	d := newDockerStrategyWithFake(m, CommandSpec{UUID: "sample", Image: "example"}, cli)
+	require.ErrorIs(t, d.Start(t.Context()), errDockerUnbound)
+	require.Empty(t, cli.pulled)
+	require.NoFileExists(t, filepath.Join(dir, DockerBindingFile))
+	require.NoError(t, os.Remove(path))
+	require.NoError(t, m.saveDockerRun("prior", "running", dockerDigest("other")))
+	require.ErrorIs(t, d.Start(t.Context()), errDockerBinding)
+	require.NoFileExists(t, filepath.Join(dir, DockerBindingFile))
+	require.NoError(t, d.Close())
+}

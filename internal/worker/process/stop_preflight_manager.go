@@ -82,7 +82,7 @@ func (m *Manager) SnapshotStop(ctx context.Context) StopPreflightEvidence {
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		e.LoadKnown = false
 	}
-	m.checkDockerStop(ctx, entries, &e, false)
+	m.checkDockerStop(ctx, entries, &e, nil)
 	for _, entry := range entries {
 		if id, ok := strings.CutSuffix(entry.Name(), ".pid"); ok && !supervised[id] {
 			e.TakeoverPending = true

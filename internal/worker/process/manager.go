@@ -129,9 +129,12 @@ type Manager struct {
 	pidDir string
 	// indexMu / indexDirty / indexDone 是实例清单快照的写盘合并控制
 	// （见 instance_index.go 的 refreshInstanceIndexAsync）。
-	indexMu    sync.Mutex
-	indexDirty bool
-	indexDone  chan struct{} // 非空表示写入中，合并的最后一次写盘结束时关闭
+	// 仅信任本代刚写入的快照，避免将新分配但还未启动的 Docker 实例误认成历史部署。
+	indexFileMu sync.Mutex
+	localIndex  os.FileInfo
+	indexMu     sync.Mutex
+	indexDirty  bool
+	indexDone   chan struct{} // 非空表示写入中，合并的最后一次写盘结束时关闭
 	// onStateChange 实例状态变更回调，用于 StreamInstanceEvents 推送。
 	onStateChange func(instanceUUID string, oldState, newState InstanceState)
 	// onCrash 进程非正常退出回调，用于组装崩溃快照上报 CP。

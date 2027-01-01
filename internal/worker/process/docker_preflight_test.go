@@ -145,6 +145,8 @@ func TestDockerPreflightRechecksOriginalID(t *testing.T) {
 	var phase atomic.Int32
 	fakePreflightDocker(t, func(w http.ResponseWriter, r *http.Request) {
 		switch {
+		case strings.HasSuffix(r.URL.Path, "/info"):
+			_, _ = w.Write([]byte(`{"ID":"test-engine"}`))
 		case strings.HasSuffix(r.URL.Path, "/containers/json"):
 			// 改名后不在名称过滤结果里，仍须按完整 ID 查证。
 			query := r.URL.Query()
@@ -180,7 +182,8 @@ func TestDockerPreflightRechecksOriginalID(t *testing.T) {
 			http.Error(w, "unexpected", http.StatusBadRequest)
 		}
 	})
-	require.NoError(t, m.saveDockerRun("server-a", id))
+	seedDockerBinding(t, m, newFakeDockerClient())
+	require.NoError(t, m.saveDockerRun("server-a", id, ""))
 	for i := range 6 {
 		phase.Store(int32(i))
 		e := NewManager(root).SnapshotStop(t.Context())
@@ -215,6 +218,14 @@ func TestVerifyOfflineDockerOnlyQueriesLocalEngineWithEvidence(t *testing.T) {
 	var calls atomic.Int32
 	fakePreflightDocker(t, func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
+		if strings.HasSuffix(r.URL.Path, "/version") {
+			_, _ = w.Write([]byte(`{"ApiVersion":"1.47"}`))
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, "/info") {
+			_, _ = w.Write([]byte(`{"ID":"test-engine"}`))
+			return
+		}
 		if strings.HasSuffix(r.URL.Path, "/containers/old/json") {
 			http.Error(w, "missing", http.StatusNotFound)
 			return
@@ -235,22 +246,29 @@ func TestVerifyOfflineDockerOnlyQueriesLocalEngineWithEvidence(t *testing.T) {
 	require.Zero(t, calls.Load())
 	require.True(t, localDockerEndpoint(""))
 	m := NewManager(root)
-	require.NoError(t, m.saveDockerRun("server-a", "old"))
+	require.NoError(t, m.saveDockerRun("server-a", "old", ""))
+	require.ErrorIs(t, VerifyOfflineDocker(t.Context(), root), errDockerUnbound)
+	seedDockerBinding(t, m, newFakeDockerClient())
 	require.NoError(t, VerifyOfflineDocker(t.Context(), root))
-	require.EqualValues(t, 3, calls.Load())
+	require.EqualValues(t, 5, calls.Load())
 	// 在非本机端点的记录上直接拒绝，不发网络请求。
 	m.forgetDockerRun("old")
 	for _, host := range []string{"tcp://example.invalid:2375", "tcp://192.0.2.1:2376", "npipe:////remote/pipe/docker_engine", "unix://relative"} {
 		require.False(t, localDockerEndpoint(host))
 	}
 	t.Setenv("DOCKER_HOST", "tcp://example.invalid:2375")
-	require.NoError(t, VerifyOfflineDocker(t.Context(), root))
-	require.NoError(t, m.saveDockerRun("server-a", "foreign"))
+	require.ErrorContains(t, VerifyOfflineDocker(t.Context(), root), "Docker")
+	require.NoError(t, VerifyOfflineDocker(t.Context(), t.TempDir()))
+	require.NoError(t, m.saveDockerRun("server-a", "foreign", ""))
 	require.ErrorContains(t, VerifyOfflineDocker(t.Context(), root), "Docker")
 }
 
 func TestDockerDetachedRejectsOtherWorker(t *testing.T) {
 	fakePreflightDocker(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/info") {
+			_, _ = w.Write([]byte(`{"ID":"test-engine"}`))
+			return
+		}
 		list := []containertypes.Summary{{
 			ID: "other", Names: []string{"/jianmanager-server-a"}, State: "exited",
 			Labels: map[string]string{containerManagedLabelKey: containerManagedLabelValue, containerInstanceLabelKey: "server-a", containerWorkerLabelKey: "other"},
@@ -267,8 +285,8 @@ func TestDockerPreflightRejectsUnusableRunRecord(t *testing.T) {
 	})
 	m := NewManager(root)
 	// 旧回执不得移除同一实例后来创建的容器记录。
-	require.NoError(t, m.saveDockerRun("server-a", "old"))
-	require.NoError(t, m.saveDockerRun("server-a", "new"))
+	require.NoError(t, m.saveDockerRun("server-a", "old", ""))
+	require.NoError(t, m.saveDockerRun("server-a", "new", ""))
 	m.forgetDockerRun("old")
 	require.NoFileExists(t, filepath.Join(root, dockerRunName("old")))
 	path := filepath.Join(root, dockerRunName("new"))
@@ -294,10 +312,10 @@ func TestDockerPreflightUnavailableWithoutDocker(t *testing.T) {
 
 func TestDockerRunWriteFailurePreventsLaunch(t *testing.T) {
 	root := t.TempDir()
-	require.Error(t, NewManager("").saveDockerRun("server-a", "id"))
-	require.Error(t, NewManager(root).saveDockerRun("", ""))
+	require.Error(t, NewManager("").saveDockerRun("server-a", "id", ""))
+	require.Error(t, NewManager(root).saveDockerRun("", "", ""))
 	// 先完成身份登记，单独模拟容器创建后的记录落盘失败。
-	require.NoError(t, NewManager(root).checkDockerBinding(t.Context(), newFakeDockerClient(), true))
+	seedDockerBinding(t, NewManager(root), newFakeDockerClient())
 	// 以同名目录模拟落盘被拒。
 	require.NoError(t, os.Mkdir(filepath.Join(root, dockerRunName("fakecontainerid0001")), 0700))
 	fake := newFakeDockerClient()
@@ -354,7 +372,7 @@ func TestOldEngineStopPreflight(t *testing.T) {
 				t.Setenv(k, "")
 			}
 			if tc.known {
-				require.NoError(t, manager.saveDockerRun("server-a", "prior"))
+				require.NoError(t, manager.saveDockerRun("server-a", "prior", ""))
 			}
 			if tc.known {
 				require.ErrorContains(t, CheckDockerUpgrade(t.Context(), dir), "1.40")
@@ -384,8 +402,8 @@ func TestUpgradeUsesRecordedEngine(t *testing.T) {
 		_, _ = w.Write([]byte("{\"ApiVersion\":\"1.47\",\"Version\":\"test\"}"))
 	})
 	original := os.Getenv("DOCKER_HOST")
-	require.NoError(t, client.checkDockerBinding(t.Context(), newFakeDockerClient(), true))
-	require.NoError(t, client.saveDockerRun("mine", "prior"))
+	seedDockerBinding(t, client, newFakeDockerClient())
+	require.NoError(t, client.saveDockerRun("mine", "prior", ""))
 	endpoint, err := VerifyUpgradeEngine(t.Context(), dir, "")
 	require.NoError(t, err)
 	require.NotEmpty(t, endpoint)
@@ -458,7 +476,7 @@ func TestStoppedDockerRejectsDifferentEngine(t *testing.T) {
 		})
 	}
 	makeEngine("engine-a")
-	require.NoError(t, m.saveDockerRun("stopped", "old"))
+	require.NoError(t, m.saveDockerRun("stopped", "old", ""))
 	require.NoError(t, os.WriteFile(filepath.Join(dir, InstanceIndexFilename), []byte("{\"instances\":[{\"uuid\":\"stopped\",\"state\":\"STOPPED\",\"processType\":\"docker\"}]}"), 0600))
 	m.forgetDockerRun("old")
 	makeEngine("engine-b")
@@ -467,13 +485,13 @@ func TestStoppedDockerRejectsDifferentEngine(t *testing.T) {
 	require.Error(t, err, "只剩清单的旧节点不能默认信任当前终端连接")
 	proof, err := CheckUpgradeBinding(t.Context(), dir, UpgradeEngineCheck{LegacyID: "engine-b"})
 	require.NoError(t, err)
-	require.NoFileExists(t, filepath.Join(dir, dockerBindingFile))
+	require.NoFileExists(t, filepath.Join(dir, DockerBindingFile))
 	_, err = CheckUpgradeBinding(t.Context(), dir, UpgradeEngineCheck{Expected: proof, Commit: true})
 	require.NoError(t, err)
 	require.NoError(t, CheckDockerUpgrade(t.Context(), dir))
-	require.NoError(t, m.saveDockerRun("stopped", "new"))
+	require.NoError(t, m.saveDockerRun("stopped", "new", ""))
 	m.forgetDockerRun("new")
-	require.FileExists(t, filepath.Join(dir, dockerBindingFile))
+	require.FileExists(t, filepath.Join(dir, DockerBindingFile))
 	makeEngine("engine-b")
 	require.Error(t, CheckDockerUpgrade(t.Context(), dir))
 	_, err = CheckUpgradeBinding(t.Context(), dir, UpgradeEngineCheck{LegacyID: "engine-b"})
@@ -499,11 +517,11 @@ func TestDaemonReplacementOnSameSocket(t *testing.T) {
 	})
 	dir := t.TempDir()
 	m := NewManager(dir)
-	require.NoError(t, m.saveDockerRun("mine", "old"))
+	require.NoError(t, m.saveDockerRun("mine", "old", ""))
 	cli, err := dockerClientFromEnv()
 	require.NoError(t, err)
 	defer cli.Close()
-	require.NoError(t, m.checkDockerBinding(t.Context(), cli, true))
+	seedDockerBinding(t, m, cli)
 	proof, err := VerifyUpgradeEngine(t.Context(), dir, "")
 	require.NoError(t, err)
 	changed.Store(true)
@@ -531,6 +549,59 @@ func TestDockerFirstBindingRejectsInvalidPriorRecord(t *testing.T) {
 	d := newDockerStrategyWithFake(NewManager(dir), CommandSpec{UUID: "server-a", Image: "example"}, client)
 	require.ErrorIs(t, d.Start(t.Context()), errDockerBinding)
 	require.False(t, client.started)
-	require.NoFileExists(t, filepath.Join(dir, dockerBindingFile))
+	require.NoFileExists(t, filepath.Join(dir, DockerBindingFile))
 	require.NoError(t, d.Close())
+}
+
+func TestDockerOfflineAndUpgradeRequireOriginalEngine(t *testing.T) {
+	dir := t.TempDir()
+	index := filepath.Join(dir, InstanceIndexFilename)
+	var replaced atomic.Bool
+	fakePreflightDocker(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/info"):
+			id := "original"
+			if replaced.Load() {
+				id = "replacement"
+			}
+			_ = json.NewEncoder(w).Encode(map[string]string{"ID": id})
+		case strings.HasSuffix(r.URL.Path, "/version"):
+			_ = json.NewEncoder(w).Encode(map[string]string{"ApiVersion": "1.47"})
+		default:
+			_, _ = w.Write([]byte("[]"))
+		}
+	})
+	check := func(allowed bool) {
+		t.Helper()
+		require.Equal(t, allowed, VerifyOfflineDocker(t.Context(), dir) == nil)
+		require.Equal(t, allowed, CheckDockerUpgrade(t.Context(), dir) == nil)
+	}
+	check(true)
+	require.NoError(t, os.WriteFile(index, []byte(`{"instances":[{"uuid":"old","state":"RUNNING","processType":"docker"}]}`), 0600))
+	check(false)
+	proof, err := CheckUpgradeBinding(t.Context(), dir, UpgradeEngineCheck{LegacyID: "original"})
+	require.NoError(t, err)
+	_, err = CheckUpgradeBinding(t.Context(), dir, UpgradeEngineCheck{Expected: proof, Commit: true})
+	require.NoError(t, err)
+	for i := range 3 {
+		if i == 1 {
+			require.NoError(t, os.WriteFile(index, []byte(`{"instances":[]}`), 0600))
+		}
+		if i == 2 {
+			require.NoError(t, os.Remove(index))
+		}
+		replaced.Store(true)
+		check(false)
+		replaced.Store(false)
+		check(true)
+	}
+	require.NoError(t, os.WriteFile(filepath.Join(dir, DockerBindingFile), []byte("broken"), 0600))
+	check(false)
+}
+
+func seedDockerBinding(t *testing.T, m *Manager, cli dockerAPI) {
+	t.Helper()
+	proof, err := m.dockerBinding(t.Context(), cli, "")
+	require.NoError(t, err)
+	require.NoError(t, m.persistDockerBinding(proof))
 }

@@ -29,7 +29,7 @@ func Parse(dsn string) (Location, error) {
 	}
 	path, query, _ := strings.Cut(raw, "?")
 	params, err := url.ParseQuery(query)
-	if err != nil || len(params["mode"]) > 1 || strings.ContainsRune(raw, 0) {
+	if err != nil || (uri && len(params["mode"]) > 1) || strings.ContainsRune(raw, 0) {
 		return loc, invalid
 	}
 	if uri {
@@ -46,6 +46,17 @@ func Parse(dsn string) (Location, error) {
 		}
 		if os.PathSeparator == '\\' && len(path) > 3 && path[0] == '/' && path[2] == ':' {
 			path = path[1:]
+		}
+	}
+	if !uri {
+		// 旧驱动在打开普通文件之前剥离查询串，只自行处理以下参数。
+		// 转为绝对 file: URI 时不能意外激活 mode、immutable 等 SQLite 选项。
+		for key := range params {
+			switch key {
+			case "vfs", "_pragma", "_time_format", "_txlock":
+			default:
+				params.Del(key)
+			}
 		}
 	}
 	if path == "" {

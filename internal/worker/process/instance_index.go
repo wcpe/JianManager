@@ -198,9 +198,26 @@ func (m *Manager) WriteInstanceIndex(dir string) error {
 	}
 
 	target := filepath.Join(dir, InstanceIndexFilename)
+	m.indexFileMu.Lock()
+	defer m.indexFileMu.Unlock()
+	if dir == m.pidDir {
+		saved, err := m.readDockerBinding()
+		if err != nil {
+			return err
+		}
+		if saved == "" {
+			if err := m.checkUnboundIndex(); err != nil {
+				return err
+			}
+		}
+	}
 	if err := os.Rename(tmpName, target); err != nil {
 		return fmt.Errorf("替换清单失败: %w", err)
 	}
 	tmpName = "" // 已成功 rename，勿再删
+	if dir == m.pidDir {
+		m.localIndex, err = os.Lstat(target)
+		return err
+	}
 	return nil
 }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -174,4 +175,81 @@ func checkLegacyPID(pid int) error {
 		return fmt.Errorf("PID %d 仍存活或无法确认已退出", pid)
 	}
 	return nil
+}
+
+// 发布和续办均重新核对原引擎。已暂存的摘要必须与本次按正式路径计算的结果相同。
+func (p *legacyPlan) checkWorkerImport(c legacyPart) (string, error) {
+	if err := checkLegacyInstances(c.Data); err != nil {
+		return "", err
+	}
+	source := filepath.Join(c.Data, "var", "servers")
+	target := filepath.Join(p.Destination, c.relativeData(), "var", "servers")
+	proof, err := workerprocess.VerifyDockerImport(context.Background(), source, target, p.dockerEngineID)
+	if err != nil || p.pending == nil || p.pending.Phase != "publishing" {
+		return proof, err
+	}
+	dir := target
+	if _, err := os.Lstat(filepath.Join(p.Destination, "workers")); errors.Is(err, os.ErrNotExist) {
+		dir = filepath.Join(p.Destination, importPendingDir, "ready", c.relativeData(), "var", "servers")
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, workerprocess.DockerBindingFile))
+	if errors.Is(err, os.ErrNotExist) && proof == "" {
+		return "", nil
+	}
+	if err != nil || proof == "" || string(raw) != proof {
+		return "", errors.New("目标节点 Docker 身份已变化，请核对原节点及导入目录")
+	}
+	return proof, nil
+}
+
+// 仅清理暂存副本中无法标识实例的历史结束记录，保留其他条目及未知字段。
+func normalizeImportedIndex(dir string) error {
+	path := filepath.Join(dir, workerprocess.InstanceIndexFilename)
+	raw, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	idx, err := workerprocess.DecodeInstanceIndex(raw, true)
+	if err != nil {
+		return err
+	}
+	var doc map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return err
+	}
+	for key, data := range doc {
+		if !strings.EqualFold(key, "instances") {
+			continue
+		}
+		var records []json.RawMessage
+		if err := json.Unmarshal(data, &records); err != nil || len(records) != len(idx.Instances) {
+			return errors.New("导入实例清单不一致")
+		}
+		kept := records[:0]
+		for i, inst := range idx.Instances {
+			if inst.UUID != "" {
+				kept = append(kept, records[i])
+			} else if err := checkLegacyPID(inst.PID); err != nil {
+				return err
+			}
+		}
+		if len(kept) == len(records) {
+			return nil
+		}
+		doc[key], err = json.Marshal(kept)
+		if err != nil {
+			return err
+		}
+	}
+	raw, err = json.Marshal(doc)
+	if err != nil {
+		return err
+	}
+	if _, err := workerprocess.DecodeInstanceIndex(raw, false); err != nil {
+		return err
+	}
+	return atomicWrite(path, raw, 0600)
 }

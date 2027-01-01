@@ -168,3 +168,18 @@ func TestImportConflictingKeySources(t *testing.T) {
 		require.NoDirExists(t, req.Destination)
 	}
 }
+
+func TestImportLegacySQLiteOptions(t *testing.T) {
+	root, req := legacyFixture(t, InstallCP)
+	for _, dsn := range []string{"file:db/legacy.db?mode=memory", "db/legacy.db?_pragma=foreign_keys(1)", ":memory:"} {
+		legacyWrite(t, root, "configs/control-plane.yaml", "database:\n  dsn: '"+dsn+"'\n")
+		_, err := planLegacyImport(root, req.Destination, req.Source, false)
+		require.Error(t, err)
+	}
+	legacyWrite(t, root, "configs/control-plane.yaml", "database:\n  dsn: db/legacy.db?mode=memory\n")
+	p, err := planLegacyImport(root, req.Destination, req.Source, false)
+	require.NoError(t, err)
+	require.Equal(t, filepath.Join(root, "db", "legacy.db"), p.Parts[0].Database)
+	require.NoError(t, p.execute())
+	require.Equal(t, readInstalledFile(t, p.Parts[0].Database), readInstalledFile(t, filepath.Join(req.Destination, "cp", "data", "jianmanager.db")))
+}

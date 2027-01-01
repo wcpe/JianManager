@@ -697,7 +697,7 @@ func sqliteMaxOpenConnsOverride() int {
 	return n
 }
 
-// isMemorySQLiteDSN 判定是否内存库（含 file::memory: 与 ?mode=memory 两种写法）。
+// isMemorySQLiteDSN 判定是否内存库（含 :memory: 和显式 file: URI 的 mode=memory）。
 // 这类库不能放开连接数：:memory: 下每条连接是独立的库。
 func isMemorySQLiteDSN(dsn string) bool {
 	loc, err := sqlitepath.Parse(dsn)

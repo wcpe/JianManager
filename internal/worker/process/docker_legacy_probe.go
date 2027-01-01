@@ -51,21 +51,32 @@ func CheckUpgradeBinding(ctx context.Context, dir string, check UpgradeEngineChe
 		return "", err
 	}
 	known := make(map[string]bool)
+	var runProof string
 	for _, entry := range entries {
 		if strings.HasSuffix(entry.Name(), dockerRunSuffix) {
 			run, ok := manager.readDockerRun(entry, owner)
 			if !ok {
 				return "", errors.New("Docker 容器记录、节点归属或引擎端点不一致")
 			}
+			if run.Proof != "" {
+				if runProof != "" && runProof != run.Proof {
+					return "", errDockerBinding
+				}
+				runProof = run.Proof
+			}
 			known[run.Instance] = true
 		}
 		if entry.Name() == InstanceIndexFilename {
-			if !entry.Type().IsRegular() || manager.legacyDockerHints(known) != nil {
+			if !entry.Type().IsRegular() || manager.legacyDockerHints(known, false) != nil {
 				return "", errors.New("无法核对节点 Docker 实例清单")
 			}
 		}
 	}
-	if len(known) == 0 && check.Expected == "" {
+	saved, err := manager.readDockerBinding()
+	if err != nil {
+		return "", err
+	}
+	if len(known) == 0 && check.Expected == "" && saved == "" {
 		if check.LegacyID != "" {
 			return "", errors.New("当前节点没有 Docker 实例记录，不能指定引擎身份")
 		}
@@ -73,10 +84,6 @@ func CheckUpgradeBinding(ctx context.Context, dir string, check UpgradeEngineChe
 	}
 	if !localDockerEndpoint(os.Getenv(client.EnvOverrideHost)) {
 		return "", errors.New("不能通过非本机端点确认节点 Docker API 版本")
-	}
-	saved, err := manager.readDockerBinding()
-	if err != nil {
-		return "", err
 	}
 	if check.Expected != "" && (saved != "" || !check.Commit) && check.Expected != saved {
 		return "", errDockerBinding
@@ -92,13 +99,13 @@ func CheckUpgradeBinding(ctx context.Context, dir string, check UpgradeEngineChe
 		return "", err
 	}
 	if saved == "" && check.LegacyID == "" && !(check.Commit && check.Expected != "") {
-		return "", errors.New("旧节点缺少 Docker 身份绑定，请从原 Worker 环境核对 docker info 的 ID，单独升级该节点并指定 --docker-engine-id")
+		return "", errDockerUnbound
 	}
 	proof, err := manager.dockerBinding(probe, cli, check.LegacyID)
 	if err != nil {
 		return "", err
 	}
-	if saved != "" && saved != proof || check.Expected != "" && check.Expected != proof {
+	if saved != "" && saved != proof || check.Expected != "" && check.Expected != proof || runProof != "" && runProof != proof {
 		return "", errDockerBinding
 	}
 	if check.Commit && saved == "" {

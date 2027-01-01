@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"time"
 
+	workerprocess "github.com/wcpe/JianManager/internal/worker/process"
 	"github.com/wcpe/JianManager/internal/worker/register"
 )
 
@@ -73,7 +74,7 @@ func (p *legacyPlan) publish(install *InstallPlan) (err error) {
 			c.InstallPhase = "enrolled"
 			change.manifest.Components[i] = *c
 		}
-		if err = part.stage(p.Root, backup, stage, *c); err != nil {
+		if err = part.stage(p, backup, stage, *c); err != nil {
 			return err
 		}
 	}
@@ -89,9 +90,9 @@ func (p *legacyPlan) publish(install *InstallPlan) (err error) {
 	return p.finishImport(install.Request.lease)
 }
 
-func (c *legacyPart) stage(root, backup, stage string, component jmctlManifestComponent) error {
+func (c *legacyPart) stage(plan *legacyPlan, backup, stage string, component jmctlManifestComponent) error {
 	fromBackup := func(path string) string {
-		rel, _ := filepath.Rel(root, path)
+		rel, _ := filepath.Rel(plan.Root, path)
 		return filepath.Join(backup, rel)
 	}
 	if err := verifyExistingBinary(fromBackup(c.Program), c.SHA256); err != nil {
@@ -99,15 +100,31 @@ func (c *legacyPart) stage(root, backup, stage string, component jmctlManifestCo
 	}
 	data := filepath.Join(stage, c.relativeData())
 	// 旧数据根中可能另存着同名历史库。备份完整保留，发布时主库和附属文件只取实际 DSN。
-	var reserved map[string]bool
-	if c.Role == "control-plane" {
-		reserved = make(map[string]bool)
+	reserved := make(map[string]bool)
+	if c.Role == "worker" {
+		reserved[discoveryPathKey(filepath.Join("var", "servers", workerprocess.DockerBindingFile))] = true
+	} else {
 		for _, suffix := range importDatabaseSuffixes {
 			reserved[discoveryPathKey("jianmanager.db"+suffix)] = true
 		}
 	}
 	if _, err := copyLegacyTree(fromBackup(c.Data), data, nil, reserved); err != nil {
 		return err
+	}
+	if c.Role == "worker" {
+		proof, err := plan.checkWorkerImport(*c)
+		if err != nil {
+			return err
+		}
+		dir := filepath.Join(data, "var", "servers")
+		if err := normalizeImportedIndex(dir); err != nil {
+			return err
+		}
+		if proof != "" {
+			if err := atomicWrite(filepath.Join(dir, workerprocess.DockerBindingFile), []byte(proof), 0600); err != nil {
+				return err
+			}
+		}
 	}
 	etc := filepath.Join(data, "etc")
 	if err := os.MkdirAll(etc, 0700); err != nil {
@@ -188,7 +205,7 @@ func copyLegacyTree(src, dst string, allowed map[string]string, reserved map[str
 		}
 		if len(reserved) != 0 && reserved[discoveryPathKey(rel)] {
 			if !info.Mode().IsRegular() || isInstallLink(info) {
-				return errors.New("面板目标库位置被非普通文件占用")
+				return errors.New("导入保留位置被非普通文件占用")
 			}
 			return nil
 		}

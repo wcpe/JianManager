@@ -43,7 +43,7 @@ func usage() {
   jmctl upgrade|update|rollback [cp|worker] [--dir DIR] [--name NAME] [--dry-run]
   jmctl upgrade worker --name NAME --docker-engine-id ID  首次核实旧节点的实际引擎
     升级可指定 --source DIR 或 --version VERSION，回滚使用本地保留版本。
-  jmctl import --dir OLD [--destination DIR] [--source DIR] [--yes] [--apply]
+  jmctl import --dir OLD [--destination DIR] [--source DIR] [--docker-engine-id ID] [--yes] [--apply]
   jmctl backup [list] [--dir DIR] [--output DIR]    含敏感数据，仅限本机保管
   jmctl restore --from DIR [--dir DIR] [--yes]      停服后校验恢复
   jmctl start|restart|enable|disable [--dir DIR] [--yes --expected-plan HASH]

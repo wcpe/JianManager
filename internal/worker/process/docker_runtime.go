@@ -24,6 +24,7 @@ type dockerRun struct {
 	Container string `json:"container"`
 	Owner     string `json:"owner"`
 	Engine    string `json:"engine"`
+	Proof     string `json:"binding,omitempty"`
 }
 
 func dockerDigest(s string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(s))) }
@@ -52,7 +53,7 @@ func dockerEngineDigest() string {
 
 func dockerRunName(id string) string { return dockerDigest(id) + dockerRunSuffix }
 
-func (m *Manager) saveDockerRun(uuid, id string) error {
+func (m *Manager) saveDockerRun(uuid, id, proof string) error {
 	owner, err := m.dockerOwner()
 	if err != nil {
 		return err
@@ -68,7 +69,7 @@ func (m *Manager) saveDockerRun(uuid, id string) error {
 		return err
 	}
 	defer os.Remove(f.Name())
-	err = json.NewEncoder(f).Encode(dockerRun{Instance: uuid, Container: id, Owner: owner, Engine: dockerEngineDigest()})
+	err = json.NewEncoder(f).Encode(dockerRun{Instance: uuid, Container: id, Owner: owner, Engine: dockerEngineDigest(), Proof: proof})
 	if err == nil {
 		err = f.Sync()
 	}
@@ -79,6 +80,15 @@ func (m *Manager) saveDockerRun(uuid, id string) error {
 		return err
 	}
 	return os.Rename(f.Name(), filepath.Join(m.pidDir, dockerRunName(id)))
+}
+
+// 成功运行或可能已经运行过的容器，只有持久绑定可用后才能移除最后一份身份凭据。
+func (m *Manager) forgetExitedDockerRun(id string) {
+	saved, err := m.readDockerBinding()
+	if err != nil || saved == "" {
+		return
+	}
+	m.forgetDockerRun(id)
 }
 
 func (m *Manager) forgetDockerRun(id string) {

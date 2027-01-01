@@ -59,6 +59,8 @@ func TestMigrationMatchesPanelAcrossDirectoryLink(t *testing.T) {
 
 func TestSQLiteLocationSharedByPanelAndMigration(t *testing.T) {
 	for _, tc := range []struct{ name, dsn, source, other string }{
+		{"legacy memory", "plain%23.db?mode=memory", "plain%23.db", "plain#.db"},
+		{"legacy readonly", "legacy.db?mode=ro&immutable=1", "legacy.db", "other.db"},
 		{"fragment", "file:panel.db#check", "panel.db", "panel.db#check"},
 		{"fragment before query", "file:uri.db#v?mode=rw", "uri.db", "uri.db#v"},
 		{"query then fragment", "file:mode.db?mode=rw#fragment", "mode.db", "mode.db#fragment"},
@@ -144,4 +146,35 @@ func TestSQLiteLocationParsing(t *testing.T) {
 	require.NoError(t, pool.Close())
 	require.FileExists(t, filepath.Join(home, "sub dir", "child#db"))
 	require.NoDirExists(t, filepath.Join(home, "sub%20dir"))
+}
+
+func TestSQLiteLocationLegacyDriverOptions(t *testing.T) {
+	t.Chdir(t.TempDir())
+	cfg := config.DatabaseConfig{Driver: "sqlite", DSN: "demo.db?mode=rw&immutable=1&_pragma=foreign_keys(1)&_txlock=immediate&_time_format=sqlite"}
+	loc, err := sqlitepath.Parse(cfg.DSN)
+	require.NoError(t, err)
+	require.Equal(t, "immediate", loc.Query.Get("_txlock"))
+	require.Equal(t, "sqlite", loc.Query.Get("_time_format"))
+	require.Equal(t, "foreign_keys(1)", loc.Query.Get("_pragma"))
+	require.False(t, loc.Query.Has("immutable"))
+	for i, query := range []string{"CREATE TABLE probe (value TEXT)", "INSERT INTO probe VALUES ('kept')", "SELECT * FROM probe"} {
+		db, err := New(cfg)
+		require.NoError(t, err)
+		pool, err := db.DB()
+		require.NoError(t, err)
+		if i == 2 {
+			var value string
+			require.NoError(t, db.Raw(query).Scan(&value).Error)
+			require.Equal(t, "kept", value)
+		} else {
+			require.NoError(t, db.Exec(query).Error)
+		}
+		require.NoError(t, pool.Close())
+		cfg.DSN = "demo.db?mode=memory"
+	}
+	require.FileExists(t, "demo.db")
+	cfg.DSN = "file:missing.db?mode=rw"
+	_, err = New(cfg)
+	require.Error(t, err)
+	require.NoFileExists(t, "missing.db")
 }
