@@ -194,6 +194,8 @@ func TestInboxDeliveryOneActionAcrossApprovalAndSteps(t *testing.T) {
 	require.NoError(t, db.Model(&ticket).Update("status", "succeeded").Error)
 	require.NoError(t, db.Model(&model.Task{}).Where("task_id IN ?", []string{"sample", "execution"}).Update("state", "succeeded").Error)
 	require.NoError(t, db.Model(&row).Update("state", "readback_ok").Error)
+	require.Equal(t, "unconfirmed", load("pipelines").Items[0].State)
+	require.NoError(t, db.Model(&row).Updates(map[string]any{"expected_digest": strings.Repeat("b", 64), "applied_digest": strings.Repeat("b", 64)}).Error)
 	require.Equal(t, "pending_restart", load("pipelines").Items[0].State)
 	require.NoError(t, db.Model(&row).Update("state", "activated").Error)
 	require.Equal(t, "activated", load("pipelines").Items[0].State)

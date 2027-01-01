@@ -22,6 +22,15 @@ func NewSafeLifecycleServer(s *Server) *SafeLifecycleServer {
 }
 
 func (s *SafeLifecycleServer) Inspect(ctx context.Context, req *workerpb.SafeLifecycleTarget) (*workerpb.SafeLifecycleReceipt, error) {
+	if req.GetObserveVelocity() {
+		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		result, err := s.server.manager.InspectVelocity(ctx, req, observeVelocity)
+		if err != nil {
+			return nil, status.Error(codes.FailedPrecondition, "代理运行值尚未核实")
+		}
+		return result, nil
+	}
 	out, err := s.server.manager.InspectSafeLifecycle(ctx, req)
 	if err != nil {
 		return nil, status.Error(codes.FailedPrecondition, "当前实例无法确认安全停服条件")

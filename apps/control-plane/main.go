@@ -1499,6 +1499,10 @@ func runControlPlane(ctx context.Context, shutdown context.CancelFunc) error {
 	if err := deliverySvc.ReconcileDeliveryTickets(0); err != nil {
 		log.Fatalf("交付审批终态对账失败: %v", err)
 	}
+	if err := deliverySvc.ReconcileDeliveryHistory(ctx); err != nil {
+		slog.Warn("历史交付核对未完成，保留待核验状态")
+	}
+	go deliverySvc.ObserveDeliveryRuntime(ctx, instanceSvc)
 	approvalSvc.StartExpiryLoop()
 	defer approvalSvc.Stop()
 	if err := gitOpsRollbackSvc.RecoverInterrupted(context.Background()); err != nil {

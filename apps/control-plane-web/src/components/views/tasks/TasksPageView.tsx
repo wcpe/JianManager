@@ -484,7 +484,7 @@ function TaskRow({
   const badge = canceling
     ? { variant: 'outline' as const, label: t('tasks.state.canceling', '取消中') }
     : meta
-      ? { variant: meta.variant, label: t(meta.key) }
+      ? { variant: meta.variant, label: t(task.kind === 'gitops_delivery' && task.state === 'canceled' ? 'inbox.states.canceled' : meta.key) }
       : { variant: 'outline' as const, label: task.state }
   return (
     <div ref={rowRef} data-task-row-id={task.taskId} className={cn('border-border/60', !isLast && 'border-b')}>

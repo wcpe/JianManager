@@ -17,6 +17,7 @@ import (
 // Inbox entries are derived from current source states. Read and archive never
 // decide a ticket, acknowledge an incident or restart an interrupted operation.
 type InboxItem struct {
+	MaxPlayers  int         `json:"observedMax,omitempty"`
 	Key         string      `json:"key"`
 	Kind        string      `json:"kind"`
 	Label       string      `json:"label"`
