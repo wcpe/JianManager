@@ -46,7 +46,30 @@ func loadDeliveryRecord(db *gorm.DB, b model.DeliveryBatch) (*deliveryRecord, er
 	if err := db.Where("task_id=? AND kind=? AND created_by=? AND detail=?", b.TaskID, TaskKindGitOpsDelivery, b.CreatedBy, b.ManifestID).Take(&r.job).Error; err != nil {
 		return nil, err
 	}
+	if err := db.Where("batch_id=?", b.ID).Order("id").Find(&r.targets).Error; err != nil {
+		return nil, err
+	}
+	var snapshots []model.ReleaseManifestTargetSnapshot
+	if err := db.Where("manifest_id=?", m.ID).Find(&snapshots).Error; err != nil {
+		return nil, err
+	}
+	selected := map[uint]bool{}
+	for _, t := range r.targets {
+		matches := 0
+		for _, snapshot := range snapshots {
+			if snapshot.TargetID == t.TargetID && snapshot.Authorized && snapshot.Online {
+				matches++
+			}
+		}
+		if matches != 1 || selected[t.TargetID] {
+			return nil, ErrDeliveryManifestChanged
+		}
+		selected[t.TargetID] = true
+	}
 	for _, i := range items {
+		if !selected[i.TargetID] {
+			continue
+		}
 		if i.Kind == "instance_config_lock" || i.Kind == "instance_identity" || i.Kind == "beacon_topology" {
 			continue
 		}
@@ -59,9 +82,6 @@ func loadDeliveryRecord(db *gorm.DB, b model.DeliveryBatch) (*deliveryRecord, er
 			}
 		}
 		r.files[i.TargetID] = append(r.files[i.TargetID], i)
-	}
-	if err := db.Where("batch_id=?", b.ID).Order("id").Find(&r.targets).Error; err != nil {
-		return nil, err
 	}
 	if len(r.targets) == 0 || len(r.targets) != len(r.files) {
 		return nil, ErrDeliveryManifestChanged
@@ -327,4 +347,29 @@ func (s *DeliveryService) ReconcileDeliveryHistory(ctx context.Context) error {
 		}
 		return nil
 	})
+}
+
+// 安全发布在保留磁盘步骤的同时追加流量恢复事件。仅凭 activated 字符串不能证明生效。
+func servingConfirmed(db *gorm.DB, b model.DeliveryBatch, t model.DeliveryTarget) bool {
+	if b.State != model.DeliveryBatchSucceeded || t.State != model.DeliveryTargetStateActivated || !validSum(t.AppliedDigest) || t.AppliedDigest != t.ExpectedDigest || !validSum(b.ManifestDigest) || t.BatchID != b.ID {
+		return false
+	}
+	var event model.DeliveryEvent
+	if db.Where("batch_id=? AND target_id=? AND kind=?", b.ID, t.ID, "delivery.serving_confirmed").Order("id DESC").Take(&event).Error != nil {
+		return false
+	}
+	var receipt struct {
+		OperationID, ManifestDigest string
+		ApprovalID, InstanceID      uint
+	}
+	if json.Unmarshal([]byte(event.Payload), &receipt) != nil || receipt.OperationID == "" || receipt.ApprovalID == 0 || receipt.ManifestDigest != b.ManifestDigest || receipt.InstanceID != t.TargetID {
+		return false
+	}
+	var op model.SafeRelease
+	if db.Where("operation_id=? AND instance_id=? AND approval_id=? AND state=? AND phase=?", receipt.OperationID, t.TargetID, receipt.ApprovalID, "succeeded", "complete").Take(&op).Error != nil {
+		return false
+	}
+	var plan SafeReleasePlan
+	return json.Unmarshal([]byte(op.PlanJSON), &plan) == nil && plan.BatchID == b.ID && plan.InstanceID == t.TargetID && plan.ManifestDigest == b.ManifestDigest && plan.FilesDigest == t.AppliedDigest &&
+		op.NewProcessID != "" && op.NewProcessID == op.NewRunID && op.NewProcessID != plan.ProcessID
 }

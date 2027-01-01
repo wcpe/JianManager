@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"gorm.io/gorm/clause"
 
@@ -97,6 +98,9 @@ func (s *DeliveryService) closeUnusedDelivery(tx *gorm.DB, batchID, approvalID u
 	}
 	var ticket model.ApprovalTicket
 	if err := tx.Clauses(lock).First(&ticket, approvalID).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return false, nil
+		}
 		return false, err
 	}
 	if ticket.Action != deliveryApprovalAction || ticket.TargetType != "delivery_batch" || ticket.TargetID != fmt.Sprint(b.ID) || ticket.ApplicantUserID != b.CreatedBy {
@@ -157,6 +161,9 @@ func (s *DeliveryService) closeUnusedDelivery(tx *gorm.DB, batchID, approvalID u
 	if b.TaskID != "" {
 		var job model.Task
 		if e := tx.Clauses(lock).Where("task_id=? AND kind=? AND created_by=?", b.TaskID, TaskKindGitOpsDelivery, b.CreatedBy).First(&job).Error; e != nil {
+			if errors.Is(e, gorm.ErrRecordNotFound) {
+				return false, nil
+			}
 			return false, e
 		}
 		if job.Detail != b.ManifestID || job.Progress != 0 || job.Result != "" || job.CancelRequested || job.ApprovalID != 0 {
@@ -183,7 +190,8 @@ func (s *DeliveryService) closeUnusedDelivery(tx *gorm.DB, batchID, approvalID u
 				if err := tx.Model(&model.Notification{}).Where("user_id=? AND task_id=? AND level=?", job.CreatedBy, job.TaskID, model.NotificationLevelError).Updates(map[string]any{"level": model.NotificationLevelInfo, "title": title, "body": body}).Error; err != nil {
 					return false, err
 				}
-			} else if err := NewNotificationService(tx).Create(job.CreatedBy, model.NotificationLevelInfo, title, body, job.TaskID); err != nil {
+			}
+			if err := NewNotificationService(tx).Create(job.CreatedBy, model.NotificationLevelInfo, title, body, job.TaskID); err != nil {
 				return false, err
 			}
 		}

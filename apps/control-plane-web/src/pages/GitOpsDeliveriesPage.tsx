@@ -75,8 +75,9 @@ function verified(batch: GitOpsDeliveryBatch) {
     return v
   }
   if (v.kind !== 'historical_readback' && v.kind !== 'superseded') return
-  if (!v.evidenceBatches?.length || !v.evidenceBatches.every(id => Number.isSafeInteger(id) && id > batch.id)) return
-  if (v.kind === 'superseded' && (v.evidenceBatches.length !== 1 || v.targetCount !== 1 || v.fileCount !== 1)) return
+  if (v.evidenceBatches && !v.evidenceBatches.every(id => Number.isSafeInteger(id) && id > batch.id)) return
+  if (v.kind === 'historical_readback' && !v.evidenceBatches?.length && !v.evidenceRestricted) return
+  if (v.kind === 'superseded' && ((v.evidenceBatches?.length ?? 0) > 1 || !/^[a-f0-9]{64}$/.test(v.generation ?? '') || v.targetCount !== 1 || v.fileCount !== 1)) return
   return v
 }
 
@@ -115,6 +116,7 @@ function canPreviewReclaim(target: GitOpsDeliveryTarget, steps: GitOpsDeliverySt
 function StepReceipt({ step }: { step: GitOpsDeliveryStep }) {
   const { t } = useTranslation()
   const value = step.receipt ?? ''
+  if (value === 'serving_confirmed') return <>{t('gitRelease.events.serving_confirmed')}</>
   if (value === 'approval_closed') return <>{t('inbox.states.not_started')}</>
   if (value === 'runtime_verified' || value === 'historical_readback' || value === 'superseded') {
     return <>{t(`inbox.states.${value}`)}</>
@@ -138,7 +140,7 @@ function StepReceipt({ step }: { step: GitOpsDeliveryStep }) {
 }
 
 const knownEvents = new Set(['created', 'approved', 'paused', 'resumed', 'file_readback',
-  'historical_readback', 'superseded', 'runtime_verified', 'approval_reconciled', 'velocity_delta', 'sample_pending', 'target_readback', 'target_activated', 'target_failed', 'finished'])
+  'historical_readback', 'superseded', 'runtime_verified', 'approval_reconciled', 'velocity_delta', 'activation_recorded', 'serving_confirmed', 'sample_pending', 'target_readback', 'target_activated', 'target_failed', 'finished'])
 
 function StepsTable({ steps, targets }: { steps: GitOpsDeliveryStep[]; targets: GitOpsDeliveryTarget[] }) {
   const { t } = useTranslation()
@@ -166,7 +168,8 @@ function EventList({ events, error }: { events: GitOpsDeliveryEvent[]; error: bo
   if (error) return <p className="text-sm text-muted-foreground">{t('gitOpsDeliveries.eventsUnavailable')}</p>
   if (events.length === 0) return <p className="text-sm text-muted-foreground">{t('gitOpsDeliveries.eventsEmpty')}</p>
   return <ol className="space-y-2" data-testid="delivery-events">{events.map((event, index) => {
-    const code = (event.kind || event.type || event.action || '').replace(/^delivery\./, '')
+    const raw = (event.kind || event.type || event.action || '').replace(/^delivery\./, '')
+    const code = raw === 'target_activated' ? 'activation_recorded' : raw
     return <li key={String(event.id ?? index)} className="rounded border border-border px-3 py-2 text-sm">
     <div className="flex flex-wrap justify-between gap-2"><strong>{knownEvents.has(code) ? t(`gitRelease.events.${code}`) : t('gitOpsDeliveries.auditEvent')}</strong><span className="text-xs text-muted-foreground"><Time value={event.createdAt || event.timestamp} /></span></div>
     </li>
@@ -248,18 +251,19 @@ function DeliveryDetail({ id, canWrite, canReclaim }: { id: number; canWrite: bo
   const targetRows = useMemo(() => (targetQ.data?.items ?? []).map(row => {
     if (proof) return { ...row, state: proof.kind }
     if (row.state !== 'activated' && row.state !== 'readback_ok') return row
-    const legacy = stepsQ.data?.some(step => step.targetId === row.id && step.name === 'activate' &&
-      step.receipt?.startsWith('disk_written_pending_restart:') && row.state === 'activated')
+    const legacy = !combined && row.state === 'activated' && !row.servingConfirmed && state === 'succeeded'
     if (unverified || legacy || (state === 'succeeded' && (!row.expectedDigest || row.expectedDigest !== row.appliedDigest))) {
       return { ...row, state: 'unverified' }
     }
     return row
-  }), [targetQ.data?.items, unverified, proof, stepsQ.data, state])
+  }), [targetQ.data?.items, unverified, proof, combined, state])
   const targets = useMemo(() => targetRows.filter(target =>
     (!targetFilter || target.state === targetFilter || !!proof && targetStates.includes(targetFilter as GitOpsDeliveryTargetState)) && (!targetId || String(target.targetId) === targetId)),
   [targetRows, targetFilter, targetId, proof])
   const filteredSteps = (stepsQ.data ?? []).filter(step => targets.some(target => target.id === step.targetId))
     .map(step => targets.some(row => row.id === step.targetId && row.state === 'unverified') && step.name === 'activate' && step.state === 'succeeded' ? { ...step, state: 'unverified', receipt: undefined } : step)
+    .map(step => step.name === 'activate' && targets.some(row => row.id === step.targetId && row.servingConfirmed)
+      ? { ...step, state: 'succeeded', receipt: 'serving_confirmed' } : step)
     .map(step => proof && step.name === 'activate' ? {
       ...step, state: proof.kind === 'runtime_verified' ? 'succeeded' : 'skipped', receipt: proof.kind,
     } : step)
@@ -300,7 +304,7 @@ function DeliveryDetail({ id, canWrite, canReclaim }: { id: number; canWrite: bo
         {(canReview || viewer === order.createdBy) && <Link className="text-primary hover:underline" to={`/approvals?view=${viewer === order.createdBy ? 'mine' : 'all'}&ticket=${order.approvalId}`}>{t('gitOpsDeliveries.openApproval')}</Link>}
       </div>}
       {combined && order.state === 'failed' && <p role="alert" className="text-sm text-danger-ink">{t('gitJar.failed')}</p>}
-      {combined && <JarRuntime batch={order} receipt={jar} />}
+      {combined && !['cancelled', 'pending', 'awaiting_approval'].includes(order.state) && <JarRuntime batch={order} receipt={jar} />}
       {!proof && targetQ.isSuccess && <TargetProgress states={targetRows.map(target => target.state)} total={targetQ.data.total} />}
       {order.verification && !proof && targetQ.isSuccess && <p role="alert">{t('inbox.states.unconfirmed')}</p>}
       {proof && <section data-testid="delivery-verification" className="space-y-1 rounded-md border bg-muted/20 p-3 text-sm">
@@ -309,7 +313,7 @@ function DeliveryDetail({ id, canWrite, canReclaim }: { id: number; canWrite: bo
           <p>{t('gitOpsDeliveries.observedMax', { value: proof.observedMax })}</p>
           <p className="text-xs text-muted-foreground">{t('gitOpsDeliveries.processStart')} <Time value={proof.processStartedAt!} />
             {' · '}{t('gitOpsDeliveries.proofTime')} <Time value={proof.checkedAt} /></p>
-        </> : <p>{t(proof.kind === 'historical_readback' ? 'gitOpsDeliveries.proofHistory' : 'gitOpsDeliveries.proofReplaced', {
+        </> : <p>{t(proof.kind === 'historical_readback' ? proof.evidenceRestricted ? 'gitOpsDeliveries.proofPrivate' : 'gitOpsDeliveries.proofHistory' : proof.evidenceBatches?.length ? 'gitOpsDeliveries.proofReplaced' : 'gitOpsDeliveries.replacedOther', {
           targets: proof.targetCount, files: proof.fileCount, batches: proof.evidenceBatches?.map(n => `#${n}`).join(', '),
         })}</p>}
       </section>}

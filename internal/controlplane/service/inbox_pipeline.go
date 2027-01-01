@@ -9,7 +9,6 @@ import (
 	"net/url"
 	"slices"
 	"strconv"
-	"strings"
 	"time"
 )
 
@@ -273,16 +272,9 @@ func (v *inboxView) releases() error {
 		case "succeeded":
 			it.State = "activated"
 			for _, r := range targets[b.ID] {
-				if r.State == "activated" {
-					for _, step := range steps[r.ID] {
-						if step.Name == "activate" && strings.HasPrefix(step.Receipt, "disk_written_pending_restart:") {
-							it.State, it.Priority = "unconfirmed", 1
-							break
-						}
-					}
-					if it.State == "unconfirmed" {
-						break
-					}
+				if r.State == "activated" && b.JarLockID == "" && !servingConfirmed(v.db, b, r) {
+					it.State, it.Priority = "unconfirmed", 1
+					break
 				}
 				if r.State != "activated" && r.State != "readback_ok" {
 					it.State, it.Priority = "unconfirmed", 1
@@ -328,6 +320,14 @@ func (v *inboxView) releases() error {
 				it.State, it.Priority = "unconfirmed", 1
 			}
 		}
+		// 审批人只能看核验结论。校验关联任务的终态不会授予任务详情、跳转或通知访问权。
+		if !found && b.Verification != nil && !mine && !a.IsPlatformAdmin && a.Can("release.read") {
+			var linked model.Task
+			if err := v.db.Select("state").Where("task_id=? AND kind=? AND created_by=?", b.TaskID, TaskKindGitOpsDelivery, b.CreatedBy).Take(&linked).Error; err == nil {
+				found = true
+				job.State = linked.State
+			}
+		}
 		if v.acceptVerification(b, targets[b.ID], job, found, it.State) {
 			receipt := b.Verification
 			it.State = receipt.Kind
@@ -367,8 +367,11 @@ func (v *inboxView) releases() error {
 					state = "not_started"
 				}
 				at := s.UpdatedAt
-				if s.Name == "activate" && (it.State == historicalReadback || it.State == deliverySuperseded || it.State == "unconfirmed") {
+				if s.Name == "activate" && (it.State == historicalReadback || it.State == deliverySuperseded) {
 					state = "skipped"
+				}
+				if s.Name == "activate" && it.State == "activated" && s.State == model.DeliveryStepSkipped {
+					state = "succeeded"
 				}
 				if s.Name == "activate" && it.State == runtimeVerified {
 					state = "succeeded"
@@ -575,7 +578,7 @@ func (v *inboxView) acceptVerification(b model.DeliveryBatch, targets []model.De
 			return false
 		}
 		if proof.Kind == deliverySuperseded {
-			return len(proof.EvidenceBatches) == 1 && proof.EvidenceBatches[0] > b.ID
+			return validSum(proof.Generation) && len(proof.EvidenceBatches) <= 1
 		}
 		return validSum(proof.Generation) && proof.ProcessStartedAt != nil && proof.ProcessStartedAt.After(b.UpdatedAt) && proof.ProcessStartedAt.Before(proof.CheckedAt) && proof.ObservedMax > 0
 	}

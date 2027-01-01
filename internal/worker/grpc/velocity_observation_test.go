@@ -70,3 +70,16 @@ func TestVelocityRequiresLiveStatusAndStableFile(t *testing.T) {
 		})
 	}
 }
+
+func TestVelocityResolvesManagedShell(t *testing.T) {
+	root := &fakeProcNode{pid: 11, name: "sh", createdAtUnixMs: 100}
+	_, e := velocityJVM(t.Context(), root)
+	require.Error(t, e)
+	root.children = []procNode{&fakeProcNode{pid: 12, name: "java", createdAtUnixMs: 120}}
+	id, e := velocityJVM(t.Context(), root)
+	require.NoError(t, e)
+	require.Equal(t, 12, id)
+	root.children = append(root.children, &fakeProcNode{pid: 13, name: "java", createdAtUnixMs: 130})
+	_, e = velocityJVM(t.Context(), root)
+	require.Error(t, e)
+}

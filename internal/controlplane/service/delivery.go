@@ -555,7 +555,8 @@ func (s *DeliveryService) Get(id uint) (*model.DeliveryBatch, error) {
 }
 
 func (s *DeliveryService) Targets(id uint, state string, page, pageSize int) ([]model.DeliveryTarget, int64, error) {
-	if _, err := s.Get(id); err != nil {
+	b, err := s.Get(id)
+	if err != nil {
 		return nil, 0, err
 	}
 	if page < 1 {
@@ -575,6 +576,11 @@ func (s *DeliveryService) Targets(id uint, state string, page, pageSize int) ([]
 	var rows []model.DeliveryTarget
 	if err := q.Order("id asc").Offset((page - 1) * pageSize).Limit(pageSize).Find(&rows).Error; err != nil {
 		return nil, 0, err
+	}
+	for k := range rows {
+		if rows[k].State == model.DeliveryTargetStateActivated && b.JarLockID == "" && b.Verification == nil {
+			rows[k].ServingConfirmed = servingConfirmed(s.db, *b, rows[k])
+		}
 	}
 	return rows, total, nil
 }

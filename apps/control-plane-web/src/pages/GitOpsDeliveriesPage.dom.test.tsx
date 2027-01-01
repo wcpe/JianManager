@@ -90,7 +90,7 @@ describe('GitOps 发布看板', () => {
       kind, checkedAt: '2026-12-24T08:12:00Z', manifestDigest: digest, targetCount: 1, fileCount: 1,
       ...(kind === 'runtime_verified'
         ? { processStartedAt: '2026-12-24T08:11:00Z', generation: 'b'.repeat(64), observedMax: 60 }
-        : { evidenceBatches: [9] }),
+        : { evidenceBatches: [9], generation: 'c'.repeat(64) }),
     }
     server.use(
       http.get(API('/gitops/deliveries/7'), () => HttpResponse.json({ ...batch, state: 'succeeded', manifestDigest: digest, verification })),
@@ -110,6 +110,23 @@ describe('GitOps 发布看板', () => {
     expect(screen.queryByText('仅磁盘核验 1')).not.toBeInTheDocument()
   })
 
+  it('旧激活事件没有运行凭据时不展示已生效', async () => {
+    const digest = 'e'.repeat(64)
+    server.use(
+      http.get(API('/gitops/deliveries/7'), () => HttpResponse.json({ ...batch, state: 'succeeded' })),
+      http.get(API('/gitops/deliveries/7/targets'), () => HttpResponse.json({
+        items: [{ ...targets[1], currentStep: '', expectedDigest: digest, appliedDigest: digest }], total: 1,
+      })),
+      http.get(API('/gitops/deliveries/7/events'), () => HttpResponse.json({
+        items: [{ id: 4, kind: 'delivery.target_activated', payload: JSON.stringify({ activation: 'disk_written_pending_restart' }) }],
+      })),
+    )
+    renderWithProviders(<GitOpsDeliveriesPage />, { route: '/gitops/deliveries?deliveryId=7' })
+    expect(await screen.findByText('已记录原始激活事件')).toBeVisible()
+    expect(await screen.findByText('已确认生效 0')).toBeVisible()
+    expect(screen.queryByText('已确认实例生效')).not.toBeInTheDocument()
+  })
+
   it('缺少进程代次时显示结果待核验', async () => {
     const digest = 'd'.repeat(64)
     server.use(
@@ -122,7 +139,7 @@ describe('GitOps 发布看板', () => {
       })),
     )
     renderWithProviders(<GitOpsDeliveriesPage />, { route: '/gitops/deliveries?deliveryId=7' })
-    expect(await screen.findByText('结果待核验')).toBeVisible()
+    expect((await screen.findAllByText('结果待核验')).length).toBeGreaterThan(0)
     expect(screen.queryByTestId('delivery-verification')).not.toBeInTheDocument()
   })
 

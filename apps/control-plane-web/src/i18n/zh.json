@@ -8805,6 +8805,8 @@
       "runtime_verified": "运行值实测",
       "approval_reconciled": "审批取消状态已核对",
       "velocity_delta": "已确认展示上限差异",
+      "activation_recorded": "已记录原始激活事件",
+      "serving_confirmed": "已核验新进程及服务路由",
       "target_activated": "已确认实例生效",
       "target_failed": "实例交付失败",
       "finished": "批次流程结束"
@@ -8814,7 +8816,9 @@
     "observedMax": "代理实测展示上限 {{value}} 人",
     "processStart": "业务进程启动",
     "proofTime": "状态查询",
+    "proofPrivate": "已核对 {{targets}} 个目标、{{files}} 份文件。后续逐文件读回一致，历史运行状态未知。",
     "proofHistory": "已核对 {{targets}} 个目标、{{files}} 份文件。后续批次 {{batches}} 逐项读回了相同内容。原任务取消记录保留，无法据此确认当时的运行状态。",
+    "replacedOther": "后续版本已核验，保留原始写盘记录，不追认生效。",
     "proofReplaced": "批次 {{batches}} 已核验后续版本。此批次保留原始写盘记录，不追认生效。",
     "description": "按清单跟踪 GitOps 发布批次、目标、步骤和审计事件。",
     "denied": "没有发布看板访问权限。请联系管理员授予 release.read。",

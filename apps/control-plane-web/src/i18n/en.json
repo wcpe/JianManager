@@ -8769,6 +8769,8 @@
       "runtime_verified": "Live observation",
       "approval_reconciled": "Approval cancellation reconciled",
       "velocity_delta": "Display limit change verified",
+      "activation_recorded": "Original activation event recorded",
+      "serving_confirmed": "New process and route verified",
       "target_activated": "Instance activation confirmed",
       "target_failed": "Instance delivery failed",
       "finished": "Batch finished"
@@ -8778,7 +8780,9 @@
     "observedMax": "Proxy reported a display limit of {{value}} players",
     "processStart": "Process started",
     "proofTime": "Status checked",
+    "proofPrivate": "Matched {{files}} files on {{targets}} targets to later readbacks. Historical activation remains unknown.",
     "proofHistory": "Checked {{targets}} targets and {{files}} files against matching readbacks in later batches {{batches}}. The original task cancellation is preserved. Historical activation is unknown.",
+    "replacedOther": "A later version has been verified. This delivery retains its original disk record without a runtime claim.",
     "proofReplaced": "Later batch {{batches}} was verified. The original disk record remains without a runtime claim.",
     "description": "Track GitOps delivery batches, targets, steps and audit events against a manifest.",
     "denied": "You do not have access to the delivery board. Ask an administrator for release.read.",

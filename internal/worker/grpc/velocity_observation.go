@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/pelletier/go-toml/v2"
@@ -72,8 +73,44 @@ func ownedConnection(ctx context.Context, pid int, conn net.Conn) bool {
 	return false
 }
 
-func observeVelocity(ctx context.Context, pid int, dir string, port int) (*workerpb.VelocityObservation, error) {
-	return velocityObservation(ctx, dir, port, func() (int64, error) { return listenerStarted(ctx, pid, port) }, func() (*metrics.SLPSnapshot, error) {
+func velocityJVM(ctx context.Context, root procNode) (int, error) {
+	tree, e := collectProcessTreeIn(ctx, root)
+	if e != nil {
+		return 0, errVelocityObservation
+	}
+	pid := 0
+	for _, node := range tree {
+		name, e := node.Name(ctx)
+		if e != nil {
+			return 0, errVelocityObservation
+		}
+		if strings.EqualFold(name, "java") || strings.EqualFold(name, "java.exe") {
+			if pid != 0 {
+				return 0, errVelocityObservation
+			}
+			pid = int(node.PID())
+		}
+	}
+	if pid <= 0 {
+		return 0, errVelocityObservation
+	}
+	return pid, nil
+}
+
+func observeVelocity(ctx context.Context, rootPID int, dir string, port int) (*workerpb.VelocityObservation, error) {
+	pid := 0
+	return velocityObservation(ctx, dir, port, func() (int64, error) {
+		root, e := sysproc.NewProcessWithContext(ctx, int32(rootPID))
+		if e != nil {
+			return 0, errVelocityObservation
+		}
+		next, e := velocityJVM(ctx, &gopsutilNode{proc: root})
+		if e != nil || pid != 0 && pid != next {
+			return 0, errVelocityObservation
+		}
+		pid = next
+		return listenerStarted(ctx, pid, port)
+	}, func() (*metrics.SLPSnapshot, error) {
 		host := net.IPv4(127, 0, 0, 1).String()
 		dialer := net.Dialer{Timeout: time.Second}
 		conn, e := dialer.DialContext(ctx, "tcp4", net.JoinHostPort(host, strconv.Itoa(port)))

@@ -31,6 +31,7 @@ export interface DeliveryVerification {
   targetCount: number
   fileCount: number
   evidenceBatches?: number[]
+  evidenceRestricted?: boolean
   generation?: string
   processStartedAt?: string
   observedMax?: number
@@ -59,6 +60,7 @@ export interface GitOpsDeliveryBatch extends JarLock {
 }
 
 export interface GitOpsDeliveryTarget {
+  servingConfirmed?: boolean
   id: number
   batchId: number
   targetId: number

@@ -83,6 +83,38 @@ type velocityCandidate struct {
 	max    int64
 }
 
+// 只检查可能写过同一文件的后续操作。准备失败、无写入的同摘要复核不会使先前版本失去观测机会。
+func noLaterVelocityWrite(db *gorm.DB, original model.DeliveryTarget) bool {
+	var rows []model.DeliveryTarget
+	err := db.Model(&model.DeliveryTarget{}).Joins("JOIN delivery_batches d ON d.id=delivery_targets.batch_id").
+		Joins("JOIN release_manifest_items i ON i.manifest_id=d.manifest_id AND i.target_id=delivery_targets.target_id").
+		Where("delivery_targets.target_id=? AND d.id>? AND d.state<>? AND i.kind=? AND i.path=?", original.TargetID, original.BatchID, model.DeliveryBatchCancelled, "config", gitopsconfig.Velocity).Find(&rows).Error
+	if err != nil {
+		return false
+	}
+	for _, row := range rows {
+		var apply model.DeliveryStep
+		if db.Where("target_id=? AND name=?", row.ID, "apply").Take(&apply).Error != nil {
+			return false
+		}
+		if row.State == model.DeliveryTargetStateFailed && row.CurrentStep == "prepare" && apply.State == model.DeliveryStepPending && apply.Attempt == 0 {
+			continue
+		}
+		if apply.State != model.DeliveryStepSucceeded || apply.Receipt != "written:0,unchanged:1" || row.State != model.DeliveryTargetStateReadbackOK || row.AppliedDigest != original.AppliedDigest || row.ExpectedDigest != row.AppliedDigest {
+			return false
+		}
+		var b model.DeliveryBatch
+		if db.First(&b, row.BatchID).Error != nil {
+			return false
+		}
+		record, err := loadDeliveryRecord(db, b)
+		if err != nil || !record.singleVelocity(row) {
+			return false
+		}
+	}
+	return true
+}
+
 func currentVelocity(db *gorm.DB, id uint) (*velocityCandidate, error) {
 	var b model.DeliveryBatch
 	if e := db.First(&b, id).Error; e != nil {
@@ -105,9 +137,7 @@ func currentVelocity(db *gorm.DB, id uint) (*velocityCandidate, error) {
 		deskEnvironment(&i) != r.manifest.Environment || !slices.Contains(model.ParseTags(i.Tags), "platform:velocity") {
 		return nil, ErrDeliveryBatchState
 	}
-	var later int64
-	if db.Model(&model.DeliveryTarget{}).Joins("JOIN delivery_batches d ON d.id=delivery_targets.batch_id").
-		Where("delivery_targets.target_id=? AND d.id>? AND d.state<>?", i.ID, id, model.DeliveryBatchCancelled).Count(&later).Error != nil || later != 0 {
+	if !noLaterVelocityWrite(db, t) {
 		return nil, ErrDeliveryBatchState
 	}
 	var binding model.GitOpsManagedFile
@@ -167,14 +197,19 @@ func (s *DeliveryService) confirmVelocity(ctx context.Context, first *velocityCa
 		}
 		for _, prev := range older {
 			var b model.DeliveryBatch
-			if tx.First(&b, prev.BatchID).Error != nil || b.CreatedBy != latest.batch.CreatedBy {
+			if tx.First(&b, prev.BatchID).Error != nil {
 				continue
 			}
 			record, err := loadDeliveryRecord(tx, b)
 			if err != nil || !record.singleVelocity(prev) || record.manifest.Environment != deskEnvironment(&latest.inst) || !latest.batch.CreatedAt.After(b.UpdatedAt) {
 				continue
 			}
-			if err = saveVerification(tx, b, &model.DeliveryVerification{Kind: deliverySuperseded, CheckedAt: proof.CheckedAt, ManifestDigest: b.ManifestDigest, TargetCount: 1, FileCount: 1, EvidenceBatches: []uint{latest.batch.ID}}); err != nil {
+			v := &model.DeliveryVerification{Kind: deliverySuperseded, CheckedAt: proof.CheckedAt, ManifestDigest: b.ManifestDigest, TargetCount: 1, FileCount: 1, Generation: proof.Generation}
+			// 其它申请人的操作不把批次编号带给本批的查看者。
+			if b.CreatedBy == latest.batch.CreatedBy {
+				v.EvidenceBatches = []uint{latest.batch.ID}
+			}
+			if err = saveVerification(tx, b, v); err != nil {
 				return err
 			}
 		}
