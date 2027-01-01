@@ -62,17 +62,45 @@ func TestCapacityServiceLogicalRunMetricsAndIdempotency(t *testing.T) {
 }
 
 func TestCapacityServiceCancel(t *testing.T) {
-	svc := NewCapacityService(newCapacityRunTestDB(t), nil)
+	db := newCapacityRunTestDB(t)
+	require.NoError(t, db.AutoMigrate(&model.Task{}, &model.Notification{}))
+	tasks := NewTaskService(db)
+	tasks.SetNotificationService(NewNotificationService(db))
+	svc := NewCapacityService(db, tasks)
 	run, _, err := svc.Create(CreateCapacityRunRequest{LogicalInstances: 100, Scenario: "cancel", Parameters: map[string]any{
 		"concurrency": 2, "delayMs": 20,
 	}}, 1)
 	require.NoError(t, err)
-	time.Sleep(10 * time.Millisecond)
+	require.Eventually(t, func() bool {
+		current, e := svc.Get(run.RunID)
+		return e == nil && current.State == model.CapacityRunRunning
+	}, 3*time.Second, time.Millisecond)
 	_, err = svc.Cancel(run.RunID, "预算超限")
 	require.NoError(t, err)
+	require.Eventually(t, func() bool {
+		svc.mu.Lock()
+		defer svc.mu.Unlock()
+		return svc.active[run.RunID] == nil
+	}, 3*time.Second, time.Millisecond)
 	finished := waitCapacityRun(t, svc, run.RunID)
 	require.Equal(t, model.CapacityRunCancelled, finished.State)
 	require.Equal(t, "预算超限", finished.CancelReason)
+	require.NotNil(t, finished.FinishedAt)
+	svc.finishFailed(run, "delayed", 0, 1, 1)
+	again, e := svc.Get(run.RunID)
+	require.NoError(t, e)
+	require.Equal(t, model.CapacityRunCancelled, again.State)
+	require.Equal(t, finished.CancelReason, again.CancelReason)
+	var task model.Task
+	require.NoError(t, db.Where("task_id=?", run.TaskID).First(&task).Error)
+	require.Equal(t, model.TaskStateCanceled, task.State)
+	require.True(t, task.CancelRequested)
+	_, e = svc.Cancel(run.RunID, "second")
+	require.ErrorIs(t, e, ErrCapacityRunTerminal)
+	var notices []model.Notification
+	require.NoError(t, db.Where("task_id=?", run.TaskID).Find(&notices).Error)
+	require.Len(t, notices, 1)
+	require.Equal(t, model.NotificationLevelInfo, notices[0].Level)
 }
 
 func TestCapacityServiceResumeReusesCompletedLogicalInstances(t *testing.T) {
@@ -148,4 +176,23 @@ func TestCapacityServiceBudgetAndRealObservationBoundary(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, string(report), "workerConcurrency")
 	require.Contains(t, string(report), "budgetExceeded")
+}
+
+func TestCapacityTaskCancelBeforeStart(t *testing.T) {
+	db := newCapacityRunTestDB(t)
+	require.NoError(t, db.AutoMigrate(&model.Task{}))
+	tasks := NewTaskService(db)
+	svc := NewCapacityService(db, tasks)
+	run := model.CapacityRun{RunID: "unit", TaskID: "job", IdemKey: "unit", State: model.CapacityRunPending}
+	require.NoError(t, db.Create(&run).Error)
+	_, e := tasks.CreateTask(run.TaskID, 0, model.TaskKindCapacityRun, "sample", "", 7)
+	require.NoError(t, e)
+	require.NoError(t, tasks.Cancel(nil, run.TaskID))
+	svc.execute(run.ID)
+	row, e := svc.Get(run.RunID)
+	require.NoError(t, e)
+	require.Equal(t, model.CapacityRunCancelled, row.State)
+	require.Equal(t, "用户取消", row.CancelReason)
+	require.Nil(t, row.StartedAt)
+	require.ErrorIs(t, tasks.Cancel(nil, run.TaskID), ErrTaskAlreadyTerminal)
 }

@@ -38,6 +38,7 @@ type TaskService struct {
 	events        *EventService
 	// 世界备份由控制面持有调用上下文，取消时直接中断该调用，不等待节点任务心跳。
 	cancelWorldBackup func(string)
+	cancelCapacity    func(string) error
 }
 
 // NewTaskService 创建任务服务。
@@ -341,6 +342,12 @@ func (s *TaskService) Cancel(access *UserAccess, taskID string) error {
 	}
 	if t.Kind == model.TaskKindApprovalExecute || t.Kind == TaskKindGitOpsDelivery {
 		return ErrWorkflowTask
+	}
+	if t.Kind == model.TaskKindCapacityRun {
+		if s.cancelCapacity == nil {
+			return ErrWorkflowTask
+		}
+		return s.cancelCapacity(t.TaskID)
 	}
 	if t.Kind == model.TaskKindWorldBackup && s.cancelWorldBackup != nil {
 		result := s.db.Model(&model.Task{}).Where("task_id = ? AND state IN ?", taskID, []model.TaskState{model.TaskStatePending, model.TaskStateRunning}).Update("cancel_requested", true)
