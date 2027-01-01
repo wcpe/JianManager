@@ -361,6 +361,7 @@ type botBatchCacheEntry struct {
 }
 
 type botFleetOwnership struct {
+	login                 botLoginSlot
 	assignmentGeneration  int64
 	configHash            string
 	shardIndex            int
@@ -424,6 +425,7 @@ func (s *Server) ApplyBotBatch(ctx context.Context, req *workerpb.ApplyBotBatchR
 }
 
 func (s *Server) applyBotBatchOnce(ctx context.Context, req *workerpb.ApplyBotBatchRequest) (*workerpb.ApplyBotBatchResponse, error) {
+	intervals := s.botLoginIntervals(req.Assignments)
 	s.botOwnershipMu.Lock()
 	defer s.botOwnershipMu.Unlock()
 
@@ -434,10 +436,12 @@ func (s *Server) applyBotBatchOnce(ctx context.Context, req *workerpb.ApplyBotBa
 	}
 
 	plan := planBotBatch(req.Assignments, capacity, s.botFleet.FleetSnapshot(""), s.botOwnership)
+	paceBotCreates(&plan, intervals, s.botOwnership, time.Now().UnixMilli())
 	s.dispatchBotCreates(ctx, req, &plan)
 	s.dispatchBotStops(ctx, req, &plan)
 	currentCapacity := s.botFleet.CapacitySnapshot()
 	s.updateBotOwnershipLocked(req.Assignments, plan.results, capacity, currentCapacity)
+	s.recordBotLoginsLocked(&plan, intervals)
 	return &workerpb.ApplyBotBatchResponse{
 		BatchId:            req.BatchId,
 		IdempotencyKey:     req.IdempotencyKey,
