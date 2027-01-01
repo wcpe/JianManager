@@ -107,7 +107,7 @@ jm config remove staging
 
 **通道 B：npm 平台分包**
 
-现行作用域为 `@wcpe`。两个命令的独立安装、升级和发布边界见 [FR-625](../cli-distribution/spec.md)。
+现行作用域为 `@wcpe`。两个命令的独立安装、升级和发布边界见 [FR-627](../cli-distribution/spec.md)。
 
 | 包 | 内容 | 作用 |
 |---|---|---|

@@ -1,6 +1,6 @@
 # ADR-126 独立 CLI 与容器发行
 
-状态为提议，关联 [FR-625](../specs/cli-distribution/spec.md)。扩展 [ADR-114](114-version-derived-from-git-tag.md) 的版本派生方式和 [ADR-123](123-jmctl-local-management.md) 的本机管理边界。
+状态为提议，关联 [FR-627](../specs/cli-distribution/spec.md)。扩展 [ADR-114](114-version-derived-from-git-tag.md) 的版本派生方式和 [ADR-123](123-jmctl-local-management.md) 的本机管理边界。
 
 ## 背景
 

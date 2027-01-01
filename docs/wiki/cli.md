@@ -104,7 +104,7 @@ jmctl self-update
 
 ### 独立 jmctl 与受管 jmctl 共存
 
-面板部署也会带一份受管的 jmctl 应急工具。PR #281 的 PATH 配置可能把受管部署根放在独立 CLI 前面。先安装独立 CLI、再部署面板后，裸执行 jmctl self-update 可能命中受管副本并正确拒绝替换。
+面板部署也会带一份受管的 jmctl 应急工具。部署时，安装根可能排在独立 CLI 目录前面。先安装独立 CLI、再部署面板后，裸执行 jmctl self-update 可能命中受管副本并正确拒绝替换。
 
 先确认当前命中路径，再选择升级对象。
 
@@ -118,7 +118,9 @@ type -a jmctl
 "$HOME/.local/bin/jmctl" self-update --check
 ~~~
 
-只有带有 .jmctl.install 收据的独立 CLI 才能使用 jmctl self-update。受管部署使用 jmctl upgrade。如果两个安装操作需要同时配置当前用户 PATH，请串行执行并重新打开终端，再用上面的命令复核独立程序和受管程序的完整路径。不要用同名命令猜测升级对象。
+只有带有 .jmctl.install 收据的独立 CLI 才能使用 jmctl self-update。受管部署使用 jmctl upgrade。
+
+两个安装器共用用户级 PATH 锁。Windows 使用 `%LOCALAPPDATA%\JianManager\.jianmanager.path.lock`，Linux 使用 `$HOME/.jianmanager.path.lock`。遇到锁占用时，已安装的文件会保留，等待另一个操作结束后再重试。重新打开终端并用上面的命令核对实际路径。
 
 
 ## 安装和登录 jm

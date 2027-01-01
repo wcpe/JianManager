@@ -52,7 +52,7 @@ Worker Node (Go) × 20~100
 
 | 客户端 | 语言 | 职责 |
 |---|---|---|
-| jm（兼容名 `jmagent`） | Go 独立二进制 | 经 CP HTTPS API 的脚本和日常运维入口（FR-385、FR-625） |
+| jm（兼容名 `jmagent`） | Go 独立二进制 | 经 CP HTTPS API 的脚本和日常运维入口（FR-385、FR-627） |
 | IDE / MCP 客户端 | 任意 | 经 CP 内嵌 MCP（`/api/v1/mcp`，FR-389/489，ADR-077/096）持 jmat_ 调用：Streamable HTTP 无状态逐请求；SSE 兼容路径为长连 |
 | ~~mcp-bridge~~ | ~~Go 独立二进制~~ | ~~旧 stdio 适配（FR-386，已退役@FR-392）~~ |
 | jmctl | Go 独立二进制 | 本机安装与服务管理（FR-621 / ADR-123）、应急直连 daemon（FR-184 / ADR-041） |

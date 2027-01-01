@@ -163,7 +163,7 @@ function Add-JmCliPathEntry([string]$Current, [string]$Directory, [bool]$Expand)
     return "$Directory;$Current"
 }
 
-function Set-JmCliUserPath([Microsoft.Win32.RegistryKey]$Key, [string]$Directory) {
+function Write-JmCliPathValue([Microsoft.Win32.RegistryKey]$Key, [string]$Directory) {
     $options = [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames
     $current = $Key.GetValue('Path', $null, $options)
     $kind = [Microsoft.Win32.RegistryValueKind]::String
@@ -179,15 +179,36 @@ function Set-JmCliUserPath([Microsoft.Win32.RegistryKey]$Key, [string]$Directory
 }
 
 function Enter-JmCliPathLock {
-    $root = Join-Path $env:LOCALAPPDATA 'JianManager'
+    # jmctl uses os.Mkdir on this exact LOCALAPPDATA path, not roaming APPDATA.
+    if ($env:LOCALAPPDATA -notmatch '^(?:[a-z]:[\\/]|\\\\[^\\]+\\[^\\]+)') {
+        throw 'LOCALAPPDATA must be an absolute path.'
+    }
+    $root = [IO.Path]::Combine($env:LOCALAPPDATA, 'JianManager')
     [void][IO.Directory]::CreateDirectory($root)
-    $lock = Join-Path $root '.jianmanager.path.lock'
+    $lock = [IO.Path]::Combine($root, '.jianmanager.path.lock')
+    # Directory.Move never replaces an existing destination on Windows.
+    $scratch = [IO.Path]::Combine($root, '.jm-path-' + [Guid]::NewGuid().ToString('N'))
+    [void][IO.Directory]::CreateDirectory($scratch)
     try {
-        New-Item -ItemType Directory -Path $lock -ErrorAction Stop | Out-Null
+        [IO.Directory]::Move($scratch, $lock)
     } catch {
-        throw 'User PATH is being modified by another JianManager operation. Retry later.'
+        [IO.Directory]::Delete($scratch)
+        if ([IO.Directory]::Exists($lock)) {
+            throw 'User PATH is locked by another JianManager operation. Retry later.'
+        }
+        throw
     }
     return $lock
+}
+
+function Set-JmCliUserPath([string]$SubKey, [string]$Directory) {
+    $pathLock = Enter-JmCliPathLock
+    try {
+        $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($SubKey)
+        try { Write-JmCliPathValue $key $Directory } finally { $key.Dispose() }
+    } finally {
+        [IO.Directory]::Delete($pathLock)
+    }
 }
 
 function Send-JmCliEnvironmentChange {
@@ -389,18 +410,11 @@ try {
 }
 
 if (-not $NoPath) {
-    $pathLock = $null
     try {
-        $pathLock = Enter-JmCliPathLock
-        $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment')
-        try { Set-JmCliUserPath $key $InstallDir } finally { $key.Dispose() }
+        Set-JmCliUserPath 'Environment' $InstallDir
         $env:Path = Add-JmCliPathEntry $env:Path $InstallDir $false
     } catch {
-        throw 'CLI files are installed but user PATH could not be updated. Check permissions and retry or use -NoPath.'
-    } finally {
-        if ($pathLock -and [IO.Directory]::Exists($pathLock)) {
-            [IO.Directory]::Delete($pathLock)
-        }
+        throw "CLI files are installed but user PATH could not be updated. $($_.Exception.Message) Retry or use -NoPath."
     }
     Send-JmCliEnvironmentChange
     Write-Host 'User PATH configured. For other shells start a new login session.'

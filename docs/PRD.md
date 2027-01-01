@@ -747,7 +747,7 @@ git show origin/master:docs/PRD.md | grep -c '^| FR-XXX |'   # >0 ⇒ 只能标�
 | 编号 | 需求 | 优先级 | 状态 |
 |---|---|---|---|
 | FR-621 | 用 `jmctl` 在本机安装或导入面板与节点，接入节点，按组件或整套管理服务与版本，维护账号和配置，备份恢复，核对停机影响并救援实例 [规格](specs/jmctl-local-management/spec.md) | P0 | 🔨 开发中·待验收 |
-| FR-625 | 为 `jm` 与 `jmctl` 提供按用户安装和独立升级、`@wcpe` 双注册表分包、npm 可信发布与 GHCR 多架构镜像 [规格](specs/cli-distribution/spec.md) | P1 | 🔨 开发中·待正式发布验收 |
+| FR-627 | 为 `jm` 与 `jmctl` 提供按用户安装和独立升级、`@wcpe` 双注册表分包、npm 可信发布与 GHCR 多架构镜像 [规格](specs/cli-distribution/spec.md) | P1 | 🔨 开发中·待正式发布验收 |
 
 ## 5. 非功能需求（NFR）
 

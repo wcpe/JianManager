@@ -8,6 +8,7 @@ $work = Join-Path ([IO.Path]::GetTempPath()) ('jm-cli-' + [Guid]::NewGuid().ToSt
 $registryKey = 'Software\JianManager\InstallerTests\' + [Guid]::NewGuid().ToString('N')
 $previousPath = $env:Path
 $previousLocal = $env:LOCALAPPDATA
+$previousRoaming = $env:APPDATA
 
 function Assert-Result([bool]$Ok, [string]$Label) {
     if (-not $Ok) { throw "check failed: $Label" }
@@ -57,13 +58,25 @@ try {
     $block = [scriptblock]::Create($raw)
     [void][IO.Directory]::CreateDirectory($work)
     $env:LOCALAPPDATA = $work
+    $env:APPDATA = Join-Path $work 'Roaming'
     [IO.File]::WriteAllText((Join-Path $work 'fixture.go'), @'
 package main
-import ("fmt";"os")
+import ("fmt";"os";"path/filepath")
 var version, id string
 func main(){
  if len(os.Args)!=2 {os.Exit(2)}
  switch os.Args[1] {
+ case "--hold-path-lock", "--try-path-lock":
+   lock := filepath.Join(os.Getenv("LOCALAPPDATA"), "JianManager", ".jianmanager.path.lock")
+   if err := os.Mkdir(lock, 0700); err != nil {
+     if os.IsExist(err) {os.Exit(3)}
+     os.Exit(4)
+   }
+   if os.Args[1]=="--hold-path-lock" {
+     fmt.Println("locked")
+     os.Stdin.Read(make([]byte, 1))
+   }
+   if os.Remove(lock)!=nil {os.Exit(5)}
  case "--version": fmt.Println(version)
  case "--distribution-id":
    if id=="legacy" {os.Exit(2)}
@@ -198,10 +211,20 @@ func main(){
     $pathLockRoot = Join-Path $env:LOCALAPPDATA 'JianManager'
     [void][IO.Directory]::CreateDirectory($pathLockRoot)
     $pathLock = Join-Path $pathLockRoot '.jianmanager.path.lock'
+    try {
+        $env:LOCALAPPDATA = 'relative'
+        Assert-Rejected 'reject a relative lock root' { Enter-JmCliPathLock }
+    } finally { $env:LOCALAPPDATA = $work }
+    $probe = Join-Path $one 'jmctl-windows-amd64.exe'
     $acquired = Enter-JmCliPathLock
-    Assert-Result ($acquired -ceq $pathLock) 'user PATH lock path'
-    Assert-Rejected 'user PATH lock conflict' { Enter-JmCliPathLock }
-    [IO.Directory]::Delete($acquired)
+    try {
+        Assert-Result ($acquired -ceq $pathLock) 'user PATH lock path'
+        & $probe --try-path-lock
+        Assert-Result ($LASTEXITCODE -eq 3) 'Go writer must see the PowerShell lock'
+        Assert-Rejected 'user PATH lock conflict' { Enter-JmCliPathLock }
+    } finally { [IO.Directory]::Delete($acquired) }
+    & $probe --try-path-lock
+    Assert-Result ($LASTEXITCODE -eq 0) 'Go writer can retry after release'
     Assert-Rejected 'non-HTTPS redirect' { Receive-JmCliRelease $null 'http://github.com/wcpe/JianManager/releases/tag/v1.2.3' '' }
     Assert-Rejected 'different host' { Receive-JmCliRelease $null 'https://example.invalid/release' '' }
     $stage = Join-Path $custom '.jm.install.lock'
@@ -212,20 +235,44 @@ func main(){
     Assert-Result ([IO.File]::ReadAllText($unknown) -ceq 'keep') 'foreign lock file preserved'
     $testKey = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($registryKey)
     try {
-        Set-JmCliUserPath $testKey $default
+        # Hold the directory from a separate Go process until stdin closes.
+        $start = [Diagnostics.ProcessStartInfo]::new($probe, '--hold-path-lock')
+        $start.UseShellExecute = $false
+        $start.CreateNoWindow = $true
+        $start.RedirectStandardInput = $true
+        $start.RedirectStandardOutput = $true
+        $holder = [Diagnostics.Process]::Start($start)
+        try {
+            $ready = $holder.StandardOutput.ReadLineAsync()
+            Assert-Result ($ready.Wait(15000) -and $ready.Result -ceq 'locked') 'Go writer acquired the lock'
+            Assert-Rejected 'PowerShell must honor the Go writer' { Set-JmCliUserPath $registryKey $default }
+            Assert-Result ($null -eq $testKey.GetValue('Path')) 'no write while blocked'
+            Assert-Result ([IO.Directory]::Exists($pathLock)) 'contender preserved owner lock'
+            & $installer -Source $one -Version 1.2.3 -NoPath
+            Assert-Result ([IO.Directory]::Exists($pathLock)) 'NoPath bypassed owner lock'
+        } finally {
+            $holder.StandardInput.Close()
+            try {
+                Assert-Result ($holder.WaitForExit(15000) -and $holder.ExitCode -eq 0) 'Go writer released the lock'
+            } finally { $holder.Dispose() }
+        }
+        Assert-Result (@(Get-ChildItem -LiteralPath $pathLockRoot -Force -Filter '.jm-path-*').Count -eq 0) 'contender cleanup'
+        Set-JmCliUserPath $registryKey $default
         Assert-Result ($testKey.GetValue('Path') -ceq $default) 'new user path'
+        Assert-Result (-not [IO.Directory]::Exists($pathLock)) 'retry released the lock'
         $testKey.SetValue('Path', 5, [Microsoft.Win32.RegistryValueKind]::DWord)
-        Assert-Rejected 'non-string path' { Set-JmCliUserPath $testKey $default }
+        Assert-Rejected 'non-string path' { Set-JmCliUserPath $registryKey $default }
+        Assert-Result (-not [IO.Directory]::Exists($pathLock)) 'registry error released the lock'
         Assert-Result ($testKey.GetValue('Path') -eq 5) 'non-string value untouched'
         $prior = '%LOCALAPPDATA%\Programs\Other'
         $testKey.SetValue('Path', $prior, [Microsoft.Win32.RegistryValueKind]::ExpandString)
-        Set-JmCliUserPath $testKey $custom
-        Set-JmCliUserPath $testKey $custom.ToUpperInvariant()
+        Set-JmCliUserPath $registryKey $custom
+        Set-JmCliUserPath $registryKey $custom.ToUpperInvariant()
         $actual = $testKey.GetValue('Path', $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
         Assert-Result ($actual -ceq ($custom + ';' + $prior)) 'idempotent user path'
         Assert-Result ($testKey.GetValueKind('Path') -eq [Microsoft.Win32.RegistryValueKind]::ExpandString) 'preserve type'
         $testKey.SetValue('Path', '%LOCALAPPDATA%\Programs\JianManager\bin', [Microsoft.Win32.RegistryValueKind]::ExpandString)
-        Set-JmCliUserPath $testKey $default
+        Set-JmCliUserPath $registryKey $default
         Assert-Result ($testKey.GetValue('Path', $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames) -ceq '%LOCALAPPDATA%\Programs\JianManager\bin') 'expanded equivalent'
     } finally {
         $testKey.Dispose()
@@ -234,6 +281,7 @@ func main(){
     Write-Host 'PASS Windows CLI installation, receipt, rollback, ownership, user PATH'
 } finally {
     $env:LOCALAPPDATA = $previousLocal
+    $env:APPDATA = $previousRoaming
     $env:Path = $previousPath
     if ([IO.Directory]::Exists($work)) {
         $resolved = [IO.Path]::GetFullPath($work)
