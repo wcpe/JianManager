@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -686,4 +688,46 @@ func TestRollbackReplayClientDisconnectedAfterQueue(t *testing.T) {
 	require.Equal(t, deliveryNotStarted, got.FailureCode)
 	require.Equal(t, 1, f.queued)
 	require.Zero(t, f.started)
+}
+
+func TestReplayAcrossObservedBinding(t *testing.T) {
+	for _, change := range []string{"matching", "wrong_repo", "wrong_tree", "later_observation", "binding_changed_again"} {
+		t.Run(change, func(t *testing.T) {
+			f := newReplayFixture(t)
+			require.NoError(t, f.db.AutoMigrate(&model.GitOpsObservation{}))
+			var src model.GitOpsSource
+			require.NoError(t, f.db.First(&src, singletonID).Error)
+			src.Revision++
+			require.NoError(t, f.db.Save(&src).Error)
+			f.managed.BindingRevision = src.Revision
+			require.NoError(t, f.db.Save(&f.managed).Error)
+			seen := model.GitOpsObservation{Owner: strings.ToLower(src.Owner), Repo: strings.ToLower(src.Repo), Branch: "previous", Commit: f.history.SourceCommit, Tree: f.history.SourceTree, ObservedAt: f.history.CreatedAt.Add(-time.Minute)}
+			switch change {
+			case "wrong_repo":
+				seen.Repo = "unrelated"
+			case "wrong_tree":
+				seen.Tree = remoteNewTree
+			case "later_observation":
+				seen.ObservedAt = f.history.CreatedAt.Add(time.Minute)
+			}
+			require.NoError(t, f.db.Create(&seen).Error)
+			if change != "matching" && change != "binding_changed_again" {
+				_, _, err := f.svc.Create(f.ctx, 7, f.input, f.allowed)
+				require.ErrorIs(t, err, ErrSourceChanged)
+				return
+			}
+			o := f.create()
+			require.NotEqual(t, o.TargetManifestID, o.ReplayManifestID)
+			if change == "binding_changed_again" {
+				require.NoError(t, f.db.Model(&src).Update("revision", src.Revision+1).Error)
+				_, err := f.svc.Approve(f.ctx, 8, o.ID, f.history.Revision, "复核")
+				require.Error(t, err)
+				return
+			}
+			f.approve(o.ID)
+			_, err := f.svc.Execute(f.ctx, 8, o.ID, f.allowed)
+			require.NoError(t, err)
+			require.Equal(t, 1, f.queued)
+		})
+	}
 }

@@ -107,7 +107,7 @@ func runtimePath(platform string) string {
 }
 
 func (r *deliveryRecord) configChange(t model.DeliveryTarget, path string) *configChange {
-	expected := r.readbacks(t)[path]
+	expected := r.checkedReadbacks(t, true)[path]
 	if !validSum(expected) {
 		return nil
 	}
@@ -217,7 +217,7 @@ func currentRuntime(db *gorm.DB, id uint) (*runtimeCandidate, error) {
 		return nil, ErrDeliveryBatchState
 	}
 	t := r.targets[0]
-	files := r.readbacks(t)
+	files := r.checkedReadbacks(t, true)
 	if len(files) == 0 {
 		return nil, ErrDeliveryBatchState
 	}

@@ -1010,6 +1010,7 @@ func (s *DeliveryService) applyDelivery(ctx context.Context, batch *model.Delive
 		}
 		companionSemantics := map[string]string{}
 		companionSums := map[string]string{}
+		preserved := map[string]preservedFile{}
 		backendEligible := true
 		changePath := ""
 		s.markStep(target.ID, "apply", model.DeliveryStepRunning, "", "", "")
@@ -1020,6 +1021,20 @@ func (s *DeliveryService) applyDelivery(ctx context.Context, batch *model.Delive
 				s.failTarget(id, target.ID, "apply", ErrDeliveryManifestChanged.Error())
 				applyFailed = true
 				break
+			}
+			if gitopsconfig.ValueReference.Match(body) {
+				live, e := s.files.ReadFile(ctx, target.TargetID, item.Path)
+				actual, hashErr := s.files.HashFile(ctx, target.TargetID, item.Path)
+				saved, checkErr := preserveReference(item.Path, live, body, actual)
+				if !exists[item.Path] || e != nil || hashErr != nil || checkErr != nil {
+					s.markStep(target.ID, "apply", model.DeliveryStepFailed, "INPUT_CHANGED", ErrDeliveryManifestChanged.Error(), item.Path)
+					s.failTarget(id, target.ID, "apply", ErrDeliveryManifestChanged.Error())
+					applyFailed = true
+					break
+				}
+				preserved[item.Path] = saved
+				companionSemantics[item.Path] = saved.semantic
+				continue
 			}
 			// 已是期望版本则只做读回，避免重复改写运行文件。
 			if !exists[item.Path] {
@@ -1057,6 +1072,17 @@ func (s *DeliveryService) applyDelivery(ctx context.Context, batch *model.Delive
 					}
 				}
 				writes[item.Path] = body
+			}
+		}
+		if applyFailed {
+			continue
+		}
+		for path, saved := range preserved {
+			if h, e := s.files.HashFile(ctx, target.TargetID, path); e != nil || h != saved.actual {
+				s.markStep(target.ID, "apply", model.DeliveryStepFailed, "INPUT_CHANGED", ErrDeliveryManifestChanged.Error(), path)
+				s.failTarget(id, target.ID, "apply", ErrDeliveryManifestChanged.Error())
+				applyFailed = true
+				break
 			}
 		}
 		if applyFailed {
@@ -1101,16 +1127,17 @@ func (s *DeliveryService) applyDelivery(ctx context.Context, batch *model.Delive
 			path := item.Path
 
 			actual, hashErr := s.files.HashFile(ctx, target.TargetID, path)
-			if hashErr != nil || (item.Digest != "" && !strings.EqualFold(actual, item.Digest)) {
+			expected := preserved[path].expected(item.Digest)
+			if hashErr != nil || (expected != "" && !strings.EqualFold(actual, expected)) {
 				if hashErr == nil {
-					hashErr = fmt.Errorf("读回摘要不匹配：期望 %s，实际 %s", item.Digest, actual)
+					hashErr = fmt.Errorf("读回摘要不匹配：期望 %s，实际 %s", expected, actual)
 				}
 				s.markStep(target.ID, "readback", model.DeliveryStepFailed, "READBACK_FAILED", hashErr.Error(), actual)
 				s.failTarget(id, target.ID, "readback", hashErr.Error())
 				readbackFailed = true
 				break
 			}
-			s.event(id, &target.ID, "delivery.file_readback", map[string]any{"path": path, "digest": actual, "instanceId": target.TargetID, "written": writes[path] != nil}, batch.CreatedBy)
+			s.event(id, &target.ID, "delivery.file_readback", preserved[path].readback(target.TargetID, path, actual, item.Digest, writes[path] != nil), batch.CreatedBy)
 
 		}
 		if readbackFailed {
