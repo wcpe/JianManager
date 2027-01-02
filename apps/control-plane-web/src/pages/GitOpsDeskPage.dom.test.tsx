@@ -64,6 +64,27 @@ describe('发布工作台', () => {
     await waitFor(() => expect(write).toHaveBeenCalledExactlyOnceWith({ digest: order.digest, confirmation: order.instanceName }))
   })
 
+  it('正式面板只在服务端准许时展示本人手动复核，批准不自动执行', async () => {
+    const user = userEvent.setup()
+    const vote = vi.fn(() => HttpResponse.json(order))
+    const run = vi.fn(() => HttpResponse.json(order))
+    server.use(
+      http.get(root('orders/3'), () => HttpResponse.json({ ...order, state: 'review', reviewerId: 0, canSelfReview: true })),
+      http.post(root('orders/3/approve'), vote),
+      http.post(root('orders/3/execute'), run),
+    )
+    show()
+    const dialog = within(await screen.findByRole('dialog', { name: /紧急修复/ }, { timeout: 6000 }))
+    expect(dialog.getByText(/平台管理员身份复核自己的申请/)).toBeVisible()
+    const button = dialog.getByRole('button', { name: '批准候选版本' })
+    expect(button).toBeDisabled()
+    expect(vote).not.toHaveBeenCalled()
+    await user.click(dialog.getByRole('checkbox'))
+    await user.click(button)
+    await waitFor(() => expect(vote).toHaveBeenCalledTimes(1))
+    expect(run).not.toHaveBeenCalled()
+  })
+
   it('复核只有审批按钮，不能执行，也不会因打开详情自动复核', async () => {
     useAuthStore.setState({ claimsUserId: 2 })
     const vote = vi.fn(() => HttpResponse.json(order))

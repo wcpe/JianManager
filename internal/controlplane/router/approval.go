@@ -80,7 +80,7 @@ func (h *ApprovalHandler) ListOwn(c *gin.Context) {
 		respondApprovalErr(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"items": approvalPublicList(items)})
+	c.JSON(http.StatusOK, gin.H{"items": h.views(c, items)})
 }
 
 // GetOwn GET /approvals/own/:id
@@ -99,7 +99,7 @@ func (h *ApprovalHandler) GetOwn(c *gin.Context) {
 		respondApprovalErr(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, approvalPublicView(t))
+	c.JSON(http.StatusOK, h.view(c, t))
 }
 
 // Withdraw POST /approvals/own/:id/withdraw
@@ -118,7 +118,7 @@ func (h *ApprovalHandler) Withdraw(c *gin.Context) {
 		respondApprovalErr(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, approvalPublicView(t))
+	c.JSON(http.StatusOK, h.view(c, t))
 }
 
 // ListPending GET /approvals（待审列表，可按 status 过滤看历史）
@@ -139,7 +139,7 @@ func (h *ApprovalHandler) ListPending(c *gin.Context) {
 		respondApprovalErr(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"items": approvalPublicList(items)})
+	c.JSON(http.StatusOK, gin.H{"items": h.views(c, items)})
 }
 
 // normalizeApprovalListStatus 把查询参数归一成服务层的 status 过滤值。
@@ -172,7 +172,7 @@ func (h *ApprovalHandler) GetTicket(c *gin.Context) {
 		respondApprovalErr(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, approvalPublicView(t))
+	c.JSON(http.StatusOK, h.view(c, t))
 }
 
 // Approve POST /approvals/:id/approve
@@ -249,7 +249,7 @@ func (h *ApprovalHandler) decide(c *gin.Context, approve bool) {
 			}
 		}(t.ID)
 	}
-	c.JSON(http.StatusOK, approvalPublicView(t))
+	c.JSON(http.StatusOK, h.view(c, t))
 }
 
 // respondApprovalErr 审批错误映射。
@@ -291,4 +291,19 @@ func parseApprovalID(c *gin.Context) (uint, bool) {
 		return 0, false
 	}
 	return uint(id), true
+}
+
+func (h *ApprovalHandler) view(c *gin.Context, t *model.ApprovalTicket) map[string]any {
+	out := approvalPublicView(t)
+	if jarHumanSession(c) && middleware.IsPlatformAdmin(c) && h.svc.CanReviewOwnDelivery(t, currentUserID(c)) {
+		out["canSelfReview"] = true
+	}
+	return out
+}
+func (h *ApprovalHandler) views(c *gin.Context, rows []model.ApprovalTicket) []map[string]any {
+	out := make([]map[string]any, 0, len(rows))
+	for i := range rows {
+		out = append(out, h.view(c, &rows[i]))
+	}
+	return out
 }

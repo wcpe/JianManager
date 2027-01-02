@@ -62,6 +62,10 @@ func TestGuidePinRejectsReadableIdentityOnUnix(t *testing.T) {
 }
 
 func TestGuideIndependentPanels(t *testing.T) {
+	t.Run("separate", func(t *testing.T) { exercisePromotion(t, false) })
+	t.Run("platform-admin", func(t *testing.T) { exercisePromotion(t, true) })
+}
+func exercisePromotion(t *testing.T, self bool) {
 	_, err := PlaneRole(ProductionPlane, true, true)
 	require.Error(t, err)
 	_, err = PlaneRole(ProductionPlane, false, false)
@@ -114,6 +118,18 @@ func TestGuideIndependentPanels(t *testing.T) {
 	require.NoError(t, dev.db.Create(&stage).Error)
 	changed := false
 	deskRemote(t, dev, map[string]string{repoConfig("staging", "staging-velocity", "velocity.toml"): "show-max-players = 51"}, &changed)
+	reviewer := uint(8)
+	admin := self
+	if self {
+		reviewer = 7
+		for _, desk := range []*ReleaseDesk{dev, prod} {
+			desk.SetAdminReview(func(actor uint, ids []uint) bool { return actor == 7 && admin })
+			grants := desk.allowed
+			desk.allowed = func(actor, id uint, review bool) bool {
+				return grants(actor, id, review) || actor == 7 && review && grants(actor, id, false)
+			}
+		}
+	}
 	previousGrants := dev.allowed
 	dev.allowed = func(actor, id uint, review bool) bool {
 		if id == stage.ID {
@@ -129,11 +145,17 @@ func TestGuideIndependentPanels(t *testing.T) {
 	confirmation := DeskAction{Digest: staged.Digest, Confirmation: staged.InstanceName}
 	_, err = dev.Act(ctx, 7, staged.ID, "execute", confirmation)
 	require.Error(t, err)
-	_, err = dev.Act(ctx, 8, staged.ID, "approve", confirmation)
+	_, err = dev.Act(ctx, reviewer, staged.ID, "approve", confirmation)
 	require.NoError(t, err)
 	staged, err = dev.Act(ctx, 7, staged.ID, "execute", confirmation)
 	require.NoError(t, err)
 	require.Equal(t, "verified", staged.State)
+	if self {
+		admin = false
+		_, err = dev.ExportProof(ctx, 7, staged.ID)
+		require.ErrorIs(t, err, ErrTestProof)
+		admin = true
+	}
 	accepted, err := dev.ExportProof(ctx, 7, staged.ID)
 	require.NoError(t, err)
 	require.Equal(t, "staging", accepted.Claims.Stage)
@@ -146,9 +168,11 @@ func TestGuideIndependentPanels(t *testing.T) {
 	order, err := prod.Request(ctx, 7, req)
 	require.NoError(t, err)
 	action := DeskAction{Digest: order.Digest, Confirmation: order.InstanceName}
-	_, err = prod.Act(ctx, 7, order.ID, "approve", action)
-	require.Error(t, err)
-	_, err = prod.Act(ctx, 8, order.ID, "approve", action)
+	if !self {
+		_, err = prod.Act(ctx, 7, order.ID, "approve", action)
+		require.Error(t, err)
+	}
+	_, err = prod.Act(ctx, reviewer, order.ID, "approve", action)
 	require.NoError(t, err)
 	_, err = prod.Act(ctx, 7, order.ID, "execute", DeskAction{Digest: order.Digest})
 	require.Error(t, err)

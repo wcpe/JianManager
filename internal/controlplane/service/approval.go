@@ -54,6 +54,7 @@ const ApprovalTTL = 24 * time.Hour
 
 // ApprovalService 审批票据服务。
 type ApprovalService struct {
+	ownDelivery func(*model.ApprovalTicket) bool
 	// Terminal decisions never dispatch a delivery. Reconcile after commit, with a periodic retry.
 	reconcileDelivery func(uint) error
 	// 启动时装配，默认没有任何可自审的拓扑计划。
@@ -428,7 +429,7 @@ func (s *ApprovalService) Decide(ctx context.Context, p DecideApprovalParams) (*
 		return nil, ErrApprovalAgentCannotDecide
 	}
 	if p.ActorUserID != 0 && p.ActorUserID == t.ApplicantUserID {
-		if t.Action == safeReleaseAction || t.Action == deliveryApprovalAction || !p.ActorCanSelfDecide || (topologyAction && (!p.Approve || !s.topologyReview.canReviewOwn(&t))) {
+		if t.Action == safeReleaseAction || (t.Action == deliveryApprovalAction && !s.CanReviewOwnDelivery(&t, p.ActorUserID)) || !p.ActorCanSelfDecide || (topologyAction && (!p.Approve || !s.topologyReview.canReviewOwn(&t))) {
 			return nil, ErrApprovalSelfDecision
 		}
 	}
@@ -711,4 +712,9 @@ func (s *ApprovalService) expireTicket(id uint) error {
 		Updates(map[string]any{
 			"status": model.ApprovalStatusExpired, "decided_at": s.now(),
 		}).Error
+}
+
+// CanReviewOwnDelivery 的结果只用于展示；Decide 和交付执行时分别重新核对。
+func (s *ApprovalService) CanReviewOwnDelivery(t *model.ApprovalTicket, uid uint) bool {
+	return s.ownDelivery != nil && uid != 0 && t != nil && t.Action == deliveryApprovalAction && t.ApplicantKind == model.ApprovalApplicantHuman && t.ApplicantUserID == uid && t.Status == model.ApprovalStatusPending && !s.isExpired(t) && s.ownDelivery(t)
 }

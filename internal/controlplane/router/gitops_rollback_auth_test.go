@@ -286,3 +286,66 @@ func TestGitOpsRollbackJarRequestRequiresHumanAdmin(t *testing.T) {
 		})
 	}
 }
+
+func TestDevelopmentAdminReview(t *testing.T) {
+	for _, mode := range []string{"test", "dev", "production-plane", "prod", "conflict", "disabled", "member", "missing", "user-token"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newRollbackAuthFixture(t)
+			f.reviewer = f.creator
+			if mode != "member" {
+				require.NoError(t, f.db.Model(&model.User{}).Where("id=?", f.creator).Update("role", model.RolePlatformAdmin).Error)
+			}
+			var err error
+			f.access, err = f.authz.LoadUserAccess(f.creator)
+			require.NoError(t, err)
+			plane := service.DevelopmentPlane
+			if mode == "production-plane" {
+				plane = service.ProductionPlane
+			}
+			f.authz.SetDeployment(&service.Deployment{Role: plane})
+			f.authz.SetReleaseDevMode(mode != "disabled")
+			env := "test"
+			if mode == "dev" || mode == "prod" {
+				env = mode
+			}
+			require.NoError(t, f.db.Model(&f.order).Update("environment", env).Error)
+			tags := fmt.Sprintf(`["environment:%s","namespace:%s"]`, env, env)
+			require.NoError(t, f.db.Model(&model.Instance{}).Where("id IN ?", f.targets).Update("tags", tags).Error)
+			if mode == "conflict" || mode == "missing" {
+				other := `["environment:test","namespace:prod"]`
+				if mode == "missing" {
+					other = `[]`
+				}
+				require.NoError(t, f.db.Model(&model.Instance{}).Where("id=?", f.targets[1]).Update("tags", other).Error)
+			}
+			ok := mode == "test" || mode == "dev" || mode == "user-token"
+			require.Equal(t, ok, DeliveryActorsAuthorized(f.authz, f.creator, f.creator, f.targets))
+			require.Equal(t, ok, RollbackActorsAuthorized(f.authz, f.creator, f.creator, f.targets))
+			if mode == "user-token" {
+				f.approve(t, &service.UserTokenPrincipal{UserID: f.creator}, http.StatusForbidden)
+				return
+			}
+			if ok {
+				f.approve(t, nil, http.StatusOK)
+			} else if mode == "conflict" || mode == "prod" || mode == "production-plane" {
+				f.approve(t, nil, http.StatusNotFound)
+			} else {
+				f.approve(t, nil, http.StatusForbidden)
+			}
+		})
+	}
+}
+
+func TestProductionReleaseApprovalUsesCurrentPlatformRole(t *testing.T) {
+	f := newRollbackAuthFixture(t)
+	f.authz.SetDeployment(&service.Deployment{Role: service.ProductionPlane})
+	require.NoError(t, f.db.Model(&model.Instance{}).Where("id IN ?", f.targets).Update("tags", `["environment:prod","namespace:prod"]`).Error)
+	require.False(t, f.authz.CanReviewOwnRelease(f.creator, f.targets))
+	require.NoError(t, f.db.Model(&model.User{}).Where("id=?", f.creator).Update("role", model.RolePlatformAdmin).Error)
+	require.True(t, f.authz.CanReviewOwnRelease(f.creator, f.targets))
+	require.True(t, DeliveryActorsAuthorized(f.authz, f.reviewer, f.creator, f.targets))
+	require.NoError(t, f.db.Model(&model.Instance{}).Where("id=?", f.targets[1]).Update("tags", `["environment:test","namespace:test"]`).Error)
+	require.False(t, f.authz.CanReviewOwnRelease(f.creator, f.targets))
+	require.NoError(t, f.db.Model(&model.User{}).Where("id=?", f.creator).Update("status", model.UserStatusDisabled).Error)
+	require.False(t, f.authz.CanReviewOwnRelease(f.creator, f.targets[:1]))
+}

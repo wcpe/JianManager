@@ -166,6 +166,7 @@ function RollbackAction({ action, row, close }: { action: Operation; row: Rollba
       mutation.mutate({ path: `rollbacks/${row.id}/${action}`, body }, { onSuccess: close })
     } }}>
     <p className="break-all font-medium">{t('gitRelease.scope', { env: row.environment, id: row.targetManifestId })}</p>
+    {action === 'approve' && row.canSelfReview && <p className="text-sm text-warning-ink">{t('approvals.selfReview')}</p>}
     {revision && <p className="text-sm">{t('gitRelease.revision', { n: revision })}</p>}
     {action !== 'cancel' && <HistoryScope row={row} />}
     <p className="text-sm text-muted-foreground">{t('gitRelease.reviewDetails')}</p>
@@ -218,7 +219,7 @@ function RollbackDetail({ id }: { id: number }) {
   }, [observing, refetchOrder, refetchTargets])
   const operations: Operation[] = []
   const own = viewer != null && viewer === row?.createdBy
-  const reviewer = !!row?.createdBy && viewer != null && !own && canRead && canWrite && canInspect
+  const reviewer = !!row?.createdBy && viewer != null && (!own || row.canSelfReview === true) && canRead && canWrite && canInspect
   const canViewManifest = own && canRead && canInspect
   const receipts = targets.isSuccess ? targets.data.items ?? [] : []
   const runtime = activation && receipts.length === 1 && receipts[0]?.instanceId === activation.targetId &&
@@ -270,7 +271,7 @@ function RollbackDetail({ id }: { id: number }) {
           {batch && <JarRuntime batch={batch} receipt={runtime} />}
           <TargetProgress total={targets.data?.total ?? row.targetIds.length} states={receipts.map(targetState)} />
           {pendingActivation && <p role="status" className="rounded-md bg-warning-weak px-3 py-2 text-sm text-warning-ink">{t('gitRelease.pendingRestart')}</p>}
-          {row.state === 'awaiting_approval' && own && <p className="text-sm text-muted-foreground">{t('gitRelease.awaitOther')}</p>}
+          {row.state === 'awaiting_approval' && own && !reviewer && <p className="text-sm text-muted-foreground">{t('gitRelease.awaitOther')}</p>}
           {row.state === 'awaiting_approval' && reviewer && !row.targetRevision && <p role="alert" className="text-sm text-danger-ink">{t('gitRelease.missingRevision')}</p>}
           {row.failureCode && <p role="status" className={row.state === 'paused' ? 'text-sm text-warning-ink' : 'text-sm text-danger-ink'}>
             {t([`gitRelease.reasons.${row.failureCode}`, 'gitRelease.error'])}

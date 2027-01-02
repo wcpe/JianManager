@@ -2,6 +2,8 @@
 
 以下接口均以 `/api/v1/gitops` 为前缀。所有请求均需登录。回退单接口还要求 `release.rollback`。申请人和复核人都需要 `release.read`、`release.write`、`instance.read` 和全部目标的管理权限，申请人还需要 `workspace.write`。审批和派发时重新核对双方权限。候选清单属于当前操作者，按完整目标集合检查实例可见性，再统计和分页。查询他人的回退单还需 `release.write`、`instance.read` 和全部目标的管理权限。回退单可见性不授予读取他人私有清单的权限。
 
+开发模式允许平台管理员在网页登录后自审，普通用户仍须其他有权人员审批。自审的回退单和交付票仍分别决定。
+
 ## 联合交付
 
 首次发布在已核验的单目标 test 基础配置清单中选择现有插件。Velocity 使用 `velocity.toml`。Paper 和 Folia 使用 `server.properties`，可随附没有语义差异的 `config/paper-global.yml` 和 `config/paper-world-defaults.yml`。发布使用发布清单与交付接口的原有授权。回退权限用于下文的回退单。
@@ -25,7 +27,7 @@
 | POST `/rollbacks` | `{environment:string,targetManifestId:number,targetIds:number[],historyDeliveryId?:number,idempotencyKey:string}` | 202 `RollbackOrder`。同一申请人、相同键及相同输入返回 200 原单 |
 | GET `/rollbacks` | 可选 `state`、`environment` 和分页 | 200 `{items:RollbackOrder[],total:number}` |
 | GET `/rollbacks/:id` | 无 | 200 `RollbackOrder` |
-| POST `/rollbacks/:id/approve` | `{revision:number,comment:string}`。另一位复核人提交回退单的 `targetRevision` 和非空说明 | 200 `RollbackOrder`。有重放清单时自动进入交付流程 |
+| POST `/rollbacks/:id/approve` | `{revision:number,comment:string}`。复核人提交回退单的 `targetRevision` 和非空说明 | 200 `RollbackOrder`。有重放清单时自动进入交付流程 |
 | POST `/rollbacks/:id/execute` | 空请求体。仅已批准单的申请人或复核人 | 200 `RollbackOrder`。核验后继续原单，已有批次按原绑定对账 |
 | POST `/rollbacks/:id/cancel` | `{reason:string}`。仅申请人，理由非空，仅可取消尚未绑定交付的待审、已批准或暂停单 | 200 `RollbackOrder` |
 | GET `/rollbacks/:id/targets` | 可选 `state` 和分页 | 200 `{items:RollbackTarget[],total:number}` |

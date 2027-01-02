@@ -588,6 +588,7 @@ func runControlPlane(ctx context.Context, shutdown context.CancelFunc) error {
 	}
 	authzSvc := service.NewAuthzService(db)
 	authzSvc.SetDeployment(install)
+	authzSvc.SetReleaseDevMode(cfg.Server.DevMode)
 	// 权限树 seed：系统角色模板幂等写入；失败不阻断启动，路由侧会再 seed。
 	if err := authzSvc.Permissions().SeedSystemRoles(); err != nil {
 		slog.Warn("seed permission role templates", "err", err)
@@ -1513,6 +1514,7 @@ func runControlPlane(ctx context.Context, shutdown context.CancelFunc) error {
 		return router.DeskAuthorized(authzSvc, actor, target, review)
 	})
 	releaseDesk.WithDeployment(install)
+	releaseDesk.SetAdminReview(authzSvc.CanReviewOwnRelease)
 	releaseDesk.WithSnapshots(snapshotSvc)
 	releaseDesk.AgentWriteAllowed = func(user, token uint, env, tool string) bool {
 		return mcp.DeferredAllowed(privateManager, user, token, env, tool)

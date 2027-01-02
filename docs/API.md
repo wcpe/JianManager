@@ -41,7 +41,7 @@ MCP 增加 `archive_status`、`archive_preview`、`archive_request`、`schedule_
 | GET `/revision` | state、mirror、revision、commit。不返回目录和登录凭据 |
 | POST `/orders`、`/waves` | 选择已同步主线时 kind 为 test，填完整 commit、sourceRevision 和 paths，不传 workspaceId。晋级时指定 promote 与签名 proof |
 | POST `/waves` | spread 为真时保留首台，按 Worker 轮转，保留每台 Worker 内部的目标顺序。返回 nodes 与 orders 一一对应 |
-| POST `/waves/:id/schedule` | 指定 digest、position、confirmation、带时区的 runAt。仅独立复核的 test 发布可用，只调度当前批次。禁止自动推进 staging 或 prod |
+| POST `/waves/:id/schedule` | 指定 digest、position、confirmation、带时区的 runAt。仅经过复核的 test 发布可用，只调度当前批次。禁止自动推进 staging 或 prod |
 | POST `/waves/:id/pause` | 可暂停未开始的预约，取消排期并保留已完成位置 |
 | POST `/orders/:id/sync` | 原申请人可核对批次内有回写待办的子单。匹配当前文件和 Git 后才解除待办，不授予单独执行权限 |
 
@@ -2004,6 +2004,10 @@ Velocity 代理使用 `PUT` 和请求体 `{"versionId":12,"managedVelocity":true
 
 仅接受 test、dev 已确认的 `instance_git` 新批次。原有工作区和实例读写权限全部适用。现场字节、实例代次、来源或旧绑定不符时停止，旧基准保持不变。成功返回原受管编号及新的来源信息，漂移状态重置为 `unknown`。此请求不写配置文件、不创建交付批次。
 
+### GitOps 管理员复核
+
+管理台登录的平台管理员可手动复核本人在当前控制面内的发布。开发控制面须启用开发模式，正式控制面不依赖开发开关。普通交付和历史回退仅适用于其原有环境，正式目标继续通过发布工作台。审批票、回退详情、发布单、分批子单和维护窗口按当前用户及目标返回可选的 `canSelfReview`。该字段只控制展示，不能作为请求参数授权。审批和执行分别检查身份、环境与全部目标权限。审计保留申请人和复核人，允许两者相同。
+
 ### 交付结果与运行证据
 
 交付列表在分页前按所有目标的访问权限过滤。条目、步骤和事件使用同一范围，越界按未找到处理。后端更新 `server.properties` 基准时，允许旧文件在同一进程代次的两次采样中原始摘要稳定、语义与原 Git 基准相同。实际交付仍逐项核对原始字节。
@@ -2022,7 +2026,7 @@ Velocity 代理使用 `PUT` 和请求体 `{"versionId":12,"managedVelocity":true
 
 `GET /api/v1/gitops/rollback-candidates` 查询同一环境的历史清单。先在 Git 中提交并评审要恢复的配置，等来源同步、受管文件重新接管，再以 `POST /api/v1/gitops/rollbacks` 提交环境、历史清单编号、实例集合和幂等键。服务端按当前提交生成并核验重放清单。申请阶段不写实例文件。
 
-另一位复核人调用 `POST /api/v1/gitops/rollbacks/:id/approve` 后自动尝试交付。标准交付的审批要求仍然有效。中断后先查询原单及 `GET /api/v1/gitops/rollbacks/:id/targets`，按原单核对 `deliveryId`，必要时通过 `POST /api/v1/gitops/rollbacks/:id/execute` 继续。仅交付配置时不自动重启，批次成功后仍要区分磁盘读回和运行生效。
+有权限的复核人调用 `POST /api/v1/gitops/rollbacks/:id/approve` 后自动尝试交付。标准交付的审批要求仍然有效。中断后先查询原单及 `GET /api/v1/gitops/rollbacks/:id/targets`，按原单核对 `deliveryId`，必要时通过 `POST /api/v1/gitops/rollbacks/:id/execute` 继续。仅交付配置时不自动重启，批次成功后仍要区分磁盘读回和运行生效。
 
 联合回退请求还须携带候选返回的 `historyDeliveryId`。服务端从同一历史批次取得配置摘要和 JAR 锁。回退单通过复核后仍须单独批准交付票。执行会停启选定实例，完成清单内全部配置和 JAR 的逐项读回后再校验进程代次、插件运行版本和摘要。核对交付批次的 `jarReceipt` 与目标 `activated` 回执后，才能确认已生效。
 

@@ -22,6 +22,7 @@ type WindowInput struct {
 	Revision     uint64 `json:"revision"`
 }
 type WindowView struct {
+	CanSelfReview bool `json:"canSelfReview,omitempty"`
 	model.ServiceWindow
 	TargetName string `json:"targetName"`
 	GateName   string `json:"gateName"`
@@ -80,7 +81,7 @@ func (s *ReleaseDesk) describeWindow(ctx context.Context, actor uint, w *model.S
 	if e != nil {
 		return WindowView{}, e
 	}
-	v := WindowView{ServiceWindow: *w, TargetName: i.Name, GateName: g.Name}
+	v := WindowView{ServiceWindow: *w, TargetName: i.Name, GateName: g.Name, CanSelfReview: actor == w.OwnerID && w.State == "review" && s.maySelfReview(actor, i.ID, g.ID)}
 	if w.SnapshotID != 0 && s.snapshots != nil {
 		snap, err := s.snapshots.GetRollableByID(w.SnapshotID)
 		v.Rollable = err == nil && snap.InstanceID == i.ID
@@ -198,7 +199,7 @@ func (s *ReleaseDesk) ActWindow(ctx context.Context, actor, id uint, action stri
 		return WindowView{}, gitops.ErrInputChanged
 	}
 	review := action == "approve"
-	if review == (w.OwnerID == actor) {
+	if review == (w.OwnerID == actor) && (!review || !s.maySelfReview(actor, w.InstanceID, w.GatewayID)) {
 		return WindowView{}, gitops.ErrForbidden
 	}
 	i, g, e := s.windowTargets(actor, &w, review)
@@ -208,7 +209,7 @@ func (s *ReleaseDesk) ActWindow(ctx context.Context, actor, id uint, action stri
 	if in.Confirmation != i.Name+" + "+g.Name {
 		return WindowView{}, gitops.ErrInvalidRequest
 	}
-	if !review && action != "cancel" && (w.ReviewerID == 0 || w.OwnerID == w.ReviewerID || !s.allowed(w.ReviewerID, i.ID, true) || !s.allowed(w.ReviewerID, g.ID, true)) {
+	if !review && action != "cancel" && (w.ReviewerID == 0 || w.OwnerID == w.ReviewerID && !s.maySelfReview(w.OwnerID, i.ID, g.ID) || !s.allowed(w.ReviewerID, i.ID, true) || !s.allowed(w.ReviewerID, g.ID, true)) {
 		return WindowView{}, gitops.ErrForbidden
 	}
 	if review && time.Since(w.CreatedAt) > 30*time.Minute {

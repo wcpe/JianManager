@@ -442,3 +442,62 @@ func TestDeskFailedWriteNeverStartsAndRereadDoesNotRepeat(t *testing.T) {
 	require.Error(t, e)
 	require.Equal(t, []string{"stop", "write"}, d.actions)
 }
+
+func TestProductionAdministratorReviewsOwnRelease(t *testing.T) {
+	for _, scenario := range []string{"allowed", "ordinary", "revoked", "stale", "second-admin"} {
+		t.Run(scenario, func(t *testing.T) {
+			desk, node, req := newDesk(t)
+			desk.WithDeployment(&Deployment{Role: ProductionPlane})
+			admin := scenario != "ordinary"
+			desk.SetAdminReview(func(actor uint, ids []uint) bool { return admin && actor == 7 && len(ids) == 1 && ids[0] == 1 })
+			desk.allowed = func(actor, id uint, review bool) bool { return id == 1 && (actor == 7 || review && actor == 8) }
+			ctx := t.Context()
+			order, e := desk.Request(ctx, 7, req)
+			require.NoError(t, e)
+			detail, e := desk.Detail(ctx, 7, order.ID)
+			require.NoError(t, e)
+			require.Equal(t, admin, detail.CanSelfReview)
+			action := DeskAction{Digest: order.Digest, Confirmation: order.InstanceName}
+			_, e = desk.Act(ctx, 7, order.ID, "execute", action)
+			require.Error(t, e)
+			require.Empty(t, node.actions)
+			actor := uint(7)
+			if scenario == "second-admin" {
+				actor = 8
+			}
+			if scenario == "stale" {
+				action.Digest = strings.Repeat("f", 64)
+			}
+			reviewed, e := desk.Act(ctx, actor, order.ID, "approve", action)
+			if scenario == "ordinary" || scenario == "stale" {
+				require.Error(t, e)
+				require.Empty(t, node.actions)
+				return
+			}
+			require.NoError(t, e)
+			require.Equal(t, actor, reviewed.ReviewerID)
+			require.Equal(t, "ready", reviewed.State)
+			require.Empty(t, node.actions)
+			_, e = desk.Act(ctx, actor, order.ID, "approve", action)
+			require.Error(t, e)
+			_, e = desk.Act(ctx, 7, order.ID, "execute", DeskAction{Digest: order.Digest})
+			require.Error(t, e)
+			require.Empty(t, node.actions)
+			if scenario == "revoked" {
+				admin = false
+			}
+			done, e := desk.Act(ctx, 7, order.ID, "execute", action)
+			if scenario == "revoked" {
+				require.Error(t, e)
+				require.Empty(t, node.actions)
+				return
+			}
+			require.NoError(t, e)
+			require.Equal(t, "pending_restart", done.State)
+			require.Equal(t, []string{"write"}, node.actions)
+			_, e = desk.Act(ctx, 7, order.ID, "execute", action)
+			require.Error(t, e)
+			require.Equal(t, []string{"write"}, node.actions)
+		})
+	}
+}

@@ -467,7 +467,7 @@ func (s *DeliveryService) validateDeliveryTicket(b *model.DeliveryBatch, actor u
 	case claimed != nil || b.State == model.DeliveryBatchApproved || b.State == model.DeliveryBatchApplying ||
 		b.State == model.DeliveryBatchPaused || b.State == model.DeliveryBatchPreparing:
 		if ticket.Status != model.ApprovalStatusExecuting || ticket.DecidedByUserID == nil || ticket.DecidedAt == nil ||
-			*ticket.DecidedByUserID == 0 || *ticket.DecidedByUserID == b.CreatedBy {
+			*ticket.DecidedByUserID == 0 {
 			return ErrDeliveryApprovalStale
 		}
 		actor = *ticket.DecidedByUserID
@@ -479,6 +479,9 @@ func (s *DeliveryService) validateDeliveryTicket(b *model.DeliveryBatch, actor u
 		}
 	case b.State == model.DeliveryBatchPending:
 		return ErrDeliveryApprovalStale
+	}
+	if actor == b.CreatedBy && actor != 0 && (!s.canReviewOwn(actor, ids) || s.deliveryAuthorizer == nil) {
+		return ErrApprovalSelfDecision
 	}
 	if actor != 0 && s.deliveryAuthorizer != nil && !s.deliveryAuthorizer(b.CreatedBy, actor, ids) {
 		return ErrDeliveryApprovalRequired
@@ -500,6 +503,7 @@ func (s *DeliveryService) RegisterApproval(exec *ApprovalExecutor, authorized fu
 	s.deliveryAuthorizer = authorized
 	if s.approvals != nil {
 		s.approvals.reconcileDelivery = s.ReconcileDeliveryTickets
+		s.approvals.ownDelivery = s.mayReviewOwnTicket
 	}
 	if exec == nil {
 		return
@@ -706,8 +710,11 @@ func (s *DeliveryService) Approve(id uint, revision uint64, comment string, acto
 		return nil, ErrDeliveryApprovalRequired
 	}
 	err = s.db.Transaction(func(tx *gorm.DB) error {
-		center := &ApprovalService{db: tx, now: s.approvals.now}
-		ticket, err := center.Decide(context.Background(), DecideApprovalParams{TicketID: *batch.ApprovalID, ActorUserID: actor, Approve: true, Note: comment})
+		// 直达入口已在事务前校验当前身份，事务中只接受同一张冻结票。
+		center := &ApprovalService{db: tx, now: s.approvals.now, ownDelivery: func(t *model.ApprovalTicket) bool {
+			return actor == batch.CreatedBy && t.ID == *batch.ApprovalID && t.TargetID == fmt.Sprint(batch.ID) && t.TargetType == "delivery_batch"
+		}}
+		ticket, err := center.Decide(context.Background(), DecideApprovalParams{TicketID: *batch.ApprovalID, ActorUserID: actor, ActorCanSelfDecide: actor == batch.CreatedBy, Approve: true, Note: comment})
 		if err != nil {
 			return err
 		}
@@ -727,7 +734,7 @@ func (s *DeliveryService) Approve(id uint, revision uint64, comment string, acto
 		return nil, err
 	}
 	batch.State = model.DeliveryBatchApproved
-	s.event(id, nil, "delivery.approved", map[string]any{"revision": revision, "comment": comment}, actor)
+	s.event(id, nil, "delivery.approved", map[string]any{"revision": revision, "comment": comment, "selfReview": actor == batch.CreatedBy}, actor)
 	return batch, nil
 }
 
@@ -886,7 +893,7 @@ func (s *DeliveryService) executeDelivery(ctx context.Context, id uint, claimed 
 		defer func() { _ = s.rollbackObserver(context.Background(), id) }()
 	}
 	if claimed != nil {
-		s.event(id, nil, "delivery.approved", map[string]any{"ticketId": claimed.ID}, *claimed.DecidedByUserID)
+		s.event(id, nil, "delivery.approved", map[string]any{"ticketId": claimed.ID, "selfReview": *claimed.DecidedByUserID == batch.CreatedBy}, *claimed.DecidedByUserID)
 	}
 	batch.State = model.DeliveryBatchPreparing
 	err = s.applyDelivery(ctx, batch)
@@ -1413,4 +1420,29 @@ func (s *DeliveryService) executePluginTarget(ctx context.Context, batch *model.
 	}
 	s.event(batch.ID, &target.ID, "delivery.target_readback", map[string]any{"files": len(items), "digest": digest, "activation": "disk_written_pending_restart", "backupId": result.BackupID}, batch.CreatedBy)
 	return nil
+}
+
+func (s *DeliveryService) canReviewOwn(uid uint, ids []uint) bool {
+	if s.deployment == nil {
+		return false
+	}
+	a := NewAuthzService(s.db)
+	a.SetDeployment(s.deployment)
+	a.SetReleaseDevMode(s.devMode)
+	return a.CanReviewOwnDeliveryTargets(uid, ids)
+}
+
+func (s *DeliveryService) mayReviewOwnTicket(t *model.ApprovalTicket) bool {
+	if t.TargetType != "delivery_batch" {
+		return false
+	}
+	id, e := strconv.ParseUint(t.TargetID, 10, 32)
+	if e != nil || id == 0 || fmt.Sprint(id) != t.TargetID {
+		return false
+	}
+	b, e := s.Get(uint(id))
+	if e != nil || b.CreatedBy != t.ApplicantUserID || b.ApprovalID == nil || *b.ApprovalID != t.ID || b.State != model.DeliveryBatchAwaitingApproval {
+		return false
+	}
+	return s.validateDeliveryTicket(b, b.CreatedBy, nil) == nil && s.checkRollbackBinding(b) == nil
 }

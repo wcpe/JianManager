@@ -62,7 +62,7 @@ func (v *inboxView) rollbackItems(since time.Time) (map[uint]linkedRollback, err
 			continue
 		}
 		mine := o.CreatedBy == v.Access.UserID
-		canReview := !mine && v.ReviewRollback != nil && v.ReviewRollback(v.Auth, o.CreatedBy, ids, o.HistoryDeliveryID != 0 || o.JarLockID != "" || o.JarLockDigest != "")
+		canReview := (!mine || v.Auth.CanReviewOwnRelease(o.CreatedBy, ids)) && v.ReviewRollback != nil && v.ReviewRollback(v.Auth, o.CreatedBy, ids, o.HistoryDeliveryID != 0 || o.JarLockID != "" || o.JarLockDigest != "")
 		if !mine && !canReview {
 			continue
 		}
@@ -71,7 +71,7 @@ func (v *inboxView) rollbackItems(since time.Time) (map[uint]linkedRollback, err
 		if o.State == "failed" {
 			p = 2
 		}
-		if o.State == "awaiting_approval" && !mine && canReview || o.State == "paused" && o.FailureCode != "DELIVERY_APPROVAL_REQUIRED" && (mine || v.Access.UserID == o.ApprovedBy) {
+		if o.State == "awaiting_approval" && canReview || o.State == "paused" && o.FailureCode != "DELIVERY_APPROVAL_REQUIRED" && (mine || v.Access.UserID == o.ApprovedBy) {
 			p = 1
 		}
 		item := InboxItem{Key: inboxKey("rollback", o.ID), Kind: "rollback", Label: "rollback", Priority: p, State: string(o.State), Mine: mine, Targets: ids, Started: o.CreatedAt, At: o.UpdatedAt, Running: o.State == "running", Href: href}
@@ -185,7 +185,7 @@ func (v *inboxView) releases() error {
 			t = model.ApprovalTicket{}
 		}
 		mine := b.CreatedBy == a.UserID
-		actionable := b.State == "awaiting_approval" && !mine && a.Can("approval.decide") && v.Review != nil && t.Status == "pending" && t.ExpiresAt.After(v.now) && inboxDeliveryMatches(t, b, scope) && v.Review(v.Auth, b.CreatedBy, scope, b.JarLockID != "" || b.JarLockDigest != "")
+		actionable := b.State == "awaiting_approval" && (!mine || v.Auth.CanReviewOwnDeliveryTargets(b.CreatedBy, scope)) && a.Can("approval.decide") && v.Review != nil && t.Status == "pending" && t.ExpiresAt.After(v.now) && inboxDeliveryMatches(t, b, scope) && v.Review(v.Auth, b.CreatedBy, scope, b.JarLockID != "" || b.JarLockDigest != "")
 		if !a.Can("release.read") && !actionable && !mine {
 			continue
 		}

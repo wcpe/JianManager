@@ -37,7 +37,7 @@ export function Entry({ item: source, members, compact, pipeline, close }: { ite
   const [expanded, setExpanded] = useState(() => pipeline && item.kind === 'rollback' && item.href === '/pipelines?key=' + item.key)
   const mark = useInboxAction()
   const Icon = icons[item.kind] ?? Bell
-  const review = !item.mine && item.priority === 1 && (item.href.startsWith('/approvals') || item.state === 'awaiting_approval' || item.state === 'review')
+  const review = item.priority === 1 && (item.href.startsWith('/approvals') || item.state === 'awaiting_approval' || item.state === 'review')
   const go = inboxPath(item.href) ?? '/inbox'
   const time = (date: string) => new Date(date).toLocaleTimeString(i18n.language, { hour: '2-digit', minute: '2-digit', second: '2-digit' })
   const id = item.key.split('-').at(-1)

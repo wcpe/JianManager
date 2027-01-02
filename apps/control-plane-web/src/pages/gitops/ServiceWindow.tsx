@@ -13,6 +13,7 @@ import { Field } from './WorkspaceUI'
 import { DeskDiff } from './DeskImport'
 
 type WindowRecord = {
+  canSelfReview?: boolean
   id: number; instanceId: number; gatewayId: number; revision: number; ownerId: number; reviewerId?: number
   busy?: string; targetName: string; gateName: string; reason: string; failure?: string; state: string
   fresh: boolean; blocked: boolean; rollable: boolean; joined: number; denied: number
@@ -110,7 +111,7 @@ export function ServiceWindow({target, publish, open}: {target:number; publish:b
   const draft = !row?.id || finished
   const busy = act.isPending || !!row?.busy || query.isFetching || query.isError
   const phrase = row?.targetName + ' + ' + row?.gateName
-  const options = row && !finished ? owner ? steps[row.state] ?? [] : row.state === 'review' ? ['approve'] : [] : []
+  const options = row && !finished ? owner ? (row.state === 'review' && row.canSelfReview ? ['approve', 'cancel'] : steps[row.state] ?? []) : row.state === 'review' ? ['approve'] : [] : []
   function enabled(action:string) {
     if (busy || !row) return false
     if (action==='cancel') return row.state==='review' || row.fresh

@@ -185,6 +185,29 @@ describe('配置与 JAR 联动', () => {
     }
   })
 
+  it.each([true, false])('本人交付申请保留撤回，按服务端复核能力展示批准 %s', async enabled => {
+    const write = vi.fn(() => HttpResponse.json({}))
+    server.use(
+      http.get(API('/approvals/own/12'), () => HttpResponse.json({
+        id: 12, applicantUserId: 1, action: 'gitops.delivery.apply', targetType: 'delivery_batch',
+        targetId: '6', status: 'pending', createdAt: batch.createdAt, expiresAt: batch.createdAt,
+        canSelfReview: enabled, delivery: { ...jar, targetIds: [7], manifestId: '3' },
+      })),
+      http.post(API('/approvals/12/approve'), write),
+    )
+    const user = render('/approvals?view=mine&ticket=12')
+    expect(await screen.findByRole('button', { name: '撤回' })).toBeVisible()
+    const approve = screen.queryByRole('button', { name: '批准' })
+    expect(!!approve).toBe(enabled)
+    if (!approve) return
+    await user.click(approve)
+    const dialog = within(await screen.findByRole('dialog'))
+    expect(dialog.getByText(/平台管理员身份复核自己的申请/)).toBeVisible()
+    expect(write).not.toHaveBeenCalled()
+    await user.click(dialog.getByRole('button', { name: '批准' }))
+    await waitFor(() => expect(write).toHaveBeenCalledTimes(1))
+  })
+
   it.each([true, false])('审批对话框展示交付范围并拦截缺少投影的交付单 %s', async valid => {
     const write = vi.fn(() => HttpResponse.json({}))
     server.use(

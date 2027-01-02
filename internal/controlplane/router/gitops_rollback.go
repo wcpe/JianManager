@@ -115,6 +115,10 @@ func registerGitOpsRollback(protected *gin.RouterGroup, svc *gitops.RollbackServ
 			rollbackError(c, err)
 			return
 		}
+		if currentUserID(c) == out.CreatedBy && jarHumanSession(c) && rollbackPermissions(getAccess(c), true) &&
+			(out.Environment == "test" || out.Environment == "dev") && authz.CanReviewOwnRelease(out.CreatedBy, out.TargetIDs) {
+			out.CanSelfReview = true
+		}
 		c.JSON(http.StatusOK, out)
 	})
 	read.POST("/rollbacks/:id/execute", middleware.RequirePerm("release.write"), func(c *gin.Context) {
@@ -165,7 +169,7 @@ func registerGitOpsRollback(protected *gin.RouterGroup, svc *gitops.RollbackServ
 			return
 		}
 		if audit != nil {
-			audit.RecordResultSafe(currentUserID(c), "gitops.rollback.approve", "rollback_order", strconv.FormatUint(uint64(id), 10), "{}", c.ClientIP(), true, "")
+			audit.RecordResultSafe(currentUserID(c), "gitops.rollback.approve", "rollback_order", strconv.FormatUint(uint64(id), 10), `{"selfReview":`+strconv.FormatBool(order.CreatedBy == currentUserID(c))+"}", c.ClientIP(), true, "")
 		}
 		if out.ReplayManifestID != 0 {
 			out, err = svc.Execute(ctx, currentUserID(c), id, allowed)

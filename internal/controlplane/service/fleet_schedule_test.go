@@ -43,3 +43,22 @@ func TestFleetSchedulingAndNoImplicitResume(t *testing.T) {
 	w.Nodes = []uint{1, 2, 2}
 	require.Len(t, w.next(), 1)
 }
+
+func TestScheduleApprovedByCurrentAdmin(t *testing.T) {
+	s, _, req := sampleWave(t)
+	ctx := t.Context()
+	w, e := s.PrepareWave(ctx, 7, req)
+	require.NoError(t, e)
+	s.allowed = func(actor, target uint, review bool) bool { return actor == 7 && target >= 2 && target <= 4 }
+	require.NoError(t, s.db.Model(&model.ReleaseOperation{}).Where("wave_id=?", w.ID).Update("reviewer_id", 7).Error)
+	later := time.Now().UTC().Add(time.Minute)
+	action := WaveAction{Digest: w.Digest, Confirmation: w.Confirmation, RunAt: &later}
+	admin := false
+	s.SetAdminReview(func(uid uint, ids []uint) bool { return admin && uid == 7 })
+	_, e = s.WaveAct(ctx, 7, w.ID, "schedule", action)
+	require.Error(t, e)
+	admin = true
+	scheduled, e := s.WaveAct(ctx, 7, w.ID, "schedule", action)
+	require.NoError(t, e)
+	require.Equal(t, "scheduled", scheduled.State)
+}

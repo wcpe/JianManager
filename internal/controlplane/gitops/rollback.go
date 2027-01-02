@@ -59,6 +59,7 @@ type RollbackCreateRequest struct {
 }
 
 type RollbackOrderView struct {
+	CanSelfReview  bool   `json:"canSelfReview,omitempty"`
 	TargetRevision uint64 `json:"targetRevision"`
 	model.RollbackOrder
 	TargetIDs []uint `json:"targetIds"`
@@ -253,7 +254,7 @@ func WithRollbackAuthorization(ctx context.Context, check func(creator, approver
 
 func rollbackAuthorized(ctx context.Context, creator, approver uint, ids []uint) bool {
 	check, provided := ctx.Value(rollbackAuthorizationKey{}).(func(uint, uint, []uint) bool)
-	return !provided || (check != nil && check(creator, approver, ids))
+	return (!provided && creator != approver) || (check != nil && check(creator, approver, ids))
 }
 
 // WithRollbackReviewer authorizes review of the order, not the requester's private manifest.
@@ -348,8 +349,14 @@ func (s *RollbackService) Approve(ctx context.Context, actor, id uint, revision 
 		}
 		return nil, err
 	}
-	if actor == order.CreatedBy || (ctx.Value(reviewAccessKey{}) != nil && !orderVisible(ctx, actor, order)) {
+	if ctx.Value(reviewAccessKey{}) != nil && !orderVisible(ctx, actor, order) {
 		return nil, ErrForbidden
+	}
+	if actor == order.CreatedBy {
+		var targets []uint
+		if (order.Environment != "test" && order.Environment != "dev") || json.Unmarshal([]byte(order.TargetIDsJSON), &targets) != nil || len(targets) == 0 || !rollbackAuthorized(ctx, actor, actor, targets) {
+			return nil, ErrForbidden
+		}
 	}
 	if order.State != model.RollbackStatusAwaitingApproval || order.ApprovalState != model.RollbackApprovalPending {
 		return nil, ErrRollbackConflict

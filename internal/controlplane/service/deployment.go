@@ -185,7 +185,7 @@ func proofBytes(c proofClaims) []byte { b, _ := json.Marshal(c); return b }
 func (s *ReleaseDesk) ExportProof(ctx context.Context, actor, id uint) (TestProof, error) {
 	var p TestProof
 	row, err := s.Detail(ctx, actor, id)
-	if err != nil || row.OwnerID != actor || !(row.Environment == "test" && row.Kind == "test" || row.Environment == "staging" && row.Kind == "promote" && row.ReviewerID != 0 && row.ReviewerID != actor) || row.State != "verified" || row.VerifiedAt == nil || time.Since(*row.VerifiedAt) >= 7*24*time.Hour || time.Until(*row.VerifiedAt) > 0 || !validSum(row.Receipt) || len(row.Commit) != 40 || len(row.Files) == 0 || s.plane == nil || s.plane.Role != DevelopmentPlane || len(s.plane.private) != ed25519.PrivateKeySize {
+	if err != nil || row.OwnerID != actor || !(row.Environment == "test" && row.Kind == "test" || row.Environment == "staging" && row.Kind == "promote" && row.ReviewerID != 0 && (row.ReviewerID != actor || s.maySelfReview(actor, row.InstanceID))) || row.State != "verified" || row.VerifiedAt == nil || time.Since(*row.VerifiedAt) >= 7*24*time.Hour || time.Until(*row.VerifiedAt) > 0 || !validSum(row.Receipt) || len(row.Commit) != 40 || len(row.Files) == 0 || s.plane == nil || s.plane.Role != DevelopmentPlane || len(s.plane.private) != ed25519.PrivateKeySize {
 		return p, ErrTestProof
 	}
 	var undone int64

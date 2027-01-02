@@ -9,6 +9,7 @@ export type Change = { path: string; repoPath: string; kind: 'added' | 'modified
 export type Preview = { revision: number; items: Change[]; ignored: number; digest: string }
 export type Value = { missing?: boolean; sha256: string; text?: string; jar?: Jar }
 export type Order = {
+  canSelfReview?: boolean
   recoveryId?: number; windowId?: number
   waveId?: number; id: number; target?: number; instanceId: number; instanceName: string; environment: string
   kind: 'test' | 'emergency' | 'promote' | 'rollback' | 'restart' | 'start' | 'stop'

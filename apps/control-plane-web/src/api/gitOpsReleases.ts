@@ -33,6 +33,7 @@ export interface RollbackCandidate extends JarHistory {
   digest?: string
 }
 export interface RollbackOrder extends JarHistory {
+  canSelfReview?: boolean
   id: number
   targetManifestId: number
   targetRevision?: number

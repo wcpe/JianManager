@@ -136,7 +136,7 @@ func (s *ReleaseDesk) scheduleWave(ctx context.Context, v WaveDetail, in WaveAct
 		return gitops.ErrInvalidRequest
 	}
 	for _, o := range v.next() {
-		if o.State != "ready" || !in.RunAt.Before(o.ExpiresAt) || o.ReviewerID == 0 || o.ReviewerID == v.OwnerID || !s.allowed(o.ReviewerID, o.InstanceID, true) {
+		if o.State != "ready" || !in.RunAt.Before(o.ExpiresAt) || o.ReviewerID == 0 || o.ReviewerID == v.OwnerID && !s.maySelfReview(o.OwnerID, o.InstanceID) || !s.allowed(o.ReviewerID, o.InstanceID, true) {
 			return gitops.ErrForbidden
 		}
 	}

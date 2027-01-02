@@ -77,9 +77,10 @@ type UserAccess struct {
 // 用户组替代多租户（基于用户组而非 tenant_id 做隔离）。
 // 权限树节点。
 type AuthzService struct {
-	deployment *Deployment
-	db         *gorm.DB
-	perm       *PermissionService
+	releaseDevMode bool
+	deployment     *Deployment
+	db             *gorm.DB
+	perm           *PermissionService
 }
 
 // NewAuthzService 创建授权服务。
@@ -532,4 +533,51 @@ func (s *AuthzService) DeliveryScope(access *UserAccess) ([]uint, bool, error) {
 		}
 	}
 	return allowed, true, nil
+}
+
+// SetReleaseDevMode 只由启动配置装配。管理权限本身不能打开开发模式。
+func (s *AuthzService) SetReleaseDevMode(enabled bool) { s.releaseDevMode = enabled }
+
+// CanReviewOwnRelease 只允许所属面板内的明确发布目标。正式面板独立于开发开关，不能跨面板、混合环境或套用模拟生产标签。
+func (s *AuthzService) CanReviewOwnRelease(uid uint, ids []uint) bool {
+	if s == nil || s.deployment == nil || (s.deployment.Role != ProductionPlane && (!s.releaseDevMode || s.deployment.Role != DevelopmentPlane)) || uid == 0 || len(ids) == 0 {
+		return false
+	}
+	access, e := s.LoadUserAccess(uid)
+	if e != nil || !access.IsPlatformAdmin || !access.Can("approval.decide") {
+		return false
+	}
+	var rows []model.Instance
+	if s.db.Select("id,uuid,tags").Where("id IN ?", ids).Find(&rows).Error != nil || len(rows) != len(ids) {
+		return false
+	}
+	env := ""
+	for _, i := range rows {
+		labels := classifyTarget(&i)
+		if !s.deployment.accepts(&i) || !s.deployment.permits(labels.environment) || labels.namespace != labels.environment || (env != "" && env != labels.environment) {
+			return false
+		}
+		env = labels.environment
+		if env == "" {
+			return false
+		}
+	}
+	return true
+}
+
+// 普通配置交付仍走原有环境边界。正式发布只能由发布工作台验证签名与来源。
+func (s *AuthzService) CanReviewOwnDeliveryTargets(uid uint, ids []uint) bool {
+	if !s.CanReviewOwnRelease(uid, ids) {
+		return false
+	}
+	var rows []model.Instance
+	if s.db.Select("id,uuid,tags").Where("id IN ?", ids).Find(&rows).Error != nil || len(rows) != len(ids) {
+		return false
+	}
+	for _, i := range rows {
+		if s.deployment.protects(&i) {
+			return false
+		}
+	}
+	return true
 }

@@ -362,3 +362,62 @@ func TestInterruptedPairReleasesOnlyAfterTicketRecovery(t *testing.T) {
 		})
 	}
 }
+
+func TestOwnDeliveryNeedsLiveDevelopmentAdmin(t *testing.T) {
+	for _, mode := range []string{"allow", "closed", "member", "token", "agent", "revoked", "changed-target", "direct"} {
+		t.Run(mode, func(t *testing.T) {
+			db := testdb.New(t)
+			a := NewApprovalService(db)
+			svc := NewDeliveryService(db, NewTaskService(db), a)
+			svc.SetDevMode(mode != "closed")
+			svc.SetDeployment(&Deployment{Role: DevelopmentPlane})
+			svc.RegisterApproval(nil, func(owner, reviewer uint, ids []uint) bool { return owner == reviewer && len(ids) == 1 })
+			user := model.User{Username: "example", Role: model.RolePlatformAdmin}
+			if mode == "member" {
+				user.Role = model.RoleMember
+			}
+			require.NoError(t, db.Create(&user).Error)
+			i := model.Instance{Name: "example", UUID: uuid.NewString(), Tags: `["environment:test","namespace:test"]`, Status: model.InstanceStatusRunning}
+			require.NoError(t, db.Create(&i).Error)
+			m := model.ReleaseManifest{CreatedBy: user.ID, Environment: "test", Revision: 1, State: "verified", Digest: strings.Repeat("a", 64)}
+			require.NoError(t, db.Create(&m).Error)
+			require.NoError(t, db.Create(&model.ReleaseManifestTargetSnapshot{ManifestID: m.ID, TargetID: i.ID, Authorized: true, Online: true}).Error)
+			require.NoError(t, db.Create(&model.ReleaseManifestItem{ManifestID: m.ID, Kind: "config", TargetID: i.ID, Source: "git", Path: "server.properties", Digest: strings.Repeat("a", 64)}).Error)
+			b, _, e := svc.Create(DeliveryInput{ManifestID: fmt.Sprint(m.ID), TargetIDs: []uint{i.ID}, Mode: "approval", IdempotencyKey: uuid.NewString()}, user.ID)
+			require.NoError(t, e)
+			ticket, e := a.GetApproval(*b.ApprovalID, nil)
+			require.NoError(t, e)
+			if mode == "direct" {
+				_, e = svc.Approve(b.ID, 1, "确认", user.ID)
+				require.NoError(t, e)
+				return
+			}
+			request := DecideApprovalParams{TicketID: ticket.ID, ActorUserID: user.ID, ActorCanSelfDecide: true, Approve: true, ActorIsAgent: mode == "agent", ActorIsUserToken: mode == "token"}
+			require.Equal(t, mode != "closed" && mode != "member", a.CanReviewOwnDelivery(ticket, user.ID))
+			_, e = a.Decide(t.Context(), request)
+			switch mode {
+			case "closed", "member":
+				require.ErrorIs(t, e, ErrApprovalSelfDecision)
+				return
+			case "agent", "token":
+				require.ErrorIs(t, e, ErrApprovalAgentCannotDecide)
+				return
+			}
+			require.NoError(t, e)
+			_, e = a.ClaimForExecution(t.Context(), ticket.ID)
+			require.NoError(t, e)
+			claimed, e := a.GetApproval(ticket.ID, nil)
+			require.NoError(t, e)
+			require.NoError(t, svc.validateDeliveryTicket(b, 0, claimed))
+			if mode == "revoked" {
+				require.NoError(t, db.Model(&user).Update("role", model.RoleMember).Error)
+			}
+			if mode == "changed-target" {
+				require.NoError(t, db.Model(&i).Update("tags", `["environment:prod","namespace:prod"]`).Error)
+			}
+			if mode != "allow" {
+				require.Error(t, svc.validateDeliveryTicket(b, 0, claimed))
+			}
+		})
+	}
+}
