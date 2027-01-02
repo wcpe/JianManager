@@ -35,6 +35,10 @@ func loadDeliveryRecord(db *gorm.DB, b model.DeliveryBatch) (*deliveryRecord, er
 	if b.State != model.DeliveryBatchSucceeded || b.JarLockID != "" || b.JarLockDigest != "" || b.TaskID == "" {
 		return nil, ErrDeliveryBatchState
 	}
+	return loadCheckedDelivery(db, b)
+}
+
+func loadCheckedDelivery(db *gorm.DB, b model.DeliveryBatch) (*deliveryRecord, error) {
 	m, items, err := gitops.FrozenDeliveryFiles(db, b)
 	if err != nil {
 		return nil, err

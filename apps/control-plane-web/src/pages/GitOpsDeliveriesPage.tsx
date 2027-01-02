@@ -1,5 +1,5 @@
 import { RuntimeValues } from '@/components/views/notifications/RuntimeValues'
-import { validRuntimeFacts } from '@/api/gitOpsJars'
+import { verified, verifiedTargets } from '@/api/gitOpsVerification'
 import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Link, useParams, useSearchParams } from 'react-router'
@@ -63,25 +63,6 @@ function stateLabel(t: (key: string) => string, kind: 'batch' | 'target' | 'step
   const map = kind === 'batch' ? deliveryStateLabelKey : kind === 'target' ? targetStateLabelKey : stepStateLabelKey
   if (kind === 'batch' && state === 'succeeded') return t('gitRelease.deliveryFinished')
   return t(`gitOpsDeliveries.${kind}States.${map[state] ?? 'unknown'}`)
-}
-
-function verified(batch: GitOpsDeliveryBatch) {
-  const v = batch.verification
-  if (batch.state !== 'succeeded' || !v || hasJar(batch) || !v.manifestDigest || v.manifestDigest !== batch.manifestDigest ||
-      !Number.isFinite(Date.parse(v.checkedAt)) || !Number.isSafeInteger(v.targetCount) || v.targetCount < 1 ||
-      !Number.isSafeInteger(v.fileCount) || v.fileCount < v.targetCount || !/^[a-f0-9]{64}$/.test(v.manifestDigest)) return
-  if (v.kind === 'runtime_verified') {
-    const started = Date.parse(v.processStartedAt ?? '')
-    if (!validRuntimeFacts(v) || !/^[a-f0-9]{64}$/.test(v.generation ?? '') || v.targetCount !== 1 ||
-        v.fileCount > (v.platform === 'paper' || v.platform === 'folia' ? 3 : 1) ||
-        !(started > Date.parse(batch.updatedAt) && started < Date.parse(v.checkedAt))) return
-    return v
-  }
-  if (v.kind !== 'historical_readback' && v.kind !== 'superseded') return
-  if (v.evidenceBatches && !v.evidenceBatches.every(id => Number.isSafeInteger(id) && id > batch.id)) return
-  if (v.kind === 'historical_readback' && !v.evidenceBatches?.length && !v.evidenceRestricted) return
-  if (v.kind === 'superseded' && ((v.evidenceBatches?.length ?? 0) > 1 || !/^[a-f0-9]{64}$/.test(v.generation ?? '') || v.targetCount !== 1 || v.fileCount !== 1)) return
-  return v
 }
 
 function DeliveryListRow({ row, query }: { row: GitOpsDeliveryBatch; query: string }) {
@@ -234,10 +215,7 @@ function DeliveryDetail({ id, canWrite, canReclaim }: { id: number; canWrite: bo
   const candidate = order && verified(order)
   const proof = candidate && targetQ.isSuccess && !targetQ.isPlaceholderData &&
     targetQ.data.total === candidate.targetCount && targetQ.data.items.length === candidate.targetCount &&
-    targetQ.data.items.every(item => item.batchId === id && !item.currentStep && !item.lastError &&
-      /^[a-f0-9]{64}$/.test(item.expectedDigest ?? '') && /^[a-f0-9]{64}$/.test(item.appliedDigest ?? '') &&
-      (candidate.kind === 'historical_readback' ? item.state === 'activated' :
-        item.state === 'readback_ok' && item.expectedDigest === item.appliedDigest)) ? candidate : undefined
+    verifiedTargets(id, candidate, targetQ.data.items) ? candidate : undefined
   const updatedAt = candidate?.checkedAt ?? order?.updatedAt
   const reviewId = canReview ? order?.approvalId : null
   useEffect(() => {
@@ -314,6 +292,7 @@ function DeliveryDetail({ id, canWrite, canReclaim }: { id: number; canWrite: bo
         <strong>{t(`inbox.states.${proof.kind}`)}</strong>
         {proof.kind === 'runtime_verified' ? <>
           <p><RuntimeValues {...proof} /></p>
+          {!!proof.evidenceBatches?.length && <p>{t('gitOpsDeliveries.proofReference', { batches: proof.evidenceBatches.map(n => '#'+n).join(', ') })}</p>}
           <p className="text-xs text-muted-foreground">{t('gitOpsDeliveries.processStart')} <Time value={proof.processStartedAt!} />
             {' · '}{t('gitOpsDeliveries.proofTime')} <Time value={proof.checkedAt} /></p>
         </> : <p>{t(proof.kind === 'historical_readback' ? proof.evidenceRestricted ? 'gitOpsDeliveries.proofPrivate' : 'gitOpsDeliveries.proofHistory' : proof.evidenceBatches?.length ? 'gitOpsDeliveries.proofReplaced' : 'gitOpsDeliveries.replacedOther', {

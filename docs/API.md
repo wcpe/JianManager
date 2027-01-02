@@ -2022,7 +2022,7 @@ Velocity 代理使用 `PUT` 和请求体 `{"versionId":12,"managedVelocity":true
 
 交付列表在分页前按所有目标的访问权限过滤。条目、步骤和事件使用同一范围，越界按未找到处理。后端更新 `server.properties` 基准时，允许旧文件在同一进程代次的两次采样中原始摘要稳定、语义与原 Git 基准相同。实际交付仍逐项核对原始字节。
 
-交付批次的只读可选字段 `verification` 包含 `kind`、`checkedAt`、`manifestDigest`、`targetCount`、`fileCount`。历史核对 `historical_readback` 和被替代 `superseded` 附带 `evidenceBatches`。运行值核验 `runtime_verified` 附带进程代次摘要 `generation`、启动时间 `processStartedAt` 及状态查询值 `observedMax`。收件箱和管线沿用这些状态，实测状态附带 `observedMax`。原始批次的 `succeeded` 只表明交付执行结束，目标和步骤保留原执行事实。禁止据此推断运行状态。
+交付批次的只读可选字段 `verification` 包含 `kind`、`checkedAt`、`manifestDigest`、`targetCount`、`fileCount`。历史核对 `historical_readback` 和被替代 `superseded` 附带 `evidenceBatches`。运行值核验 `runtime_verified` 附带进程代次摘要 `generation`、启动时间 `processStartedAt` 及状态查询值 `observedMax`。收件箱和管线沿用这些状态，实测状态附带 `observedMax`。后端配置回退若依赖后续同配置的联合交付取得预期值，`runtime_verified` 可附带最后的 `evidenceBatches`，不可见时省略编号。核验时间和进程代次来自新获取的节点观测。原始批次的 `succeeded` 只表明交付执行结束，目标和步骤保留原执行事实。禁止据此推断运行状态。
 
 单实例运行回执可附带 `platform`（`velocity`、`paper`、`folia`）。旧回执缺省时沿用代理展示上限语义。后端的 `observedMax` 为实际状态查询人数上限，`motdVerified: true` 表示纯文本公告实测一致。服务端不会在回执中返回公告原文。未覆盖字段的实际变更会阻止整批自动确认。
 

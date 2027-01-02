@@ -1064,6 +1064,11 @@ func (s *DeliveryService) applyDelivery(ctx context.Context, batch *model.Delive
 					}
 				}
 			}
+			if actual == item.Digest && item.Path == gitopsconfig.Properties && isRollbackDelivery(batch.IdempotencyKey) {
+				// 无需改写主文件时，仍可固定等值回退的预期运行值，等待真实的新进程。
+				delta = runtimeDelta(item.Path, body, body)
+				changePath = item.Path
+			}
 			if actual != item.Digest {
 				if (len(items) == 1 && item.Path == "velocity.toml") || item.Path == "server.properties" {
 					if previous, e := s.files.ReadFile(ctx, target.TargetID, item.Path); e == nil && gitops.ManifestDigest(previous) == actual {

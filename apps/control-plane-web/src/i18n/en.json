@@ -9402,6 +9402,7 @@
     "runtimeScope": "Only the listed values and plugin version were verified.",
     "observedMax": "Proxy reported a display limit of {{value}} players",
     "processStart": "Process started",
+    "proofReference": "The worker confirmed the running configuration against the same files delivered in {{batches}}.",
     "proofTime": "Status checked",
     "proofPrivate": "Matched {{files}} files on {{targets}} targets to later readbacks. Historical activation remains unknown.",
     "proofHistory": "Checked {{targets}} targets and {{files}} files against matching readbacks in later batches {{batches}}. The original task cancellation is preserved. Historical activation is unknown.",

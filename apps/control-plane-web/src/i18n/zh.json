@@ -9438,6 +9438,7 @@
     "runtimeScope": "核验范围仅限列出的运行值和插件版本。",
     "observedMax": "代理实测展示上限 {{value}} 人",
     "processStart": "业务进程启动",
+    "proofReference": "已与联合交付 {{batches}} 的配置逐项比对，并通过节点核验当前运行值。",
     "proofTime": "状态查询",
     "proofPrivate": "已核对 {{targets}} 个目标、{{files}} 份文件。后续逐文件读回一致，历史运行状态未知。",
     "proofHistory": "已核对 {{targets}} 个目标、{{files}} 份文件。后续批次 {{batches}} 逐项读回了相同内容。原任务取消记录保留，无法据此确认当时的运行状态。",
