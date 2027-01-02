@@ -17,6 +17,7 @@ import (
 )
 
 type InstallOptions struct {
+	Guided                     *guidedOptions `json:"guided,omitempty"`
 	Scope                      string
 	GRPCBind                   string
 	TLS                        TLSInstallOptions
@@ -27,10 +28,13 @@ type InstallOptions struct {
 
 // 只读写由安装器确定的字段，既有配置保留原文件，不经结构体回写。
 type installCPConfig struct {
-	DataDir string `yaml:"data_dir"`
-	Server  struct {
-		Host string
-		Port int
+	FirstRun *localFirstRun `yaml:"first_run,omitempty" json:",omitempty"`
+	DataDir  string         `yaml:"data_dir"`
+	Server   struct {
+		Host          string
+		Port          int
+		Deployment    string `yaml:"deployment,omitempty" json:",omitempty"`
+		TestVerifyKey string `yaml:"test_verify_key,omitempty" json:",omitempty"`
 	}
 	GRPC struct {
 		Port int
@@ -43,6 +47,7 @@ type installCPConfig struct {
 }
 
 type installWorkerConfig struct {
+	LogVL           *guidedLog `yaml:"log_vl,omitempty" json:",omitempty"`
 	Name            string
 	ControlPlane    string `yaml:"control_plane"`
 	DataDir         string `yaml:"data_dir"`
@@ -53,6 +58,8 @@ type installWorkerConfig struct {
 }
 
 type installSettings struct {
+	bootstrap            *guidedMaterial
+	logPackage           []byte
 	cp                   installCPConfig
 	grpcBind             string
 	worker               installWorkerConfig
@@ -167,7 +174,11 @@ func (s *installSettings) resolve(p *InstallPlan, m *jmctlManifest) error {
 			return fmt.Errorf("WS 端口无效或与同根组件冲突: %d", s.worker.WS.Port)
 		}
 	}
-	if err := s.resolveTLS(p, hadCP, hadWorker); err != nil {
+	if opts.Guided != nil {
+		if err := s.resolveGuided(p, hadCP, hadWorker); err != nil {
+			return err
+		}
+	} else if err := s.resolveTLS(p, hadCP, hadWorker); err != nil {
 		return err
 	}
 	return s.resolveBot(opts.MCBot, p.Request.Mode, hadWorker)
@@ -444,9 +455,17 @@ func (s *installSettings) planConfig(files map[string]installFile, c jmctlManife
 	switch c.Role {
 	case "control-plane":
 		config = s.cp
+		if s.bootstrap != nil {
+			etc := filepath.Join(c.DataPath, "etc")
+			files[filepath.Join(etc, "local.crt")] = installContent(s.bootstrap.Certificate, 0600)
+			files[filepath.Join(etc, "local.key")] = installContent(s.bootstrap.Key, 0600)
+		}
 		files[filepath.Join(c.DataPath, "etc", "jmctl-jwt.key")] = installFile{mode: 0600, secret: true}
 	case "worker":
 		config = s.worker
+		if s.bootstrap != nil {
+			files[filepath.Join(c.DataPath, "etc", logArchiveName())] = installContent(s.logPackage, 0600)
+		}
 		if s.botSource != "" {
 			target := filepath.Join(filepath.Dir(c.ConfigPath), "bin", installBinaryName("mcbot"))
 			files[target] = installFile{source: s.botSource, digest: s.botDigest}

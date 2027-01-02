@@ -8,7 +8,7 @@ import {
   useState,
 } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Check, Languages, PanelLeftClose, PanelLeftOpen } from 'lucide-react'
+import { Check, ChevronDown, Languages, PanelLeftClose, PanelLeftOpen } from 'lucide-react'
 
 import type { NodeInfo } from '@/lib/nodes/node-types'
 import { cn } from '@jianmanager/ui'
@@ -489,8 +489,7 @@ function OpsShortcuts({
  * 图标行自带 title，悬停即知去向；行数多时该段自行滚动（折叠态 `SideNavShortcuts`
  * 会撑满余高，正是图标段该占的位置）。
  *
- * 展开态的分组各自成段却不渲染小标题（「侧栏不留标题」由用户指定），
- * 因此每组只留 `pt-[2px]` 的段间距。
+ * 运营与平台按可折叠的任务分组展示，路由跳转会展开新目标所在组。
  */
 function WorkspaceEntrySections({
   workspace,
@@ -504,6 +503,9 @@ function WorkspaceEntrySections({
   pathname: string
 }) {
   const { t } = useTranslation()
+  const [closed, setClosed] = useState<Record<string, string>>({})
+  const categorized = workspace.key === 'operation' || workspace.key === 'platform'
+  const activeGroup = resolveWorkspacePath(pathname)?.groupKey
   if (collapsed) {
     const entries = workspace.groups.flatMap((group) => navigableEntries(group))
     if (entries.length === 0) return null
@@ -526,18 +528,26 @@ function WorkspaceEntrySections({
         {workspace.groups.map((group) => {
           const entries = navigableEntries(group)
           if (entries.length === 0) return null
+          const Icon = group.icon
+          const current = group.key === activeGroup
+          const expanded = !closed[group.key] || current && closed[group.key] !== pathname
+          const section = 'workspace-' + group.key
           return (
-            <div key={group.key} data-slot="console-sidebar-group" className={(workspace.key === 'gitops' || workspace.key === 'observability') ? 'mt-3 border-t pt-3 first:mt-0 first:border-0 first:pt-1' : 'pt-[2px]'}>
-              {(workspace.key === 'gitops' || workspace.key === 'observability') && <h2 className="mb-1 px-3 py-1 text-xs font-medium text-muted-foreground">{t(group.labelKey)}</h2>}
-              {entries.map((entry) => (
-                <WorkspaceNavRow
-                  key={entry.to}
-                  entry={entry}
-                  collapsed={false}
-                  renderLink={renderLink}
-                  pathname={pathname}
-                />
-              ))}
+            <div key={group.key} data-slot="console-sidebar-group" className={cn('border-t first:mt-0 first:border-0 first:pt-1', categorized ? 'mt-2 pt-2' : 'mt-3 pt-3')}>
+              {categorized ? <h2>
+                <button type="button" className="mb-1 flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-xs font-semibold text-foreground/85 hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring"
+                  aria-expanded={expanded} aria-controls={section}
+                  onClick={()=>setClosed(old=>({...old,[group.key]:expanded?pathname:''}))}>
+                  <Icon className={cn('size-4',current?'text-primary':'text-muted-foreground')}/>
+                  <span className="truncate">{t(group.labelKey)}</span>
+                  <span aria-hidden className="ml-auto text-[11px] font-normal tabular-nums text-muted-foreground">{entries.length}</span>
+                  <ChevronDown className={cn('size-3.5 transition-transform',!expanded&&'-rotate-90')}/>
+                </button>
+              </h2> : <h2 className="mb-1 px-3 py-1 text-xs font-medium text-muted-foreground">{t(group.labelKey)}</h2>}
+              <div id={section} hidden={categorized&&!expanded} className={cn(categorized&&'ml-4 space-y-0.5 border-l pl-1.5')}>
+                {entries.map(entry=><WorkspaceNavRow key={entry.to} entry={entry} collapsed={false}
+                  renderLink={renderLink} pathname={pathname}/>)}
+              </div>
             </div>
           )
         })}

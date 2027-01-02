@@ -28,14 +28,19 @@ func (ui *jmctlTUI) install(existing *jmctlDeploymentCandidate, restore *jmctlDi
 	if !ui.embedded {
 		options = append(options, "指定本地制品目录")
 	}
-	if existing == nil {
+	if existing == nil && !ui.fresh {
 		options = append(options, "打开或诊断已有部署")
 	}
-	n := ui.choose("安装向导  1 / 4   选择来源", "取消", options...)
+	n := 0
+	if ui.fresh && ui.embedded {
+		fmt.Fprintln(ui.out, "安装向导  1 / 4   "+source)
+	} else {
+		n = ui.choose("安装向导  1 / 4   选择来源", "取消", options...)
+	}
 	switch {
 	case n < 0:
 		return ""
-	case existing == nil && n == len(options)-1:
+	case !ui.fresh && existing == nil && n == len(options)-1:
 		return ui.read("部署目录", "")
 	case n == 1:
 		source = ui.read("包含 manifest.json 的目录", "")
@@ -45,19 +50,37 @@ func (ui *jmctlTUI) install(existing *jmctlDeploymentCandidate, restore *jmctlDi
 		args = append(args, "--source", source)
 	}
 	var root, mode, name string
+	guided := false
 	if existing == nil {
 		modes := []string{"all", "cp", "worker"}
-		n := ui.choose("安装向导  2 / 4   选择组件", "取消", "完整安装 · 面板与本机节点", "仅安装面板", "仅安装节点")
+		items := []string{"完整安装 · 面板与本机节点", "仅安装面板", "仅安装节点"}
+		if supportsGuided() {
+			items = append(items, "Web 引导安装 · 同机正式面板与节点，自动 TLS")
+		}
+		n := len(modes)
+		if ui.fresh && len(items) > len(modes) {
+			fmt.Fprintln(ui.out, "安装向导  2 / 4   "+items[n])
+		} else {
+			n = ui.choose("安装向导  2 / 4   选择组件", "取消", items...)
+		}
 		if n < 0 {
 			return ""
 		}
-		mode = modes[n]
+		if n == len(modes) {
+			guided = true
+			mode = "all"
+		} else {
+			mode = modes[n]
+		}
 		fallback, err := defaultInstallRoot()
 		if err != nil {
 			fmt.Fprintln(ui.out, "无法确定默认安装目录，请指定路径。", err)
 			fallback = ""
 		}
-		dir := ui.read("安装目录（回车使用默认目录，输入其他路径可更改，0 取消）", fallback)
+		dir := ui.packRoot
+		if dir == "" {
+			dir = ui.read("安装目录（回车使用默认目录，输入其他路径可更改，0 取消）", fallback)
+		}
 		if dir == "" || dir == "0" {
 			return ""
 		}
@@ -117,12 +140,17 @@ func (ui *jmctlTUI) install(existing *jmctlDeploymentCandidate, restore *jmctlDi
 				}
 			}
 		}
-		flags := ui.network(mode, existing)
+		var flags []string
+		if guided {
+			flags = ui.guidedNetwork()
+		} else {
+			flags = ui.network(mode, existing)
+		}
 		if flags == nil {
 			return ""
 		}
 		args = append(args, flags...)
-		if mode != "cp" {
+		if mode != "cp" && !guided {
 			if bot := ui.read("本地 mcbot 程序路径（留空跳过）", ""); bot != "" {
 				args = append(args, "--mcbot", bot)
 			}
@@ -152,7 +180,17 @@ func (ui *jmctlTUI) install(existing *jmctlDeploymentCandidate, restore *jmctlDi
 		}
 	}
 	fmt.Fprintf(ui.out, "\n安装向导  3 / 4   核对安装\n  来源  %s\n  安装根  %s\n  服务  %s\n", source, root, tuiServiceAccount(scope))
-	if restore == nil {
+	if guided {
+		g := opts.options.Guided
+		fmt.Fprintf(ui.out, "  同机引导  HTTP %s:%d，允许来源 %s\n", g.Bind, opts.options.HTTPPort, effectiveSources(g))
+		if g.Alias != "" {
+			fmt.Fprintln(ui.out, "  额外入口", g.Alias, "沿用相同来源限制")
+		}
+		fmt.Fprintln(ui.out, "  节点", name, "· 自动配置本机 TLS，注册服务后启动面板，节点等待网页授权")
+		if g.MirrorRepo != "" {
+			fmt.Fprintln(ui.out, "  本地镜像", g.MirrorRepo, "· main，绑定仍需在网页确认")
+		}
+	} else if restore == nil {
 		if mode != "worker" {
 			bind := opts.options.GRPCBind
 			if bind == "" {
@@ -217,6 +255,9 @@ func (ui *jmctlTUI) install(existing *jmctlDeploymentCandidate, restore *jmctlDi
 			fmt.Fprintln(ui.out, "仅安装了文件。请在组件菜单注册服务，再启动面板或接入节点。")
 			return root
 		}
+		if guided {
+			return root
+		}
 		if mode != "worker" {
 			fmt.Fprintln(ui.out, "请从「管理面板」打开本机面板，在浏览器中创建管理员或登录。")
 		}
@@ -272,6 +313,17 @@ func (ui *jmctlTUI) resumeInstall(c jmctlDeploymentCandidate) {
 	}
 	if in.Mode != InstallCP {
 		add("--name", in.Worker)
+	}
+	if g := o.Guided; g != nil {
+		args = append(args, "--guided")
+		add("--web-bind", g.Bind)
+		add("--web-allow", g.Allow)
+		add("--web-alias", g.Alias)
+		add("--mirror-dir", g.MirrorDir)
+		add("--mirror-repo", g.MirrorRepo)
+		add("--test-key-file", g.PublicKeyFile)
+		add("--log-package", g.LogPackage)
+		add("--log-port", strconv.Itoa(g.LogPort))
 	}
 	add("--grpc-bind", o.GRPCBind)
 	add("--cp", o.TLS.ControlPlane)
@@ -399,4 +451,45 @@ func (ui *jmctlTUI) network(mode string, existing *jmctlDeploymentCandidate) []s
 		args = append(args, "--grpc-tls-server-name", server)
 	}
 	return args
+}
+
+func (ui *jmctlTUI) guidedNetwork() []string {
+	list := discoverLocalAddresses()
+	bind := ui.chooseAddress(list, "")
+	if bind == "0" {
+		return nil
+	}
+	args := []string{"--guided", "--web-bind", bind, "--http-port", ui.read("面板 HTTP 端口", "8080")}
+	if bind != "127.0.0.1" {
+		allow := ui.chooseSources(list, bind)
+		if allow == "" {
+			return nil
+		}
+		args = append(args, "--web-allow", allow)
+		alias := ui.chooseAddress(list, bind)
+		if alias == "0" {
+			return nil
+		}
+		if alias != "" {
+			args = append(args, "--web-alias", alias)
+		}
+	}
+	if len(embeddedLogs) == 0 {
+		args = append(args, "--log-package", ui.read("本机批准的 VictoriaLogs 归档路径", ""))
+	}
+	if v := ui.read("已有 Git 裸镜像目录（可选，无镜像直接回车）", ""); v != "" {
+		args = append(args, "--mirror-dir", v, "--mirror-repo", ui.read("镜像来源 组织/仓库", ""))
+	}
+	if v := ui.read("晋级验收公钥文件（可选，不提供时关闭生产晋级）", ""); v != "" {
+		args = append(args, "--test-key-file", v)
+	}
+	return args
+}
+
+func effectiveSources(g *guidedOptions) string {
+	if g.Bind == "127.0.0.1" {
+		return g.Allow
+	}
+	effective, _ := validatedSources(g.Bind, g.Allow)
+	return effective
 }

@@ -12,6 +12,7 @@ import (
 // SetupHandler 首次启动引导处理器。
 type SetupHandler struct {
 	authSvc *service.AuthService
+	guided  bool
 }
 
 // NewSetupHandler 创建引导处理器。
@@ -30,9 +31,11 @@ func (h *SetupHandler) Status(c *gin.Context) {
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"setupRequired": required,
-	})
+	resp := gin.H{"setupRequired": required}
+	if h.guided {
+		resp["guided"] = true
+	}
+	c.JSON(http.StatusOK, resp)
 }
 
 type setupRequest struct {

@@ -1504,7 +1504,11 @@ func runWorker(ctx context.Context, shutdown context.CancelFunc) error {
 	// /504 的面板热更新链路已随旧链路删除：它的消费方是 ingest.Manager 的
 	// 采集策略与定时扫描，而新采集器不读这些策略（路径来自 CP 下发的实例登记）。
 	// **这是功能下线点**：面板上「采集策略 / 归档导入扫描周期」改了不会再产生效果。
-	hb.Start()
+	if localIdentity == nil || setupResult != nil {
+		hb.StartRegistered()
+	} else {
+		hb.Start()
+	}
 	defer hb.Stop()
 
 	// 常驻反向隧道：把同一 workerServer 实现挂到隧道上，Worker 不监听 CP 直拨 gRPC 端口。

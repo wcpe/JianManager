@@ -495,7 +495,20 @@ jobs:
         shell: bash
         env:
           VERSION: ${{ needs.metadata.outputs.version }}
-        run: bash scripts/jmctl-package.sh dist "$VERSION" "${{ matrix.os }}" "${{ matrix.arch }}"
+        run: |
+          set -euo pipefail
+          if [[ "${{ matrix.os }}/${{ matrix.arch }}" == linux/amd64 ]]; then
+            export JMCTL_LOG_PACKAGE="$RUNNER_TEMP/victoria-logs-linux-amd64-v1.52.0.tar.gz"
+            curl --proto '=https' --proto-redir '=https' -fLsS --retry 3 \
+              "https://github.com/VictoriaMetrics/VictoriaLogs/releases/download/v1.52.0/victoria-logs-linux-amd64-v1.52.0.tar.gz" \
+              -o "$JMCTL_LOG_PACKAGE"
+          elif [[ "${{ matrix.os }}/${{ matrix.arch }}" == windows/amd64 ]]; then
+            export JMCTL_LOG_PACKAGE_WINDOWS="$RUNNER_TEMP/victoria-logs-windows-amd64-v1.52.0.zip"
+            curl --proto '=https' --proto-redir '=https' -fLsS --retry 3 \
+              "https://github.com/VictoriaMetrics/VictoriaLogs/releases/download/v1.52.0/victoria-logs-windows-amd64-v1.52.0.zip" \
+              -o "$JMCTL_LOG_PACKAGE_WINDOWS"
+          fi
+          go run ./scripts/jmctl-package -dist "$PWD/dist" -version "$VERSION" -os "${{ matrix.os }}" -arch "${{ matrix.arch }}"
 
       - name: 上传二进制产物（供 smoke 校验，retention 1 天）
         uses: actions/upload-artifact@v7
@@ -642,6 +655,7 @@ jobs:
           test "$(find "${npm_packs}" -maxdepth 1 -name '*.tgz' | wc -l)" -eq 9
           sha256sum "${npm_packs}"/*.tgz > "${npm_packs}/sha256sums.txt"
           cp scripts/install-cli.sh scripts/install-cli.ps1 dist/
+          cp scripts/install-jm.sh scripts/install-jm.ps1 dist/
 
       - name: 上传已审核的 npm 归档
         uses: actions/upload-artifact@v7

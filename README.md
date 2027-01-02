@@ -94,6 +94,7 @@ Control Plane 将 React 控制台嵌入一个 Go 二进制，默认使用 SQLite
 | 更新独立命令或受管部署 | [升级与移除 CLI](docs/wiki/cli.md#升级与移除-cli) · [部署升级与回退](docs/wiki/cli.md#升级与回退) |
 | 远程 Linux 部署、升级与版本回滚 | [部署指南 §9](docs/DEPLOY.md#9-升级与备份) |
 | 从源码构建面板与节点 | [贡献指南](docs/CONTRIBUTING.md) 与 `task dist` |
+| 制作离线安装和更新包 | `task pack` 后运行 `task pack:verify`，参见[双平台分发](docs/wiki/installation.md#内部便携包) |
 | 节点离线、终端断开或备份恢复 | [日常运维与排障](docs/OPERATIONS.md) |
 
 ## 🏗 架构
@@ -132,7 +133,13 @@ task            # 列出全部任务
 task dev:cp     # 起 Control Plane（--dev 反代前端 dev server）
 task dev:web    # 前端 Vite dev server
 task dev:mock   # 前端 mock 模式（MSW 有状态假后端，无需真后端即可跑整站）
-task build      # Go 全部包 + 前端两应用
+task build         # 编译全部 Go 包和前端两应用
+task dist          # 两个平台的控制面与 Worker 独立程序
+task pack          # 构建并校验 Linux x86-64 和 Windows x64 便携包
+task pack:linux    # 只生成 Linux 便携包
+task pack:windows  # 只生成 Windows 便携包
+task pack:verify   # 核对最近生成的便携版本
+task clean         # 回收构建产物，保留运行数据和便携版本
 task test       # Go + 前端全部测试
 task lint       # go vet + tsc + eslint
 task web:e2e    # Playwright 真浏览器整站 E2E（mock 模式）

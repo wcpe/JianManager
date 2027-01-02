@@ -1473,7 +1473,14 @@ func runControlPlane(ctx context.Context, shutdown context.CancelFunc) error {
 	settingsSvc.ApplyDebugBaseline()
 
 	// 代理覆盖生效后再恢复轮询，避免首轮检查绕过管理员配置的出站代理。
-	gitOpsSvc, err := gitops.NewConfigured(db, outboundProvider.Client, os.Getenv("JM_GITOPS_MIRROR_DIR"), os.Getenv("JM_GITOPS_MIRROR_REPOSITORY"))
+	first := cfg.FirstRun
+	managedGuide := first.Worker != ""
+	if !managedGuide {
+		first.Worker, first.Networks = os.Getenv("JM_FIRST_RUN_WORKER"), os.Getenv("JM_FIRST_RUN_NETWORKS")
+		first.Alias, first.Device = os.Getenv("JM_FIRST_RUN_ALIAS"), os.Getenv("JM_FIRST_RUN_DEVICE")
+		first.MirrorDir, first.MirrorRepo = os.Getenv("JM_GITOPS_MIRROR_DIR"), os.Getenv("JM_GITOPS_MIRROR_REPOSITORY")
+	}
+	gitOpsSvc, err := gitops.NewConfigured(db, outboundProvider.Client, first.MirrorDir, first.MirrorRepo)
 	if err != nil {
 		return fmt.Errorf("invalid read-only Git mirror: %w", err)
 	}
@@ -1568,7 +1575,42 @@ func runControlPlane(ctx context.Context, shutdown context.CancelFunc) error {
 	capacitySvc := service.NewCapacityService(db, taskSvc)
 	gitOpsImportDriftSvc.StartSampling()
 	defer gitOpsImportDriftSvc.StopSampling()
+	lan, err := router.NewLANSetup(first.Worker, fmt.Sprintf("%s:%d", cfg.Server.Host, cfg.Server.Port), first.Networks)
+	if err != nil {
+		return err
+	}
+	if lan != nil && (cfg.Server.DevMode || install.Role != service.ProductionPlane || !managedGuide && !gitOpsSvc.Mirror()) {
+		return fmt.Errorf("guided installation requires a production mirror")
+	}
+	if lan != nil {
+		lan.Managed = managedGuide
+		addrPort, e := netip.ParseAddrPort(lan.Host)
+		if e != nil {
+			return e
+		}
+		if err = privateManager.ConfigureLAN(addrPort, lan.Networks); err != nil {
+			return err
+		}
+		if alias := first.Alias; alias != "" {
+			if err := privateManager.ConfigureAlias(alias, first.Device); err != nil {
+				return err
+			}
+		}
+		lan.Access = privateManager
+		lan.EtcDir = root.EtcDir()
+		if gitOpsSvc.Mirror() {
+			_, stErr := os.Stat(root.Abs("etc/mirror-pull.json"))
+			key, _, keyErr := service.ResolveKeyEncryptorWithExistingData("", false, root.Abs("etc/mirror-pull.key"), stErr == nil)
+			if keyErr == nil && key != nil {
+				lan.Pull, keyErr = gitOpsSvc.NewMirrorPull(ctx, root.EtcDir(), key, func() bool { return privateManager.BlockEgress() || privateManager.LocalOnly() })
+			}
+			if keyErr != nil || lan.Pull == nil {
+				slog.Warn("GitHub 持续拉取不可用，请检查镜像凭据存储")
+			}
+		}
+	}
 	r := router.Setup(&router.Services{
+		SetupLAN:      lan,
 		PrivateAccess: privateManager,
 		TestLeases:    testLeases,
 		DevMode:       cfg.Server.DevMode,
@@ -1832,7 +1874,21 @@ func runControlPlane(ctx context.Context, shutdown context.CancelFunc) error {
 	if err := privateManager.Start(ctx, r); err != nil {
 		return err
 	}
-	httpSrv := &http.Server{Addr: addr, Handler: privateManager.Bootstrap(r), ReadHeaderTimeout: 10 * time.Second}
+	if alias := privateManager.AliasHost(); alias != "" {
+		listen, err := privateManager.ListenAlias(ctx)
+		if err != nil {
+			return fmt.Errorf("additional private listener: %w", err)
+		}
+		defer listen.Close()
+		aliasServer := &http.Server{Handler: lan.WrapHost(alias, privateManager.Bootstrap(r)), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second}
+		defer aliasServer.Close()
+		go func() {
+			if err := aliasServer.Serve(listen); err != nil && err != http.ErrServerClosed && ctx.Err() == nil {
+				shutdown()
+			}
+		}()
+	}
+	httpSrv := &http.Server{Addr: addr, Handler: lan.Wrap(privateManager.Bootstrap(r)), ReadHeaderTimeout: 10 * time.Second}
 	return serveControlPlane(ctx, shutdown, httpSrv, grpcServer, grpcAddr, root.Base(), authSvc.SetupRequired, func() {
 		if err := recoverConnectedBotFleetSubscriptions(ctx, botLoadSvcs.execution, pool); err != nil {
 			slog.Warn("恢复已连接 Worker 的 Bot Fleet 订阅失败", "error", err)

@@ -7,3 +7,4 @@ interface ImportMetaEnv {
   /** mock 模式开关：VITE_MOCK=1 时 main.tsx 启 MSW worker、整站打到内存假后端。 */
   readonly VITE_MOCK?: string
 }
+declare const __RELEASE_NOTES__: Record<string, string[]>

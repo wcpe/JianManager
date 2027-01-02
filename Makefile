@@ -266,7 +266,7 @@ docker-down:
 
 # 清理
 clean:
-	rm -rf bin/ dist/ apps/control-plane-web/dist/ apps/ui-museum/dist/ data/ internal/controlplane/embed/dist/
+	@task clean
 
 # 安装前端依赖
 install:

@@ -8,8 +8,10 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 
+	"github.com/wcpe/JianManager/internal/platform/logasset"
 	"github.com/wcpe/JianManager/internal/worker/register"
 )
 
@@ -108,10 +110,10 @@ func (b backupTarget) collect(src, dst string) (map[string]string, error) {
 		paths := []string{c.ConfigPath}
 		etc := c.DataPath + "/etc/"
 		if c.Role == "worker" {
-			paths = append(paths, etc+"node-identity.json", etc+"node-binding.json", etc+"import-ca.pem")
+			paths = append(paths, etc+"node-identity.json", etc+"node-binding.json", etc+"import-ca.pem", etc+logArchiveName())
 		} else {
 			paths = append(paths, etc+"jmctl-jwt.key", etc+"installation.identity", etc+"private-authority.pem", etc+"private-listener.json", etc+"ws-token-secret.key", etc+"client-key-enc.key",
-				etc+"import-cert_file.pem", etc+"import-key_file.pem")
+				etc+"import-cert_file.pem", etc+"import-key_file.pem", etc+"local.crt", etc+"local.key", etc+"private-lan.json", etc+"mirror-pull.json", etc+"mirror-pull.key")
 			for _, suffix := range []string{"", "-shm", "-wal", "-journal"} {
 				paths = append(paths, c.DataPath+"/jianmanager.db"+suffix)
 			}
@@ -240,6 +242,16 @@ func (b backupTarget) validateContents(dir string) error {
 			tls := cfg.GRPC.TLS
 			certManaged := filepath.IsAbs(tls.CertFile) && sameJmctlPath(tls.CertFile, filepath.Join(data, "etc", "import-cert_file.pem"))
 			keyManaged := filepath.IsAbs(tls.KeyFile) && sameJmctlPath(tls.KeyFile, filepath.Join(data, "etc", "import-key_file.pem"))
+			if cfg.FirstRun != nil {
+				if !tls.Enabled || !sameJmctlPath(tls.CertFile, filepath.Join(data, "etc", "local.crt")) || !sameJmctlPath(tls.KeyFile, filepath.Join(data, "etc", "local.key")) {
+					return errors.New("同机 TLS 材料不在安装目录")
+				}
+				tls.CertFile = filepath.Join(etc, "local.crt")
+				tls.KeyFile = filepath.Join(etc, "local.key")
+				if _, err := tls.ServerOptions(); err != nil {
+					return errors.New("同机 TLS 材料缺失或不匹配")
+				}
+			}
 			if certManaged || keyManaged {
 				if !tls.Enabled || !certManaged || !keyManaged {
 					return errors.New("面板受管 TLS 证书与私钥需要成对恢复")
@@ -260,6 +272,19 @@ func (b backupTarget) validateContents(dir string) error {
 			cfg.EnrollTokenFile != filepath.Join(componentDataRoot(t), "etc", "jmctl-enroll.token") ||
 			cfg.GRPC.TLS.Enabled != (c.TLSMode == "tls") || cfg.GRPC.TLS.ServerName != c.TLSServerName {
 			return errors.New("Worker 配置与受管节点或面板绑定不符")
+		}
+		if sameJmctlPath(cfg.GRPC.TLS.CAFile, filepath.Join(t.Root, "cp", "data", "etc", "local.crt")) {
+			cfg.GRPC.TLS.CAFile = filepath.Join(dir, "cp", "data", "etc", "local.crt")
+			if err := validateInstallWorkerBinding(c, cfg); err != nil {
+				return errors.New("本机面板证书指纹不匹配")
+			}
+		}
+		if cfg.LogVL != nil && sameJmctlPath(cfg.LogVL.Package, filepath.Join(componentDataRoot(t), "etc", logArchiveName())) {
+			sum, _, err := sha256File(filepath.Join(etc, logArchiveName()))
+			pkg, ok := logasset.Approved(runtime.GOOS, runtime.GOARCH)
+			if err != nil || !ok || sum != pkg.PackageSHA256 {
+				return errors.New("受管日志组件未通过校验")
+			}
 		}
 		if filepath.IsAbs(cfg.GRPC.TLS.CAFile) && sameJmctlPath(cfg.GRPC.TLS.CAFile, filepath.Join(componentDataRoot(t), "etc", "import-ca.pem")) {
 			cfg.GRPC.TLS.CAFile = filepath.Join(etc, "import-ca.pem")

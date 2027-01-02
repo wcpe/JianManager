@@ -1,3 +1,4 @@
+import { ActionHint } from '@/components/views/console/ActionHint'
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ChevronDown, History, Maximize2, MessageSquarePlus, Sparkles, X } from 'lucide-react'
@@ -270,15 +271,15 @@ export function AssistantDock({ open, onOpenChange }: AssistantDockProps) {
 export function AssistantDockTrigger({ onOpen }: { onOpen: () => void }) {
   const { t } = useTranslation()
   return (
-    <Button
+    <ActionHint label={t('assistant.openDock')}><Button
       variant="ghost"
       size="icon"
       aria-label={t('assistant.openDock', '打开 AI 助手')}
-      title={t('assistant.openDock', '打开 AI 助手')}
+
       onClick={onOpen}
     >
       <Sparkles className="size-4" />
-    </Button>
+    </Button></ActionHint>
   )
 }
 

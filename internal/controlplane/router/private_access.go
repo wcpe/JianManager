@@ -158,6 +158,8 @@ func registerPrivateAccess(g *gin.RouterGroup, s *Services) {
 		ctx := c.Request.Context()
 		var e error
 		switch action {
+		case "access", "disable-https":
+			e = m.SetAccess(c.Request, actor, *in.Revision, action, in.Profile)
 		case "policy":
 			if in.Policy == nil {
 				e = privateaccess.ErrInvalid

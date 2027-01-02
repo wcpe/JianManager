@@ -88,6 +88,8 @@ jobs:
         run: go mod download
       - name: 验证用户目录安装、重复执行及失败恢复
         run: sh scripts/install-cli.test.sh
+      - name: 检查同机安装引导
+        run: sh scripts/install-jm.test.sh
       - name: 验证真实命令的离线安装及自更新
         run: python3 -B scripts/cli-distribution-smoke.py
 
@@ -100,7 +102,7 @@ jobs:
   # 在一次性 Windows 主机上验证真实 SCM 权限、重连、跨版本切换和停机恢复。
   jmctl-lifecycle-windows:
     runs-on: windows-latest
-    timeout-minutes: 25
+    timeout-minutes: 40
     permissions:
       contents: read
     env:
@@ -117,10 +119,14 @@ jobs:
         run: python -B -X utf8 scripts/test_jmctl_lifecycle_windows.py -v
       - name: 验证 Windows PowerShell 用户安装脚本
         shell: powershell
-        run: ./scripts/install-cli.test.ps1
+        run: |
+          ./scripts/install-cli.test.ps1
+          ./scripts/install-jm.test.ps1
       - name: 验证 PowerShell 7 用户安装脚本
         shell: pwsh
-        run: ./scripts/install-cli.test.ps1
+        run: |
+          ./scripts/install-cli.test.ps1
+          ./scripts/install-jm.test.ps1
       - name: 构建两个版本的本机管理制品
         shell: pwsh
         run: |
@@ -139,7 +145,30 @@ jobs:
       - name: 验收面板与节点服务生命周期
         shell: pwsh
         run: |
-          python -X utf8 scripts/jmctl-lifecycle-windows.py --source "$env:RUNNER_TEMP/jmctl-1.2.3" --upgrade-source "$env:RUNNER_TEMP/jmctl-1.2.4"
+          $ErrorActionPreference = 'Stop'
+          $env:JM_TEST_VL_PACKAGE = Join-Path $env:RUNNER_TEMP 'victoria-logs-windows-amd64-v1.52.0.zip'
+          curl.exe --proto '=https' --proto-redir '=https' -fLsS --retry 3 'https://github.com/VictoriaMetrics/VictoriaLogs/releases/download/v1.52.0/victoria-logs-windows-amd64-v1.52.0.zip' -o $env:JM_TEST_VL_PACKAGE
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          go test ./apps/jmctl -run 'TestGuided|TestPortable|TestInstallPrivateDir' *> "$env:RUNNER_TEMP/jm-tests.log"
+          if ($LASTEXITCODE -ne 0) {
+            Select-String -Path "$env:RUNNER_TEMP/jm-tests.log" -Pattern '^--- FAIL: (\w+)' | ForEach-Object { Write-Host "Failed test $($_.Matches[0].Groups[1].Value)" }
+            throw "Windows installer tests failed"
+          }
+          $env:JMCTL_LOG_PACKAGE_WINDOWS = $env:JM_TEST_VL_PACKAGE
+          $env:JMCTL_PORTABLE = '1'
+          $installers = @()
+          foreach ($version in '1.2.3', '1.2.4') {
+            $dest = Join-Path $env:RUNNER_TEMP "jmctl-$version"
+            foreach ($component in 'worker', 'control-plane', 'jmctl') {
+              Copy-Item -LiteralPath "$dest/$component.exe" -Destination "$dest/$component-windows-amd64.exe"
+            }
+            go run ./scripts/jmctl-package -dist $dest -version $version -os windows -arch amd64 *> "$dest/package.log"
+            if ($LASTEXITCODE -ne 0) { throw "Windows portable packaging failed for $version" }
+            $image = Join-Path $dest 'jmctl-full-windows-amd64.exe'
+            ./scripts/install-jm.test.ps1 -Image $image
+            $installers += $image
+          }
+          python -X utf8 scripts/jmctl-lifecycle-windows.py --source "$env:RUNNER_TEMP/jmctl-1.2.3" --upgrade-source "$env:RUNNER_TEMP/jmctl-1.2.4" --portable-installers $installers[0] $installers[1]
 
   # vitest 的 node 项目（纯逻辑，无 DOM）单独成一个 job，与 web-static 并行。
   # 为什么拆：web-static 里 vitest 全 workspace 占 397s（占该 job 511s 的 77%），

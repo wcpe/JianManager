@@ -12,6 +12,7 @@ import { useThemeStore } from '@/stores/theme'
 import { useLinkIntentPrefetch, useSidebarShortcutWarmup } from '@/lib/shared/route-prefetch'
 
 const LoginPage = lazy(() => import('./pages/LoginPage'))
+const ReleaseGuidePage = lazy(() => import('./pages/ReleaseGuidePage'))
 const SetupPage = lazy(() => import('./pages/SetupPage'))
 const DashboardPage = routePage(loadDashboard)
 const InvitePage = lazy(() => import('./pages/InvitePage'))
@@ -76,6 +77,7 @@ function App() {
             套页面壳只会二次跳动，故用轻量版骨架（居中占位）。控制台内的切页骨架由 Workspace 承担。 */}
         <Suspense fallback={<PageSkeleton variant="minimal" aria-label={t('common.loading')} />}>
           <Routes>
+            <Route path="/whats-new" element={<AuthGuard><ReleaseGuidePage /></AuthGuard>} />
             <Route path="/setup" element={<SetupPage />} />
             <Route path="/login" element={<LoginPage />} />
             <Route path="/invite" element={<InvitePage />} />

@@ -303,7 +303,7 @@ func (h *Heartbeat) SetHealthPolicyApplier(apply func(process.HealthPolicy)) {
 
 // Start 启动心跳上报。
 func (h *Heartbeat) Start() {
-	go h.loop()
+	go h.loop(false)
 	slog.Info("心跳上报已启动", "interval", h.interval, "nodeUUID", h.nodeUUID)
 }
 
@@ -313,7 +313,16 @@ func (h *Heartbeat) Stop() {
 	slog.Info("心跳上报已停止")
 }
 
-func (h *Heartbeat) loop() {
+// StartRegistered reports the first health sample after enrollment without waiting a full interval.
+// Existing identities keep the original cadence during instance recovery.
+func (h *Heartbeat) StartRegistered() {
+	go h.loop(true)
+	slog.Info("心跳上报已启动，首次注册立即采样", "interval", h.interval)
+}
+func (h *Heartbeat) loop(immediate bool) {
+	if immediate {
+		h.sendHeartbeatWithRetry()
+	}
 	ticker := time.NewTicker(h.interval)
 	defer ticker.Stop()
 

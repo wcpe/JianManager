@@ -87,7 +87,7 @@ JianManager/
 
 | 动词 | 委托 |
 |---|---|
-| `task build` | `go build ./apps/...` + `pnpm -r build`（含 embed-web 前置） |
+| `task build` | `go build ./...` 与两套前端应用构建 |
 | `task test` | `go test ./...` + `pnpm -r test` |
 | `task lint` | `go vet` / `golangci-lint` + `pnpm -r lint` |
 | `task dev` | 起 CP（`--dev`）+ 前端 dev server |
@@ -95,6 +95,8 @@ JianManager/
 
 - **决策：task 只编排、不搬逻辑**——`Makefile` 保留 embed/dist 配方作被委托层（避免双真源）；CI 仍直调底层命令（不强制管线走 task，避免大改 release.yml）。
 - 验收硬指标：**Windows（开发机 PowerShell）+ Linux 双平台跑通**；README 记录动词表与 go-task 安装。
+
+FR-649 增补了 `task pack`、`task pack:linux`、`task pack:windows`、`task pack:verify` 和 `task clean`。`task dist` 与便携包构建共享 Go 制品生成逻辑，旧的 Makefile 仍承载其他开发配方。见[便携构建规格](../private-operations/spec.md#fr-649-统一构建入口)。
 
 ## 6. FR-288 前端版本接真源（feat，需 spec）
 

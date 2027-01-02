@@ -10,6 +10,7 @@ import { Panel } from '@jianmanager/ui/components/panel'
 import { StatusBadge } from '@jianmanager/ui/components/status-badge'
 import { usePermissionsStore } from '@/stores/permissions'
 import { sourceErrorCode, useGitHubSource, useSaveGitHubSource, useSyncGitHubSource, type GitHubSource } from '@/api/gitHubSource'
+import { useSetupStatus } from '@/api/setup'
 import BindingDialog from './gitops/BindingDialog'
 
 const LEVEL = { pending: 'warning', syncing: 'info', ready: 'success', error: 'danger', disabled: 'neutral' } as const
@@ -26,6 +27,7 @@ export default function GitHubSourcePage() {
 function SourceManager() {
   const { t } = useTranslation()
   const query = useGitHubSource()
+  const guided = useSetupStatus().data?.guided
   const canRead = usePermissionsStore(s => s.hasPerm('workspace.read'))
   const toggle = useSaveGitHubSource()
   const sync = useSyncGitHubSource()
@@ -58,12 +60,17 @@ function SourceManager() {
           </Button>
         }
       />
+      {guided&&<div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-muted/30 p-4">
+        <div className="min-w-40 flex-1 text-sm"><strong>{t('diagnostic.localMirror')}</strong>
+        <p className="mt-1 text-muted-foreground">{t('diagnostic.localHint')}</p></div>
+        <Button asChild variant="outline"><Link to="/setup?section=git">{t('diagnostic.manageLocal')}</Link></Button>
+      </div>}
       {(code || actionCode) && (
         <div role="alert" className="rounded-md bg-danger-weak px-3 py-2 text-sm text-danger-ink">
           {t(`gitHubSource.errors.${code || actionCode}`)}
         </div>
       )}
-      {source === null && !code && (
+      {!guided && source === null && !code && (
         <Panel>
           <EmptyState icon={<FolderGit2 />} title={t('gitHubSource.empty')} description={t('gitHubSource.emptyHint')}
             action={<Button onClick={() => setEditing(true)}><GitBranch aria-hidden />{t('gitHubSource.bind')}</Button>} />
@@ -87,10 +94,10 @@ function SourceManager() {
                 </span>
               </div>
               <div className="flex flex-wrap items-center gap-2">
-                <Button size="sm" variant="outline" disabled={busy || !!code}
+                {!guided&&<Button size="sm" variant="outline" disabled={busy || !!code}
                   onClick={() => { clearErrors(); setEditing(true) }}>
                   <Pencil aria-hidden />{t('gitHubSource.edit')}
-                </Button>
+                </Button>}
                 <Button size="sm" variant="outline" disabled={busy || !!code} onClick={() => {
                   sync.reset()
                   toggle.mutate({ ...source, enabled: !source.enabled }, {

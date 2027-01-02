@@ -6,6 +6,10 @@
 
 已有面板时，直接[安装并登录 `jm`](wiki/cli.md#安装命令行工具) 做远程运维。需要托管服务时，先安装命令行工具，再按[本机向导](wiki/installation.md#用-jmctl-安装)执行 `jmctl install --apply`。也可使用 [Docker Compose](DEPLOY.md#11-docker-compose)。以下步骤适用于手动启动面板，已有部署请勿重复初始化。
 
+没有 jmctl 的新服务器可查看[下载引导和离线安装](wiki/installation.md#没有-jmctl-时从哪里开始)。在源码根目录执行 `task pack` 可生成 Linux 与 Windows 便携包，随后执行 `task pack:verify` 核对清单。
+
+**首次安装同机正式面板**　Linux x86-64 和 Windows x64 均可使用对应系统的同机引导安装器，从空目录开始安装。程序自带面板、Worker、命令行与受管日志组件。选择 [Web 引导安装](wiki/installation.md#同机-web-引导安装) 后，无需手写配置或粘贴注册令牌。
+
 ## 1. 下载并校验
 
 打开 [最新发布](https://github.com/wcpe/JianManager/releases/latest)，下载对应平台的完整版面板与同一版本的 `checksums.txt`。完整版内嵌 Worker，首次接入时可以由面板分发。运行面板无需安装 Go、Node.js 或单独的数据库。

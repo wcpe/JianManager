@@ -5,11 +5,12 @@ import { claimInboxSignal, inboxPath } from '@/lib/console/inbox-signal'
 import { usePermissionsStore } from '@/stores/permissions'
 import { toast } from 'sonner'
 import { useTranslation } from 'react-i18next'
-import { Link } from 'react-router'
-import { AlertTriangle, Archive, ArchiveRestore, ArrowRight, Bell, Check, ChevronDown, CircleCheck, CircleDot, Clock3, GitBranch, Inbox, ListChecks, LoaderCircle, Settings2, ShieldCheck, X } from 'lucide-react'
+import { Link, useNavigate } from 'react-router'
+import { AlertTriangle, Archive, ArchiveRestore, ArrowRight, Bell, Check, ChevronDown, CircleCheck, CircleDot, Clock3, GitBranch, Inbox, ListChecks, LoaderCircle, Settings2, ShieldCheck } from 'lucide-react'
 import { cn } from '@jianmanager/ui'
 import { Button } from '@jianmanager/ui/components/button'
-import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@jianmanager/ui/components/sheet'
+import { Popover, PopoverContent, PopoverTrigger } from '@jianmanager/ui/components/popover'
+import { ActionHint } from '@/components/views/console/ActionHint'
 import { Progress } from '@jianmanager/ui/components/progress'
 import { useInbox, useInboxAction, type InboxView, type InboxEntry, type InboxPreferences, type InboxPage } from '@/api/inbox'
 import { TASK_KIND_LABEL_KEYS } from '@/lib/tasks/task-status'
@@ -151,66 +152,51 @@ export function InboxBlank({ view, error, loading }: { view: InboxView; error: b
 
 export function InboxTools({ summary }: { summary?: InboxPage }) {
   const { t } = useTranslation()
-  const [view, setView] = useState<'todo' | 'active' | 'updates'>('todo')
+  const navigate = useNavigate()
   const [open, setOpen] = useState(false)
-  const [prefs, setPrefs] = useState(false)
-  const list = useInbox(view, { size: 3 }, open && !prefs)
   const pending = summary?.pending ?? 0
   const active = summary?.active ?? 0
-  function show(tab: typeof view) { setView(tab); setPrefs(false); setOpen(true) }
-  const viewer = useAuthStore(s => s.claimsUserId)
-  const canTasks = usePermissionsStore(s => s.hasPerm('task.read'))
-  const canMessages = usePermissionsStore(s => s.hasPerm('notification.read') || s.hasPerm('alert.read') || s.hasPerm('alert.manage'))
+  const tab = pending ? 'todo' : 'updates'
+  const list = useInbox(tab, {size: 3}, open)
+  const viewer = useAuthStore(s=>s.claimsUserId)
+  const canTasks = usePermissionsStore(s=>s.hasPerm('task.read'))
   const signal = summary?.signal
-  useEffect(() => () => { if (viewer) toast.dismiss('inbox-signal-' + viewer) }, [viewer])
   const urgent = summary?.urgent ?? 0
+  useEffect(() => () => { if (viewer) toast.dismiss('inbox-signal-' + viewer) }, [viewer])
   useEffect(() => {
-    if (!viewer || !signal || !pending || (open && !prefs && view === 'todo')) return
-    try {
-      if (!claimInboxSignal(localStorage, viewer, signal)) return
-    } catch { return }
-    const message = t(urgent ? 'inbox.urgentNotice' : 'inbox.pendingNotice', { count: urgent || pending })
-    toast(message, { id: 'inbox-signal-' + viewer, duration: 5000, action: { label: t('inbox.open'), onClick: () => { setView('todo'); setPrefs(false); setOpen(true) } } })
-  }, [signal, viewer, pending, urgent, t, open, prefs, view])
-  const close = () => setOpen(false)
+    if (!viewer || !signal || !pending || open) return
+    try { if (!claimInboxSignal(localStorage, viewer, signal)) return } catch { return }
+    const message=t(urgent?'inbox.urgentNotice':'inbox.pendingNotice',{count:urgent||pending})
+    toast(message,{id:'inbox-signal-'+viewer,duration:5000,action:{label:t('inbox.open'),onClick:()=>navigate('/inbox')}})
+  },[signal,viewer,pending,urgent,t,open,navigate])
+  const close=()=>setOpen(false)
   return <>
-    <Button variant="ghost" size="sm" className="gap-1 px-2 text-muted-foreground" aria-label={t('header.tasks')} onClick={() => show('active')}>
-      {active ? <><LoaderCircle className="animate-spin text-primary" />{active}</> : <ListChecks />}
-    </Button>
-    <Button variant="ghost" size="sm" className="relative px-2" aria-label={t('header.notifications')} onClick={() => show(pending ? 'todo' : active ? 'active' : 'updates')}>
-      <Bell />
-      {pending > 0 && <span aria-live="polite" className={cn('absolute -right-0.5 -top-0.5 min-w-4 rounded-full px-1 text-center text-[10px] font-semibold leading-4', summary?.urgent ? 'bg-destructive text-destructive-foreground' : 'bg-warning-weak text-warning-ink ring-1 ring-warning-ink/30')}>{pending > 99 ? '99+' : pending}</span>}
-      {!summary && <span className="absolute -right-0.5 -top-0.5 text-xs text-muted-foreground">?</span>}
-    </Button>
-    <Sheet open={open} onOpenChange={setOpen}>
-      <SheetContent showCloseButton={false} className="gap-0 p-0 sm:max-w-[420px]">
-        <SheetHeader className="gap-1 border-b px-5 pb-0 pt-4">
-          <div className="flex items-center justify-between">
-            <SheetTitle className="text-base">{t('inbox.title')}</SheetTitle>
-            <div className="flex">
-              <Button aria-label={t('inbox.prefs')} variant="ghost" size="sm" aria-pressed={prefs} onClick={() => setPrefs(!prefs)}><Settings2 /></Button>
-              <Button aria-label={t('common.close')} variant="ghost" size="sm" onClick={close}><X /></Button>
-            </div>
-          </div>
-          <SheetDescription className="text-left text-xs">{t(view === 'todo' ? 'inbox.attention' : 'inbox.scope')}</SheetDescription>
-          <div className="mt-2 flex gap-5">
-            {(['todo', 'active', 'updates'] as const).map(key =>
-              <button key={key} type="button" aria-pressed={view === key && !prefs} onClick={() => show(key)} className={cn('border-b-2 py-3 text-sm', view === key && !prefs ? 'border-primary font-medium text-primary' : 'border-transparent text-muted-foreground')}>
-                {t('inbox.' + key)} {key === 'todo' ? pending || '' : key === 'active' ? active || '' : ''}
-              </button>)}
-          </div>
-        </SheetHeader>
-        <div className="flex-1 overflow-y-auto bg-muted/20">
-          {prefs && summary ? <div className="p-4"><InboxSettings prefs={summary.preferences} /></div> :
-            list.isError || !list.data?.items?.length ? <InboxBlank view={view} error={list.isError} loading={list.isPending} /> :
-            <div className="divide-y border-b">{list.data.items.map(item => <Entry key={item.key} compact item={item} close={close} />)}</div>}
-          {!prefs && (list.data?.total ?? 0) > 3 && <div className="mt-4 text-center text-xs text-muted-foreground">{t('inbox.more', { count: list.data!.total - 3 })}</div>}
+    <ActionHint label={t('consoleUX.tasks')}>
+      <Button variant="ghost" size="icon" className="relative" aria-label={t('header.tasks')} onClick={()=>navigate(canTasks?'/tasks':'/inbox?view=active')}>
+        {active?<><LoaderCircle className="animate-spin text-primary"/><span className="absolute -top-0.5 -right-0.5 rounded-full bg-primary px-1 text-[10px] leading-4 text-primary-foreground">{active>99?'99+':active}</span></>:<ListChecks/>}
+      </Button>
+    </ActionHint>
+    <Popover open={open} onOpenChange={setOpen}>
+      <ActionHint label={t('consoleUX.messages')}><PopoverTrigger asChild>
+        <Button variant="ghost" size="icon" className="relative" aria-label={t('header.notifications')}>
+          <Bell/>
+          {pending>0&&<span aria-live="polite" className={cn('absolute -right-0.5 -top-0.5 min-w-4 rounded-full px-1 text-center text-[10px] font-semibold leading-4',urgent?'bg-destructive text-destructive-foreground':'bg-warning-weak text-warning-ink ring-1 ring-warning-ink/30')}>{pending>99?'99+':pending}</span>}
+          {!summary&&<span className="absolute -right-0.5 -top-0.5 text-xs text-muted-foreground">?</span>}
+        </Button>
+      </PopoverTrigger></ActionHint>
+      <PopoverContent align="end" aria-label={t('inbox.title')} className="max-h-[80dvh] w-[min(380px,94vw)] overflow-y-auto p-0">
+        <div className="flex items-center justify-between border-b px-4 py-2">
+          <strong className="text-sm">{t('inbox.title')}</strong>
+          <ActionHint label={t('inbox.prefs')}><Button size="icon-sm" variant="ghost" aria-label={t('inbox.prefs')} onClick={()=>{close();navigate('/notifications?settings=1')}}><Settings2/></Button></ActionHint>
         </div>
-        <div className="flex items-center justify-between gap-3 border-t p-4 text-sm">
-          {(view === 'active' ? canTasks : canMessages) && <Link to={view === 'active' ? '/tasks' : '/notifications'} className="text-muted-foreground hover:underline" onClick={close}>{t(view === 'active' ? 'nav.tasks' : 'nav.notifications')}</Link>}
-          <Button asChild size="sm"><Link to={view === 'todo' ? '/inbox' : view === 'active' ? '/pipelines?view=active' : '/notifications?view=updates'} onClick={close}>{t('inbox.openAll')}<ArrowRight /></Link></Button>
+        {list.isError||!list.data?.items?.length?<InboxBlank view={tab} error={list.isError} loading={list.isPending}/>:
+          <div className="divide-y">{list.data.items.map(item=><Entry key={item.key} compact item={item} close={close}/>)}</div>}
+        {(list.data?.total??0)>3&&<p className="px-4 pb-3 text-xs text-muted-foreground">{t('inbox.more',{count:list.data!.total-3})}</p>}
+        <div className="flex justify-between border-t p-3 text-sm">
+          <Button variant="ghost" size="sm" asChild><Link to="/inbox" onClick={close}>{t('inbox.todo')}</Link></Button>
+          <Button size="sm" asChild><Link to="/notifications" onClick={close}>{t('nav.notifications')}<ArrowRight/></Link></Button>
         </div>
-      </SheetContent>
-    </Sheet>
+      </PopoverContent>
+    </Popover>
   </>
 }

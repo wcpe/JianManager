@@ -344,6 +344,8 @@ func (h *ControlPlaneHandler) reregisterExisting(node *model.Node, req *workerpb
 		"memory_mb":      req.MemoryMb,
 		"disk_total_mb":  req.DiskTotalMb,
 		"last_heartbeat": time.Now(),
+		// Registration does not contain a collector sample. Do not reuse the previous process's report.
+		"log_ingest_healthy": false,
 	}
 	// 允许改名（UUID 锚定身份，name 降为可变标签，受唯一约束）；但**空名上报不清空既有名**——
 	// worker 仅设 JIANMANAGER_NAME（identity.NodeName 为空）时每次重启会上报空名，否则会把好名字抹成空。

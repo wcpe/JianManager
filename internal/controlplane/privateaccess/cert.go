@@ -14,6 +14,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"math/big"
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -126,6 +127,10 @@ func (a *authority) issue(host string) (*tls.Certificate, error) {
 		return nil, ErrIdentity
 	}
 	leaf := &x509.Certificate{SerialNumber: sn, DNSNames: []string{host}, Subject: pkix.Name{CommonName: host}, NotBefore: now.Add(-5 * time.Minute), NotAfter: end, KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, BasicConstraintsValid: true}
+	if ip := net.ParseIP(host); ip != nil {
+		leaf.DNSNames = nil
+		leaf.IPAddresses = []net.IP{ip}
+	}
 	der, e := x509.CreateCertificate(rand.Reader, leaf, a.cert, &sk.PublicKey, a.key)
 	if e != nil {
 		return nil, ErrIdentity

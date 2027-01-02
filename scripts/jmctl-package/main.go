@@ -17,6 +17,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"github.com/wcpe/JianManager/internal/platform/logasset"
 )
 
 type artifact struct {
@@ -38,12 +40,37 @@ type manifest struct {
 }
 
 func main() {
+	verify := flag.Bool("verify", false, "离线校验便携发行目录")
+	clean := flag.Bool("clean", false, "回收本地构建产物")
+	binaries := flag.Bool("binaries", false, "构建两平台独立控制面与节点")
+	portable := flag.Bool("portable", false, "从当前工作树构建便携安装器")
 	dist := flag.String("dist", "dist", "已构建的发行目录")
 	version := flag.String("version", "dev", "与二进制注入值相同的版本")
 	target := flag.String("os", "all", "linux、windows、all 或 manifest（只汇总在线清单）")
 	arch := flag.String("arch", "amd64", "目标架构")
 	flag.Parse()
-	if err := generate(*dist, *version, *target, *arch); err != nil {
+	var err error
+	modes := 0
+	for _, selected := range []bool{*verify, *clean, *binaries, *portable} {
+		if selected {
+			modes++
+		}
+	}
+	switch {
+	case modes > 1 || flag.NArg() != 0:
+		err = errors.New("请选择一种构建或核验操作")
+	case *verify:
+		err = verifySelected(os.Getenv("JMCTL_VERIFY_DIR"))
+	case *clean:
+		err = cleanGenerated()
+	case *binaries:
+		err = buildFromSource("all", false)
+	case *portable:
+		err = newPortable(*target)
+	default:
+		err = generate(*dist, *version, *target, *arch)
+	}
+	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
@@ -118,9 +145,31 @@ func packageOffline(dist string, m manifest, ext string) error {
 		return err
 	}
 	overlay := filepath.Join(temp, "overlay.json")
-	replace, err := json.Marshal(map[string]map[string]string{"Replace": {
-		"apps/jmctl/offline.zip": filepath.Join(temp, archive),
-	}})
+	assets := map[string]string{"apps/jmctl/offline.zip": filepath.Join(temp, archive)}
+	tags := "jmctl_full"
+	if os.Getenv("JMCTL_PORTABLE") == "1" {
+		tags += ",jmctl_portable"
+	}
+	if pkg, ok := logasset.Approved(m.OS, m.Arch); ok {
+		file := filepath.Join(dist, pkg.FileName)
+		supplied := os.Getenv("JMCTL_LOG_PACKAGE_" + strings.ToUpper(m.OS))
+		if supplied == "" && m.OS == "linux" {
+			supplied = os.Getenv("JMCTL_LOG_PACKAGE")
+		}
+		if supplied != "" {
+			file = supplied
+		}
+		if b, e := os.ReadFile(file); e == nil {
+			if fmt.Sprintf("%x", sha256.Sum256(b)) != pkg.PackageSHA256 {
+				return errors.New("本地日志组件校验失败")
+			}
+			assets["apps/jmctl/approved-log-package"] = file
+			tags += ",jmctl_logs"
+		} else if os.Getenv("JMCTL_PORTABLE") == "1" || supplied != "" || !os.IsNotExist(e) {
+			return e
+		}
+	}
+	replace, err := json.Marshal(map[string]map[string]string{"Replace": assets})
 	if err != nil {
 		return err
 	}
@@ -128,7 +177,7 @@ func packageOffline(dist string, m manifest, ext string) error {
 		return err
 	}
 	// 不向源码树写入任何资产，也不让并行的轻量版或其他平台构建读到当前归档。
-	cmd := exec.Command("go", "build", "-trimpath", "-tags=jmctl_full", "-overlay="+overlay,
+	cmd := exec.Command("go", "build", "-trimpath", "-tags="+tags, "-overlay="+overlay,
 		"-ldflags", "-s -w -X github.com/wcpe/JianManager/internal/version.Version="+m.Version,
 		"-o", filepath.Join(temp, base+ext), "./apps/jmctl")
 	cmd.Env = append(os.Environ(), "GOOS="+m.OS, "GOARCH="+m.Arch, "CGO_ENABLED=0")

@@ -10,16 +10,31 @@
 ```bash
 corepack enable
 pnpm install --frozen-lockfile
-go install github.com/go-task/task/v3/cmd/task@latest
+go install github.com/go-task/task/v3/cmd/task@v3.55.0
+task --version
 task            # 列出全部任务
 task dev:cp     # 起 Control Plane（--dev 反代前端 dev server）
 task dev:web    # 前端 Vite dev server
 task dev:mock   # 前端 mock 模式（MSW 假后端，无需真后端）
+task build      # 编译 Go 包和前端应用
 task test       # Go + 前端全部测试
 task lint       # go vet + tsc + eslint
 task web:e2e    # Playwright 真浏览器整站 E2E
-task dist       # 前端 + 全部内嵌资产 + 四个发布二进制
+task dist          # 两个平台的独立控制面与 Worker
+task pack          # 两个平台的便携安装器
+task pack:linux    # Linux x86-64
+task pack:windows  # Windows x64
+task pack:verify   # 离线核验最近的便携构建
+task clean         # 仅回收构建产物
 ```
+
+安装 Go Task 后，将 Go 的 `GOBIN` 目录加入 PATH。若未设置该变量，则使用 `go env GOPATH` 对应的 bin 目录。Linux 和 Windows 均从仓库根目录执行上面的 Task 命令。平台选择、打包、摘要和校验的实现集中在 `scripts/jmctl-package`，不再维护平台构建包装脚本。
+
+`task dist` 检查许可清单并将四个独立程序写到 `dist/`。已有同名构建产物会被移到 `.tmp/clean-*`。`task pack` 使用独立临时目录，保留历史版本。可执行 `task pack:verify PACK_DIR=dist/portable/<版本>` 核对指定版本。具体分发、依赖缓存和更新办法见[安装与验收](wiki/installation.md#内部便携包)。
+
+`task clean` 将本地程序、两套 Web 构建目录及独立发行程序移到 `.tmp/clean-*`，保留 `dist/portable/`、运行数据、依赖缓存和其他文件。回收不会释放同一磁盘上的空间。
+
+制作新版本时，更新 `CHANGELOG.md` 的版本记录和 `releaseGuides.ts` 中的引导清单。开发构建使用 Unreleased 条目。正式发版时为对应版本保留引导事项，无需提示管理员时显式使用空列表。历史版本可在面板中再次查看。
 
 ### 只更新使用手册
 

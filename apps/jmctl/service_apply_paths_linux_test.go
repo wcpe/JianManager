@@ -186,3 +186,18 @@ func TestUserServiceLinkedFragment(t *testing.T) {
 	require.ErrorIs(t, f.apply(t, ServiceApplyActionRemove), ErrServiceNotManaged)
 	require.Empty(t, f.mutations)
 }
+
+func TestLocalCredentialInputsRejectBroadRead(t *testing.T) {
+	p := mockService(t, "linux").plan
+	etc := filepath.Join(p.WorkingDirectory, "data", "etc")
+	require.NoError(t, os.MkdirAll(etc, 0700))
+	allow := func(string, os.FileMode, bool) error { return nil }
+	for _, name := range []string{"local.key", "mirror-pull.json", "mirror-pull.key", "local-enroll.json"} {
+		f := filepath.Join(etc, name)
+		require.NoError(t, os.WriteFile(f, []byte("fixture"), 0600))
+		require.NoError(t, os.Chmod(f, 0644))
+		require.Error(t, servicePathPolicy{}.checkServiceAssets(p, allow))
+		require.NoError(t, os.Chmod(f, 0600))
+		require.NoError(t, servicePathPolicy{}.checkServiceAssets(p, allow))
+	}
+}

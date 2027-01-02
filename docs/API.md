@@ -107,6 +107,8 @@ MCP 的 `maintenance_propose` 使用 id、operation 和 requestKey。操作支�
 ## 认证
 
 ### GET /api/v1/setup/status
+
+启用局域网引导时附带 `guided: true`。公开状态不含仓库、节点、来源网段及注册材料。
 - **描述**: 查询系统是否需要初始化（首次启动引导）
 - **关联 FR**: FR-017
 - **权限**: 无需认证
@@ -128,6 +130,28 @@ MCP 的 `maintenance_propose` 使用 id、operation 和 requestKey。操作支�
   { "accessToken": "string", "refreshToken": "string", "expiresIn": 900 }
   ```
 - **错误**: 409 管理员已存在 | 400 参数校验失败
+
+### GET /api/v1/setup/guide
+
+只在启用同机或局域网引导时注册，须平台管理员浏览器会话。`managed` 表示由 jmctl 管理的同机 Web 安装。该模式不要求预置晋级公钥，基础安装的确认不会授予生产晋级权限。`directSource` 表示已从 GitOps 绑定远端来源，未提供本地镜像时不显示镜像比对。诊断字段包括 checkedAt、lastBeat、registeredAt、lastAttempt、lastSuccess（秒级时间）和 nodeIssue、sourceIssue（固定原因码）。这些易变字段不计入确认摘要。返回部署角色、晋级信任、Worker TLS、指定节点的隧道、心跳与日志状态、来源清单、配置源修订、只读镜像及面板提交。全部检查通过才返回非空 `digest`，`accepted` 只表示同一摘要已有成功确认记录。
+
+### POST /api/v1/setup/confirm
+
+权限同上。提交 `{"confirm":true,"digest":"<当前摘要>"}`。服务端重新取证，未通过、缺少确认或摘要变化返回 409。成功后记录 `setup.confirm` 并返回当前验收视图。不会创建实例或执行交付。
+
+### 首次配置的可选服务与版本
+
+均需交互式平台管理员会话，仅在启用内网向导的安装提供。响应不包含凭据原文。
+
+| 方法与路由 | 含义 |
+| --- | --- |
+| POST `/api/v1/setup/worker` | authorize 授权或 revoke 撤销，id 检查当前授权。仅返回有效期与状态 |
+| POST `/api/v1/setup/pull` | revision 保护的 connect、refresh、remove。仅 connect 提交只读 token。错误响应省略底层细节 |
+| GET、POST `/api/v1/setup/releases` | 读取当前版本、此前已读版本和阅读状态。POST 仅接受当前 version |
+| POST `/api/v1/private-access/access` | 同时设置 Web 来源、MCP 来源和模式，要求当前入口、revision 和 profile 匹配 |
+| POST `/api/v1/private-access/disable-https` | 仅已确认的 HTTPS 入口可恢复 LAN，重新禁用 MCP |
+
+配置来源未绑定不影响首次确认。启用后仍需核对来源版本。访问、拉取和节点状态变化均会重新核对。
 
 ### POST /api/v1/auth/login
 - **描述**: 用户登录

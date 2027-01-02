@@ -115,10 +115,10 @@ def release(source, directory, version):
     return {entry["role"]: entry["sha256"] for entry in artifacts}
 
 
-def reserve_ports():
-    # Reserve all three simultaneously to avoid allocating the same port twice.
+def reserve_ports(count=3):
+    # Reserve all ports simultaneously to avoid allocating the same port twice.
     with ExitStack() as stack:
-        endpoints = [stack.enter_context(socket.socket()) for _ in range(3)]
+        endpoints = [stack.enter_context(socket.socket()) for _ in range(count)]
         for endpoint in endpoints:
             endpoint.bind((LOOPBACK, 0))
         return [s.getsockname()[1] for s in endpoints]
@@ -197,6 +197,7 @@ class Lifecycle:
         self.db = self.cp / "data/jianmanager.db"
         self.manifest = self.root / "install.json"
         self.secrets = []
+        self.installers = {}
         self.created = False
         self.auth = self.node = ""
         self.env = {k: v for k, v in os.environ.items() if not k.startswith("JIANMANAGER_")}
@@ -257,9 +258,14 @@ class Lifecycle:
         return levels.get(path, "child") + "/" + match[1]
 
     def jm(self, *args, stdin="", refusal=""):
-        tool = self.sources[self.first] if args[0] == "install" else self.root
+        tool = (self.sources[self.first] if args[0] == "install" else self.root) / "jmctl.exe"
+        if self.installers:
+            if args[0] == "install" or args[:2] == ("worker", "repair"):
+                tool = self.installers[self.first]
+            elif args[0] in ("check-update", "upgrade", "rollback"):
+                tool = self.installers[self.second]
         target = ["--name", "default"] if args[0] == "worker" else []
-        result = run(tool / "jmctl.exe", *args, "--dir", self.root, *target, "--json",
+        result = run(tool, *args, "--dir", self.root, *target, "--json",
                      stdin=stdin, timeout=360, env=self.env)
         check(not any(s in result.stdout + result.stderr for s in self.secrets if s),
               "credential in jmctl output")
@@ -411,6 +417,54 @@ class Lifecycle:
         check(pending["installPhase"] == "pending-enrollment" and not pending["autoStart"],
               "worker awaits enrollment")
         print("PASS file install, ACL rejection, SCM registration and recovery policy", flush=True)
+
+    def guided(self, installers):
+        """Validate both signed-off CI builds before running an installer against SCM."""
+        for version, tool in zip((self.first, self.second), installers):
+            check(tool.is_file() and not tool.is_symlink(), "portable installer file")
+            probe = run(tool, "--contents", "--json", timeout=120)
+            check(probe.returncode == 0, "portable installer self-check")
+            manifest = json.loads(probe.stdout)
+            check(manifest["version"] == version and manifest["os"] == "windows"
+                  and manifest["arch"] == "amd64", "portable version and target")
+            artifacts = {a["role"]: a for a in manifest["artifacts"]}
+            check(set(artifacts) == set(ROLES) | {"victoria-logs"}, "portable components")
+            check(all(artifacts[r]["sha256"] == self.hashes[version][r] for r in ROLES),
+                  "bundled components match verified fixture")
+            self.installers[version] = tool
+        print("PASS Windows portable executables and component manifests", flush=True)
+        check(not self.root.exists() and all(self.state(k) is None for k in SERVICES), "fresh guided deployment")
+        self.http, self.grpc, self.ws, log_port = reserve_ports(4)
+        self.created = True
+        self.jm("install", "all", "--scope", "system", "--guided", "--apply", "--log-port", log_port,
+                "--http-port", self.http, "--grpc-port", self.grpc, "--ws-port", self.ws)
+        check(self.api("/setup/status") == {"guided": True, "setupRequired": True}, "guided welcome")
+        self.stopped("worker")
+        self.user, self.password = "qa_" + secrets.token_hex(5), self.new_password()
+        self.auth = self.api("/setup", {"username": self.user, "password": self.password})["accessToken"]
+        self.secrets.append(self.auth)
+        view = self.api("/setup/guide")
+        check(view["managed"] and view["platform"] == "windows" and view["secure"], "Windows guided TLS")
+        metadata = self.api("/setup/worker", {"action": "authorize"})
+        check(set(metadata) == {"expiresAt", "pending"} and metadata["pending"], "private handoff")
+        self.jm("worker", "enroll", "--local")
+        wait_until(lambda: bool(self.api("/setup/guide")["digest"]), "guided verification", timeout=90)
+        view = self.api("/setup/guide")
+        check(view["online"] and view["fresh"] and view["logging"], "worker and log store")
+        check(self.api("/setup/confirm", {"confirm": True, "digest": view["digest"]})["accepted"],
+              "guided confirmation")
+        self.node = self.api("/nodes")[0]["uuid"]
+        self.stable = {path: digest(path) for path in (
+            self.identity, self.identity.parent / "node-binding.json",
+            self.identity.parent / "log-store.zip", self.cp / "data/etc/jmctl-jwt.key",
+            self.cp / "data/etc/local.crt", self.cp / "data/etc/local.key",
+            self.cp / "control-plane.yml", self.worker / "worker.yml",
+        )}
+        self.healthy(self.first)
+        self.switch()
+        self.recover()
+        self.uninstall()
+        print("PASS guided SCM, private enrollment, log store, upgrade, rollback and restore", flush=True)
 
     def new_password(self):
         value = secrets.token_urlsafe(26) + "!4Aa"
@@ -565,7 +619,7 @@ class Lifecycle:
         print("PASS SCM recovered panel crash, worker reconnected without restart", flush=True)
 
     def switch(self):
-        source = ("--source", self.sources[self.second])
+        source = () if self.installers else ("--source", self.sources[self.second])
         check(self.jm("check-update", *source)["updateAvailable"], "offline upgrade available")
         for verb, version, options in (("upgrade", self.second, source), ("rollback", self.first, ())):
             before = digest(self.manifest)
@@ -636,7 +690,8 @@ class Lifecycle:
         self.restore_missing_config(source)
         emergency = self.worker / "versions" / self.first / "bin/jmctl.exe"
         emergency.unlink()
-        report = self.jm("worker", "repair", "--source", self.sources[self.first])
+        source = () if self.installers else ("--source", self.sources[self.first])
+        report = self.jm("worker", "repair", *source)
         check(any(c["changed"] for c in report["components"])
               and digest(emergency) == self.hashes[self.first]["jmctl"], "same-version repair")
         for key in SERVICES:
@@ -701,6 +756,7 @@ def main():
     parser.add_argument("--upgrade-source", type=Path, required=True)
     parser.add_argument("--version", default="1.2.3")
     parser.add_argument("--upgrade-version", default="1.2.4")
+    parser.add_argument("--portable-installers", nargs=2, type=Path)
     args = parser.parse_args()
     check(os.name == "nt" and os.environ.get("GITHUB_ACTIONS") == "true"
           and ctypes.windll.shell32.IsUserAnAdmin(), "requires an elevated Windows Actions runner")
@@ -730,6 +786,17 @@ def main():
         finally:
             case.cleanup()
             remove = True
+        if args.portable_installers:
+            folder = base / "guided"
+            folder.mkdir()
+            guided = Lifecycle(folder, *versions)
+            guided.sources, guided.hashes = case.sources, case.hashes
+            remove = False
+            try:
+                guided.guided(args.portable_installers)
+            finally:
+                guided.cleanup()
+                remove = True
         # Use a second installation root and separate local discovery index.
         files = base / "files-only"
         files.mkdir()

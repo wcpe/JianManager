@@ -18,9 +18,9 @@ import (
 
 type controlFlags struct {
 	targetSelection
-	json, dryRun, preview, yes, stdin bool
-	accept                            string
-	expected                          *fleetObservation
+	json, dryRun, preview, yes, stdin, local bool
+	accept                                   string
+	expected                                 *fleetObservation
 }
 
 func runJmctlComponent(role string, args []string) error {
@@ -85,13 +85,14 @@ func runJmctlComponent(role string, args []string) error {
 		fs.BoolVar(&o.yes, "yes", false, "确认保留数据卸载")
 	}
 	if action == "enroll" {
+		fs.BoolVar(&o.local, "local", false, "读取本机面板的一次性授权")
 		fs.BoolVar(&o.stdin, "token-stdin", false, "从标准输入读取一次性凭据")
 	}
 	if role == "worker" && (action == "stop" || action == "restart" || action == "uninstall") {
 		fs.BoolVar(&o.preview, "preview", false, "只读检查")
 		bindTargetValue(fs, "accept-impact", "确认影响", &o.accept)
 	}
-	if err := fs.Parse(args); err != nil || fs.NArg() != 0 || o.preview && o.accept != "" {
+	if err := fs.Parse(args); err != nil || fs.NArg() != 0 || o.preview && o.accept != "" || o.local && o.stdin {
 		return fmt.Errorf("%w: 请核对 %s 选项", errUsage, action)
 	}
 	t, err := o.resolve(role)
@@ -174,6 +175,15 @@ func panelURL(cfg installCPConfig) (string, error) {
 	host := cfg.Server.Host
 	if host == "" || host == "0.0.0.0" || host == "::" {
 		host = "127.0.0.1"
+	}
+	if cfg.FirstRun != nil && cfg.Server.Deployment == "production" && cfg.Server.Port > 0 && cfg.Server.Port <= 65535 {
+		ip := net.ParseIP(host)
+		if ip != nil && ip.To4() != nil && ip.IsPrivate() {
+			if a := net.ParseIP(cfg.FirstRun.Alias); a != nil && a.To4() != nil && a.IsGlobalUnicast() {
+				host = a.String()
+			}
+			return "http://" + net.JoinHostPort(host, fmt.Sprint(cfg.Server.Port)), nil
+		}
 	}
 	if (!net.ParseIP(host).IsLoopback() && host != "localhost") || cfg.Server.Port < 1 || cfg.Server.Port > 65535 {
 		return "", errors.New("无法确定本机面板地址，请核对服务监听配置")

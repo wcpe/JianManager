@@ -1,3 +1,4 @@
+import { ActionHint } from '@/components/views/console/ActionHint'
 import { useTranslation } from 'react-i18next'
 import { LogOut, UserRound, Bell, RefreshCw } from 'lucide-react'
 
@@ -13,6 +14,8 @@ import {
 import { ROLE_LABEL_KEY } from '@/lib/shared/roles'
 
 export interface AccountMenuProps {
+  deployment?: string
+  onInstall?: () => void
   /** 当前用户名（未加载传 null）。 */
   username: string | null
   /** 当前角色值（null 表示未知，不显示角色行）。 */
@@ -29,13 +32,13 @@ export interface AccountMenuProps {
  * 受控视图：账户态与退出动作由外壳从 auth store 读出后注入。
  * 角色文案复用包内 `roles` 的 `ROLE_LABEL_KEY`（与用户管理页同源，避免重复维护）。
  */
-export function AccountMenu({ username, role, onLogout, onRefresh, onPreferences }: AccountMenuProps) {
+export function AccountMenu({ onInstall, deployment, username, role, onLogout, onRefresh, onPreferences }: AccountMenuProps) {
   const { t } = useTranslation()
   const roleKey = role != null ? ROLE_LABEL_KEY[role] : undefined
 
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger asChild>
+      <ActionHint label={t('consoleUX.account')}><DropdownMenuTrigger asChild>
         {/*
           账户入口：图标 + 用户名组成的紧凑控件，没有按钮边框与底色，
           因此走 invisible + auto（不自带任何外壳），外观全部由下方 className 决定。
@@ -59,17 +62,19 @@ export function AccountMenu({ username, role, onLogout, onRefresh, onPreferences
               <UserRound className="size-3.5" />
             </AvatarFallback>
           </Avatar>
-          <span className="hidden max-w-32 truncate text-xs font-medium text-foreground sm:block">
+          <span className="hidden max-w-24 truncate text-xs font-medium text-foreground sm:block">
             {username ?? t('header.account')}
           </span>
         </Button>
-      </DropdownMenuTrigger>
+      </DropdownMenuTrigger></ActionHint>
       <DropdownMenuContent align="end" className="w-56">
         <div className="px-2 py-1.5">
           <p className="truncate text-sm font-medium">{username ?? '—'}</p>
+          {deployment && <p className="text-xs text-muted-foreground">{t(deployment==='production'?'consoleUX.prod':'consoleUX.dev')}</p>}
           {roleKey && <p className="text-xs text-muted-foreground">{t(roleKey)}</p>}
         </div>
         <DropdownMenuSeparator />
+        {onInstall&&<DropdownMenuItem onClick={onInstall}><RefreshCw/>{t('consoleUX.setup')}</DropdownMenuItem>}
         {onPreferences && <DropdownMenuItem onClick={onPreferences}><Bell />{t('inbox.prefs')}</DropdownMenuItem>}
         {onRefresh && <DropdownMenuItem onClick={onRefresh}><RefreshCw />{t('common.refresh')}</DropdownMenuItem>}
         <DropdownMenuItem variant="destructive" onClick={onLogout}>

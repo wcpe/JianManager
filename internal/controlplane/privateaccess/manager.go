@@ -54,6 +54,7 @@ type snapshot struct {
 	Root     string `json:"root"`
 }
 type Status struct {
+	LAN           *Profile     `json:"lan,omitempty"`
 	Ready         bool         `json:"ready"`
 	Development   bool         `json:"development"`
 	Revision      uint64       `json:"revision"`
@@ -122,15 +123,24 @@ func allowedNet(p netip.Prefix) bool {
 	return false
 }
 func validate(p Profile, dev bool) ([]netip.Prefix, error) {
+	return validateListener(p, dev, false)
+}
+func validateListener(p Profile, dev, pinned bool) ([]netip.Prefix, error) {
 	if !p.Policy.valid() {
 		return nil, ErrInvalid
 	}
 	a, e := netip.ParseAddr(p.Address)
-	if e != nil || a.Zone() != "" || a.Is4In6() || (!a.IsPrivate() && !a.IsLoopback()) || a.String() != p.Address || p.Port < 1 || p.Port > 65535 || len(p.Sources) == 0 || len(p.Sources) > 32 {
+	if e != nil || a.Zone() != "" || a.Is4In6() || (!a.IsPrivate() && !a.IsLoopback() && !pinned) || a.String() != p.Address || p.Port < 1 || p.Port > 65535 || len(p.Sources) == 0 || len(p.Sources) > 32 {
 		return nil, ErrInvalid
 	}
 	if p.MCP != Off && p.MCP != Summary && p.MCP != ReadOnly && (p.MCP != Controlled || dev) {
 		return nil, ErrInvalid
+	}
+	if p.Domain == p.Address && (a.IsPrivate() || pinned) && a.Is4() {
+		if _, err := networks(p.AgentSources); err != nil {
+			return nil, err
+		}
+		return networks(p.Sources)
 	}
 	labels := strings.Split(p.Domain, ".")
 	if len(labels) < 2 || len(p.Domain) > 253 || len(labels[len(labels)-1]) < 2 || net.ParseIP(p.Domain) != nil {
@@ -179,10 +189,20 @@ type privateListener struct {
 func (l *privateListener) release() {
 	_ = l.socket.Close()
 	// Draining established connections must never hold the manager lock.
-	go l.server.Close()
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := l.server.Shutdown(ctx); err != nil {
+			_ = l.server.Close()
+		}
+	}()
 }
 
 type Manager struct {
+	alias   netip.Addr
+	lanAddr netip.AddrPort
+	ceiling []netip.Prefix
+	lan     atomic.Pointer[route]
 	// Changes to listeners and durable profiles are serialized. No lock is held
 	// while serving requests. Closing old listeners happens after publishing.
 	mu                 sync.Mutex
@@ -208,7 +228,7 @@ func New(dir string, dev, ready bool) *Manager {
 	return m
 }
 func (m *Manager) MCPMode() string {
-	r := m.live.Load().active
+	r := m.activeRoute()
 	if r == nil {
 		return ""
 	}
@@ -284,7 +304,13 @@ func (m *Manager) Start(ctx context.Context, web http.Handler) error {
 }
 
 func (m *Manager) prepare(p Profile) (*route, error) {
-	nets, e := validate(p, m.dev)
+	if !m.inside(p) || m.lanAddr.IsValid() && int(m.lanAddr.Port()) == p.Port {
+		return nil, ErrUnsafe
+	}
+	if p.Domain == p.Address && !m.lanAddr.IsValid() {
+		return nil, ErrInvalid
+	}
+	nets, e := validateListener(p, m.dev, m.pinnedAddress(p.Address))
 	if e != nil {
 		return nil, e
 	}
@@ -328,7 +354,7 @@ func (m *Manager) prepare(p Profile) (*route, error) {
 func remoteIP(peer string) netip.Addr { a, _ := netip.ParseAddrPort(peer); return a.Addr().Unmap() }
 func (v *routes) find(addr, domain string) *route {
 	for _, r := range []*route{v.trial, v.active} {
-		if r != nil && r.profile.addr() == addr && r.profile.Domain == domain {
+		if r != nil && r.profile.addr() == addr && (r.profile.Domain == domain || domain == "" && r.profile.Address == r.profile.Domain) {
 			return r
 		}
 	}
@@ -370,7 +396,7 @@ func (m *Manager) serve(addr string, w http.ResponseWriter, req *http.Request) {
 	if trial {
 		// Only login and confirmation are available before explicit acceptance.
 		p := req.URL.Path
-		shell := req.Method == http.MethodGet && (p == "/" || strings.HasPrefix(p, "/assets/") || p == "/favicon.ico" || p == "/login" || p == "/mcp-activity" || p == "/mcp")
+		shell := req.Method == http.MethodGet && (p == "/" || strings.HasPrefix(p, "/assets/") || p == "/favicon.ico" || p == "/setup" || p == "/login" || p == "/mcp-activity" || p == "/mcp")
 		if !shell && !trialAllowed(req.Method, p) {
 			w.WriteHeader(403)
 			return
@@ -387,7 +413,7 @@ func trialAllowed(method, path string) bool {
 }
 func (m *Manager) TrustedAgentRequest(req *http.Request) bool {
 	r, _ := req.Context().Value(sessionKey{}).(*route)
-	return r != nil && m.live.Load().active == r && r.permitsAgent(remoteIP(req.RemoteAddr))
+	return r != nil && m.activeRoute() == r && r.permitsAgent(remoteIP(req.RemoteAddr))
 }
 
 // ObserveTransport closes the previous SSE streams when a policy is replaced.
@@ -409,7 +435,7 @@ func (m *Manager) Status(ctx context.Context, actor uint) Status {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	v := m.live.Load()
-	s := Status{Ready: m.ready && !m.closed, Development: m.dev, Revision: m.rev, Active: v.active.view(), Pending: v.trial.view(), RenewalFailed: m.failed}
+	s := Status{LAN: m.LANStatus(), Ready: m.ready && !m.closed, Development: m.dev, Revision: m.rev, Active: v.active.view(), Pending: v.trial.view(), RenewalFailed: m.failed}
 	if m.ca != nil {
 		exp := m.ca.cert.NotAfter
 		s.Fingerprint = fingerprint(m.ca.cert.Raw)
@@ -442,10 +468,10 @@ func (m *Manager) Stage(actor uint, revision uint64, p Profile) error {
 		return ErrConflict
 	}
 	p.Policy = DataPolicy{}
-	if old.active != nil {
-		p.Policy = old.active.profile.Policy
+	if current := m.activeRoute(); current != nil {
+		p.Policy = current.profile.Policy.clone()
 	}
-	if p.MCP == Controlled {
+	if p.MCP == Controlled || m.lan.Load() != nil && p.MCP != Off && p.MCP != m.MCPMode() {
 		return ErrInvalid
 	}
 	if old.active != nil && old.active.profile.addr() == p.addr() && old.active.profile.Domain == p.Domain {
@@ -520,12 +546,15 @@ func (m *Manager) Change(ctx context.Context, actor uint, revision uint64, actio
 		}
 		m.cancelLocked(v)
 	case "mode":
+		if m.lan.Load() != nil && ctx.Value(sessionKey{}) != v.active {
+			return ErrUnsafe
+		}
 		if v.active == nil || v.trial != nil && mode != Off {
 			return ErrConflict
 		}
 		next := *v.active
 		next.profile.MCP = mode
-		if _, e := validate(next.profile, m.dev); e != nil {
+		if _, e := validateListener(next.profile, m.dev, m.pinnedAddress(next.profile.Address)); e != nil {
 			return e
 		}
 		if e := m.save(&next); e != nil {
@@ -588,6 +617,10 @@ func (m *Manager) Close() {
 // When private management is active it must not function as a proxy backend.
 func (m *Manager) Bootstrap(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if m.lan.Load() != nil {
+			m.lanHTTP(next, w, r)
+			return
+		}
 		if m.ready {
 			host := r.Host
 			if h, _, e := net.SplitHostPort(host); e == nil {
@@ -619,7 +652,10 @@ func (m *Manager) UpdateSources(req *http.Request, actor uint, rev uint64, p Pro
 	next.profile.Sources = slices.Clone(p.Sources)
 	next.profile.AgentSources = slices.Clone(p.AgentSources)
 	var err error
-	next.network, err = validate(next.profile, m.dev)
+	if !m.inside(next.profile) {
+		return ErrUnsafe
+	}
+	next.network, err = validateListener(next.profile, m.dev, m.pinnedAddress(next.profile.Address))
 	if err != nil {
 		return err
 	}

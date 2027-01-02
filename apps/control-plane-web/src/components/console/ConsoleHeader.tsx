@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useNavigate } from 'react-router'
 import { useQueryClient } from '@tanstack/react-query'
@@ -14,7 +14,10 @@ import { useInbox, type InboxPage } from '@/api/inbox'
 import { InboxTools } from '@/components/views/notifications/Inbox'
 import { Popover, PopoverContent, PopoverTrigger } from '@jianmanager/ui/components/popover'
 import { Button } from '@jianmanager/ui/components/button'
-import { Activity } from 'lucide-react'
+import ReleaseNotice from './ReleaseNotice'
+import { ActionHint } from '@/components/views/console/ActionHint'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@jianmanager/ui/components/dropdown-menu'
+import { Activity, LayoutGrid, Check, ChevronDown } from 'lucide-react'
 import { TopNav } from '@jianmanager/ui/components/nav'
 import { Badge } from '@jianmanager/ui/components/badge'
 import { ClusterBadges, STAT_POPOVER_MAX_ROWS } from '@/components/views/console/ClusterBadges'
@@ -38,10 +41,35 @@ function useInstancePlayers(instanceId: number, enabled: boolean) {
 export default function ConsoleHeader() {
   const { t } = useTranslation()
   const { workspaces, activeKey, goToWorkspace } = useWorkspaceNavigation()
+  const header = useRef<HTMLElement>(null)
+  useLayoutEffect(() => {
+    const bar = header.current
+    if (!bar || typeof ResizeObserver === 'undefined') return
+    const area = (slot:string) => bar.querySelector<HTMLElement>('[data-slot="'+slot+'"]')
+    const tabs = area('top-nav-workspaces')
+    const brand = area('top-nav-brand')
+    const tools = area('console-tool-row')
+    if (!tabs || !brand || !tools) return
+    // Measure the actual content, including translated titles and the resized sidebar.
+    // Collapsed tabs keep their intrinsic width for the next measurement.
+    const measure = () => {
+      const space = bar.clientWidth - brand.offsetWidth - tools.offsetWidth
+      // The collapsed row has no horizontal padding, so reserve the same
+      // budget at either side of a resize threshold to avoid oscillation.
+      const inline = space >= tabs.scrollWidth + (bar.dataset.navMode==='switch'?105:85)
+      bar.dataset.navMode = inline ? 'inline' : 'switch'
+      bar.dataset.searchMode = space >= (inline ? tabs.scrollWidth : 172) + 258 ? 'full' : 'icon'
+    }
+    const watch = new ResizeObserver(measure)
+    for (const el of [bar, brand, tools,...Array.from(tabs.children)]) watch.observe(el)
+    measure()
+    return () => watch.disconnect()
+  }, [workspaces, t])
   const requestMobileNav = useConsoleStore((s) => s.requestMobileNav)
 
   return (
     <TopNav
+      ref={header}
       // `data-slot` 覆盖 ui 包 TopNav 自己的 `top-nav`：外壳的 CSS 与测试都按 `console-header` 取它。
       data-slot="console-header"
       // `flex-none` 覆盖 TopNav 的 `flex-1`（tailwind-merge 后者胜）：外壳是纵向 flex，
@@ -59,7 +87,25 @@ export default function ConsoleHeader() {
         active: workspace.key === activeKey,
       }))}
       onWorkspaceChange={goToWorkspace}
-      actions={<HeaderTools />}
+      actions={<>
+        <div data-slot="workspace-switch">
+          <DropdownMenu>
+            <ActionHint label={t('consoleUX.switch')}>
+              <DropdownMenuTrigger asChild>
+                <Button variant="outline" size="sm" aria-label={t('consoleUX.switch')} className="max-w-full gap-2 px-2">
+                  <LayoutGrid/><span className="truncate">{workspaces.map(w=>w.key===activeKey?t(w.labelKey):null)}</span><ChevronDown/>
+                </Button>
+              </DropdownMenuTrigger>
+            </ActionHint>
+            <DropdownMenuContent align="start" className="w-56">
+              {workspaces.map(({key,labelKey,icon:Icon})=><DropdownMenuItem key={key} onSelect={()=>goToWorkspace(key)}>
+                <Icon/>{t(labelKey)}{key===activeKey&&<Check className="ml-auto text-primary"/>}
+              </DropdownMenuItem>)}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </div>
+        <HeaderTools/>
+      </>}
     />
   )
 }
@@ -128,12 +174,12 @@ function Health({ summary }: { summary?: InboxPage }) {
   const label = summary?.incidents ? t('inbox.incidents', { count: summary.incidents })
     : summary?.healthKnown ? t('inbox.normal') : t('inbox.unknown')
   return <Popover>
-    <PopoverTrigger asChild>
+    <ActionHint label={t('inbox.health')+' · '+label}><PopoverTrigger asChild>
       <Button size="sm" variant="ghost" className="gap-1.5 px-2 text-xs font-normal" aria-label={t('inbox.health') + ' · ' + label}>
         <Activity className={!summary?.healthKnown ? 'text-muted-foreground' : summary.incidents ? 'text-warning-ink' : 'text-success-ink'} />
         <span className="hidden xl:inline">{label}</span>
       </Button>
-    </PopoverTrigger>
+    </PopoverTrigger></ActionHint>
     <PopoverContent align="end" className="w-64 space-y-3">
       <div className="flex items-center justify-between text-sm"><strong>{t('inbox.health')}</strong><span className="text-xs text-muted-foreground">{label}</span></div>
       <ClusterDetails />
@@ -157,14 +203,11 @@ function HeaderTools() {
   return (
     <>
       <SearchBox />
-      <div className="flex items-center gap-0.5 sm:gap-1">
+      <div data-slot="console-tool-row" className="flex shrink-0 items-center gap-0.5 sm:gap-1">
         {/* 开发模式常显警示（server.dev_mode）：MCP 审批豁免、探针门禁放开的服务器上，
             操作不经审批直接生效——必须让使用者一眼知道自己处在这种形态里，
             否则「我在 dev 上试出来的流程」会被误当成生产行为。
             琥珀色实底 + 脉冲圆点，刻意区别于状态 chip 的弱底样式：这是警告不是状态。 */}
-        {systemInfo?.deployment && <Badge className={systemInfo.deployment === 'production' ? 'bg-danger-weak text-danger-ink' : 'bg-muted text-foreground'}>
-          {t('guide.' + systemInfo.deployment)}
-        </Badge>}
         {systemInfo?.devMode ? (
           <Badge
             data-slot="dev-mode-badge"
@@ -180,10 +223,11 @@ function HeaderTools() {
         ) : null}
         {/* 助手入口（§5.4「点击顶栏入口打开/聚焦浮窗」）：
             只切 store 里的开关，浮窗本体挂在壳层，故此处不持有开合状态。 */}
+        {role===10&&systemInfo?.deployment==='production'&&<ReleaseNotice/>}
         <AssistantDockTrigger onOpen={() => setAssistantDockOpen(true)} />
         <Health summary={summary} />
         <InboxTools summary={summary} />
-        <AccountMenu username={username} role={role} onLogout={logout} onRefresh={() => void client.invalidateQueries()} onPreferences={() => navigate('/notifications?settings=1')} />
+        <AccountMenu onInstall={role===10&&systemInfo?.deployment==='production'?()=>navigate('/setup'):undefined} deployment={systemInfo?.deployment} username={username} role={role} onLogout={logout} onRefresh={() => void client.invalidateQueries()} onPreferences={() => navigate('/notifications?settings=1')} />
       </div>
     </>
   )

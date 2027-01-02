@@ -59,6 +59,7 @@ func parseInstallCLIArgs(args []string) (installCLIArgs, error) {
 	fs.IntVar(&out.options.HTTPPort, "http-port", 0, "http-port")
 	bindTargetValue(fs, "grpc-bind", "gRPC 监听 IP", &out.options.GRPCBind)
 	fs.IntVar(&out.options.GRPCPort, "grpc-port", 0, "grpc-port")
+	guided := bindGuidedFlags(fs)
 	scope := fs.String("scope", "", "服务范围")
 	if err := fs.Parse(args); err != nil {
 		return out, err
@@ -125,6 +126,9 @@ func parseInstallCLIArgs(args []string) (installCLIArgs, error) {
 		}
 	}
 	out.options.TLS = out.tls
+	if err := guided.apply(&out); err != nil {
+		return out, err
+	}
 	return out, nil
 }
 
@@ -156,6 +160,11 @@ func runJmctlInstall(args []string) error {
 	}
 	if m == nil && o.options.Scope == "" {
 		o.options.Scope = defaultServiceScope()
+	}
+	if o.options.Guided != nil && m == nil {
+		if err = checkGuidedPorts(o.options); err != nil {
+			return err
+		}
 	}
 	if m != nil && m.PendingUpgrade != nil {
 		return fmt.Errorf("%w: 升级未完成，请先核对版本和服务", errRefused)
@@ -257,6 +266,7 @@ func applyInstallation(root string, mode InstallMode, worker string) (string, []
 	var nextArgs []string
 	ctx := context.Background()
 	var next []string
+	var guided *localFirstRun
 	for _, role := range []string{"control-plane", "worker"} {
 		if role == "control-plane" && mode == InstallWorker || role == "worker" && mode == InstallCP {
 			continue
@@ -280,9 +290,21 @@ func applyInstallation(root string, mode InstallMode, worker string) (string, []
 			if err != nil {
 				return "", nil, err
 			}
+			var cp installCPConfig
+			if err := readInstallConfig(root, t.Component, &cp); err != nil {
+				return "", nil, err
+			}
+			guided = cp.FirstRun
+			if guided != nil {
+				addr += "/setup"
+			}
 			next = append(next, "面板 "+addr+"，请在浏览器完成管理员初始化或登录")
 		} else if t.Component.InstallPhase == "pending-enrollment" {
 			msg, args := enrollmentInstruction(root, name)
+			if guided != nil && guided.Worker == name {
+				msg = "在网页授权本机节点后，进入安装目录运行 " + localCLI() + " worker enroll --local --name " + name
+				args = append(args, "--local")
+			}
 			next, nextArgs = append(next, msg), args
 		} else {
 			next = append(next, "已保留原有节点身份，可用 worker status 核对连接状态")

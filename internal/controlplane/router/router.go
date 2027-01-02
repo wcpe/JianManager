@@ -22,6 +22,7 @@ import (
 
 // Services 聚合所有服务依赖。
 type Services struct {
+	SetupLAN      *LANSetup
 	PrivateAccess *privateaccess.Manager
 	Auth          *service.AuthService
 	User          *service.UserService
@@ -364,6 +365,7 @@ func setupWithAccessLog(svcs *Services, jwtSecret string, access gin.LoggerConfi
 	authHandler.RegisterRoutes(api)
 
 	setupHandler := NewSetupHandler(svcs.Auth)
+	setupHandler.guided = svcs.SetupLAN != nil
 	setupHandler.RegisterRoutes(api)
 
 	// 服务器公开信息（/system/info）：开发模式徽标的数据源，登录前也可读。
@@ -428,6 +430,7 @@ func setupWithAccessLog(svcs *Services, jwtSecret string, access gin.LoggerConfi
 	}))
 	// 加载授权上下文（用户角色 + 组成员关系 + 权限树节点），供后续权限判断使用
 	protected.Use(middleware.LoadAccess(svcs.Authz))
+	registerSetupGuide(protected, svcs)
 	if svcs.TestLeases != nil {
 		registerTestLeaseAdmin(protected, svcs.TestLeases)
 	}
