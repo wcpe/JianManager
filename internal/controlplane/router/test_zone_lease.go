@@ -42,6 +42,9 @@ func (h *AgentOpsHandler) testLease(c *gin.Context) {
 			return
 		}
 		in.Key = c.GetHeader(leaseHeader)
+		if op == "acquire" || op == "recover" {
+			in.RecoveryKey = c.GetHeader(service.TestLeaseRecoveryHeader)
+		}
 	} else {
 		in.NamespaceWide = c.Query("namespaceWide") == "true"
 	}

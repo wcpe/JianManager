@@ -8,10 +8,13 @@ import (
 	"github.com/wcpe/JianManager/internal/controlplane/service"
 )
 
+type leaseRecoveryContextKey struct{}
+
 func init() {
 	for _, spec := range []struct{ action, description string }{
-		{service.AgentActionTestLeaseStatus, "按实例查看测试区占用，不返回凭证。"},
-		{service.AgentActionTestLeaseAcquire, "申请测试区独占租约。保管仅返回一次的 leaseKey，不要写入日志、聊天或仓库。"},
+		{service.AgentActionTestLeaseStatus, "查看测试区占用、预计剩余秒数和管理员回收入口，不返回凭证。"},
+		{service.AgentActionTestLeaseAcquire, "申请测试区独占租约。可由任务私有客户端通过 X-JM-Test-Lease-Recovery 请求头绑定一次性恢复凭证。保管仅返回一次的 leaseKey，不要写入日志、聊天或仓库。"},
+		{service.AgentActionTestLeaseRecover, "按原实例、范围和 leaseId 恢复一次。客户端须注入申请时的任务私有请求头，禁止在聊天或参数中提供凭证。成功后旧编号和密钥失效，不延长到期时间。无法证明归属时查 test_lease_status 等待或请管理员回收。"},
 		{service.AgentActionTestLeaseRenew, "在到期前续租。使用最初的实例和范围。"},
 		{service.AgentActionTestLeaseRelease, "结束测试后立即释放租约。使用最初的实例和范围。"},
 	} {
@@ -19,6 +22,10 @@ func init() {
 		required := []string{"id"}
 		if spec.action == service.AgentActionTestLeaseAcquire || spec.action == service.AgentActionTestLeaseRenew {
 			props["ttlSeconds"] = map[string]any{"type": "integer", "minimum": 60, "maximum": 7200, "default": 1800}
+		}
+		if spec.action == service.AgentActionTestLeaseRecover {
+			props["leaseId"] = map[string]any{"type": "string", "format": "uuid", "description": "原租约公开编号"}
+			required = append(required, "leaseId")
 		}
 		if spec.action == service.AgentActionTestLeaseRelease || spec.action == service.AgentActionTestLeaseRenew {
 			props["leaseKey"] = leaseKeyProp()
@@ -54,6 +61,9 @@ func execTestLease(ctx context.Context, deps ToolDeps, p *service.AgentPrincipal
 		return toolErr("TEST_LEASE_INVALID_INPUT")
 	}
 	in := service.TestLeaseInput{ID: id}
+	if op == "acquire" || op == "recover" {
+		in.RecoveryKey, _ = ctx.Value(leaseRecoveryContextKey{}).(string)
+	}
 	for k, value := range args {
 		switch k {
 		case "id":
@@ -69,6 +79,11 @@ func execTestLease(ctx context.Context, deps ToolDeps, p *service.AgentPrincipal
 				return toolErr("TEST_LEASE_INVALID_INPUT")
 			}
 			in.TTLSeconds = int(ttl)
+		case "leaseId":
+			if op != "recover" {
+				return toolErr("TEST_LEASE_INVALID_INPUT")
+			}
+			in.LeaseID, _ = value.(string)
 		case "leaseKey":
 			if op != "renew" && op != "release" {
 				return toolErr("TEST_LEASE_INVALID_INPUT")

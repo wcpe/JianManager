@@ -56,6 +56,7 @@ const (
 	AgentActionSystemOverview       = "agent.system_overview"
 	AgentActionTestLeaseStatus      = "agent.test_lease_status"
 	AgentActionTestLeaseAcquire     = "agent.test_lease_acquire"
+	AgentActionTestLeaseRecover     = "agent.test_lease_recover"
 	AgentActionTestLeaseRenew       = "agent.test_lease_renew"
 	AgentActionTestLeaseRelease     = "agent.test_lease_release"
 	AgentActionInstanceStart        = "agent.instance_start"

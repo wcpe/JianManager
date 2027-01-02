@@ -460,6 +460,10 @@ func (h *Handler) handleToolsCall(c *gin.Context, ctx context.Context, p *servic
 	if h.deps.PrivateAccess != nil {
 		mode = h.deps.PrivateAccess.MCPMode()
 	}
+	if params.Name == "test_lease_acquire" || params.Name == "test_lease_recover" {
+		c.Header("Cache-Control", "no-store")
+		ctx = context.WithValue(ctx, leaseRecoveryContextKey{}, c.GetHeader(service.TestLeaseRecoveryHeader))
+	}
 	result := CallTool(ctx, h.deps, p, params.Name, params.Arguments)
 	if m := h.deps.PrivateAccess; m != nil && (restricted != m.SummaryOnly() || mode != m.MCPMode() || m.Paused(p.ActAsUserID, p.TokenID)) {
 		result = toolErr("PRIVATE_POLICY_DENIED")
