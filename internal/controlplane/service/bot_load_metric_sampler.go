@@ -68,7 +68,7 @@ func (p grpcBotLoadTargetResourceProvider) GetTargetProcessResource(ctx context.
 	}
 	resourceCtx, cancel := context.WithTimeout(ctx, botLoadCapacityNodeTimeout)
 	defer cancel()
-	response, err := client.Worker.GetInstanceResourceSnapshot(resourceCtx, &workerpb.GetInstanceResourceSnapshotRequest{InstanceUuid: instanceUUID})
+	response, err := client.Worker.GetInstanceResourceSnapshot(resourceCtx, &workerpb.GetInstanceResourceSnapshotRequest{InstanceUuid: instanceUUID, OmitWorkDir: true})
 	if err != nil || response == nil {
 		if err != nil {
 			return BotLoadTargetProcessResource{}, err

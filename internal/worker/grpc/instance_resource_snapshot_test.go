@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/wcpe/JianManager/internal/worker/process"
+	"github.com/wcpe/JianManager/proto/workerpb"
 )
 
 // TestResourceSnapshotContexts_DiskBudgetNotTruncatedByProcessBudget N-5：磁盘统计的 10s 预算
@@ -106,4 +107,18 @@ func TestSnapshotInstanceProcessTree_RootHandleFailureKeepsDiskSample(t *testing
 	require.True(t, resp.WorkDirAvailable, "磁盘维度必须照常可用")
 	require.Equal(t, int64(1234), resp.WorkDirBytes)
 	require.NotEmpty(t, resp.UnavailableReason, "不可用原因必须留给调用方")
+}
+
+func TestLoadSamplerOptsOutOfDiskWalkWithoutChangingQuotaCall(t *testing.T) {
+	s, _, id := startMetricsRunningInstance(t)
+	req := &workerpb.GetInstanceResourceSnapshotRequest{InstanceUuid: id}
+	quota, err := s.GetInstanceResourceSnapshot(t.Context(), req)
+	require.NoError(t, err)
+	require.True(t, quota.WorkDirAvailable)
+	req.OmitWorkDir = true
+	sample, err := s.GetInstanceResourceSnapshot(t.Context(), req)
+	require.NoError(t, err)
+	require.False(t, sample.WorkDirAvailable)
+	require.True(t, sample.RssAvailable)
+	require.True(t, sample.UptimeAvailable)
 }
