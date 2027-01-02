@@ -11,3 +11,7 @@ func makeInstallPrivateDir(path string) error {
 func isInstallLink(info os.FileInfo) bool {
 	return info.Mode()&os.ModeSymlink != 0
 }
+
+func writeGuidedSecret(path string, raw []byte) error {
+	return writeNewServiceFile(path, raw, 0600)
+}

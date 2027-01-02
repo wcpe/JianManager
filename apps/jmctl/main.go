@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strings"
 
 	"github.com/wcpe/JianManager/internal/platform/cliupdate"
 	"github.com/wcpe/JianManager/internal/version"
@@ -18,6 +19,8 @@ func usage() {
 	fmt.Fprint(os.Stderr, `jmctl — JianManager 本机安装与管理
 
   jmctl                                   打开安装向导或管理菜单
+  jmctl-full --contents [--json]          核对离线包内的同平台组件
+  jmctl pack --file FILE --sha256 HEX [--dir DIR]  校验后启动本地包
   jmctl install [all|cp|worker] [--dir DIR] [--source DIR|--online] [--apply]
     默认安装到当前用户的数据目录。jmctl path 可查看默认路径。
     --scope system|user（Linux 非 root 默认为 user） --grpc-bind IP
@@ -25,6 +28,12 @@ func usage() {
     --grpc-tls --grpc-tls-cert-file FILE --grpc-tls-key-file FILE
     --grpc-tls-ca-file FILE --grpc-tls-server-name NAME --mcbot FILE
     --no-autostart --version VERSION --base-url URL
+    install --wizard 直接进入新用户安装向导，跳过已有服务发现
+    --guided 同机 Web 引导（Linux 和 Windows x86-64，默认仅本机，自动配置节点 TLS）
+      [--web-bind 私网IP --web-allow 来源CIDR[,CIDR] [--web-alias 本机IP]]
+      [--mirror-dir 本地裸仓库 --mirror-repo 组织/仓库] [--test-key-file 晋级公钥文件]
+      [--log-package 官方日志组件归档] [--log-port 日志端口]
+    网页授权后在安装目录执行 ./jmctl worker enroll --local [--name 节点名]
     未指定来源时，full 使用内嵌制品，轻量版在线取件。--apply 注册服务并启动面板。
   jmctl status|doctor [--dir DIR] [--name NAME] [--json]
   jmctl info|open|users|reset-password [--dir DIR]  本机面板信息与账户维护
@@ -44,7 +53,7 @@ func usage() {
     变更前核对 --dir DIR、--name NAME，apply --dry-run 只预览
   jmctl cp open [--dir DIR]
   jmctl worker list [--dir DIR]
-  jmctl worker enroll [--dir DIR] [--name NAME] [--token-stdin]
+  jmctl worker enroll [--dir DIR] [--name NAME] [--token-stdin | --local]
   jmctl worker fix-tls --dir DIR --name NAME --grpc-tls-ca-file FILE
     [--grpc-tls-server-name HOST] [--yes]  预览或修正尚未注册的同机节点 TLS 信任
   jmctl worker stop|restart [--preview --json] [--accept-impact FINGERPRINT]
@@ -88,12 +97,23 @@ func runCLI(args []string) int {
 		fmt.Println(version.Version)
 		return 0
 	}
+	if len(args) > 0 && args[0] == "--contents" {
+		if err := printContents(args[1:]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		return 0
+	}
 	if len(args) == 0 {
 		if !isInteractiveTerminal(os.Stdin) || !isInteractiveTerminal(os.Stdout) {
 			usage()
 			return 2
 		}
-		if err := runJmctlInteractive(); err != nil {
+		run := runJmctlInteractive
+		if hasEmbeddedSource() && (portableBuild || strings.HasSuffix(os.Args[0], ".pack")) {
+			run = func() error { return runPortable("") }
+		}
+		if err := run(); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			return 1
 		}
@@ -166,7 +186,12 @@ func runManagedCommand(sub string, args []string) error {
 		return runJmctlImpact(args)
 	case "bot":
 		return runJmctlBot(args)
+	case "pack":
+		return runPack(args)
 	case "install":
+		if len(args) == 1 && args[0] == "--wizard" {
+			return runInstallWizard()
+		}
 		return runJmctlInstall(args)
 	case "path":
 		return printInstallPath(args)

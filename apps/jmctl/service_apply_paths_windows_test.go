@@ -250,3 +250,21 @@ func TestSCMRestoreRegisteredBrokenWorkerConfig(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, b.verifyFiles(b.root, tgt))
 }
+
+func TestGuidedSCMSensitiveInputsAreChecked(t *testing.T) {
+	p := mockService(t, "windows").plan
+	etc := filepath.Join(p.WorkingDirectory, "data", "etc")
+	require.NoError(t, os.MkdirAll(filepath.Dir(etc), 0700))
+	require.NoError(t, makeInstallPrivateDir(etc))
+	for _, file := range []string{"jmctl-jwt.key", "local.crt", "local.key", "private-lan.json", "mirror-pull.json", "mirror-pull.key", "local-enroll.json"} {
+		target := filepath.Join(etc, file)
+		require.NoError(t, os.WriteFile(target, []byte("fixture"), 0600))
+		err := checkSCMPathsWithPolicy(p, servicePathPolicy{}, func(path string, ancestor bool) string {
+			if path == target {
+				return "acl-writer"
+			}
+			return ""
+		})
+		require.ErrorIs(t, err, ErrServicePermission)
+	}
+}

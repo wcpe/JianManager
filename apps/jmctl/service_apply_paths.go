@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/wcpe/JianManager/internal/platform/managedsvc"
 	"gopkg.in/yaml.v3"
 )
 
@@ -89,9 +90,9 @@ func (policy servicePathPolicy) checkServiceAssets(plan ServiceRegistrationPlan,
 	var names []string
 	switch plan.Role {
 	case "worker":
-		names = []string{"node-identity.json", "node-binding.json", "jmctl-enroll.token", "jmctl-enroll.token.inflight", "import-ca.pem"}
+		names = []string{"node-identity.json", "node-binding.json", "jmctl-enroll.token", "jmctl-enroll.token.inflight", "import-ca.pem", logArchiveName()}
 	case "control-plane":
-		names = []string{"jmctl-jwt.key", "installation.identity", "private-authority.pem", "private-listener.json", "ws-token-secret.key", "client-key-enc.key", "import-cert_file.pem", "import-key_file.pem"}
+		names = []string{"jmctl-jwt.key", "installation.identity", "private-authority.pem", "private-listener.json", "ws-token-secret.key", "client-key-enc.key", "import-cert_file.pem", "import-key_file.pem", "local.crt", "local.key", "private-lan.json", "mirror-pull.json", "mirror-pull.key", "local-enroll.json"}
 		for _, suffix := range []string{"", "-wal", "-shm", "-journal"} {
 			if err := check(filepath.Join(data, "jianmanager.db"+suffix), 0, true); err != nil {
 				return err
@@ -117,6 +118,15 @@ func (policy servicePathPolicy) checkServiceAssets(plan ServiceRegistrationPlan,
 		optional := name != "jmctl-jwt.key" || policy.includes(plan.InstallRoot, path)
 		if err := check(path, 0, optional); err != nil {
 			return err
+		}
+		if name == "local.key" || name == "mirror-pull.key" || name == "mirror-pull.json" || name == "local-enroll.json" {
+			info, statErr := os.Lstat(path)
+			if errors.Is(statErr, os.ErrNotExist) {
+				continue
+			}
+			if statErr != nil || !managedsvc.PrivateInput(path, info) {
+				return errors.New("同机安装私有材料的访问权限不符合要求")
+			}
 		}
 	}
 	if plan.Role == "worker" {

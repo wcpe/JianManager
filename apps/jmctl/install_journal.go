@@ -232,8 +232,18 @@ func (c *installChange) checkpoint(p *InstallPlan, phase string, files map[strin
 		}
 		manifest.PendingInstall = &pendingInstall{Added: len(c.add), Plan: digest, Files: files, Input: input}
 	}
+	if phase == "staging" && c.settings.bootstrap != nil {
+		if err := storeGuidedMaterial(p.Root, manifest.PendingInstall.Plan, c.settings.bootstrap); err != nil {
+			return err
+		}
+	}
 	if err := writeManifestFile(p.Root, &manifest, p.snapshot == nil); err != nil {
 		return err
+	}
+	if phase == "complete" && c.settings.bootstrap != nil && p.snapshot != nil && p.snapshot.PendingInstall != nil {
+		if err := removeGuidedMaterial(p.Root, p.snapshot.PendingInstall.Plan); err != nil {
+			return err
+		}
 	}
 	p.snapshot = &manifest
 	if phase == "staging" && p.Request.lease != nil {

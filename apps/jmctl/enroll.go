@@ -119,7 +119,12 @@ func enrollWorker(ctx context.Context, t componentTarget, o controlFlags) (any, 
 		if err := validateInstallWorkerBinding(t.Component, cfg); err != nil {
 			return nil, fmt.Errorf("%w: %v", errRefused, err)
 		}
-		data, err := enrollmentToken(o)
+		var data []byte
+		if o.local {
+			data, err = localWebToken(t, cfg)
+		} else {
+			data, err = enrollmentToken(o)
+		}
 		if err != nil {
 			return nil, err
 		}

@@ -22,7 +22,12 @@ func runJmctlInteractive() error {
 		usage()
 		return nil
 	}
-	ui := jmctlTUI{
+	ui := interactiveUI()
+	return ui.start()
+}
+
+func interactiveUI() jmctlTUI {
+	return jmctlTUI{
 		in: os.Stdin, out: os.Stdout, embedded: hasEmbeddedSource(),
 		discover:       discoverJmctlDeployments,
 		previewUpgrade: executeUpgrade,
@@ -39,10 +44,22 @@ func runJmctlInteractive() error {
 			}
 		},
 	}
-	return ui.start()
+}
+
+// Enter a new installation without scanning unrelated services on this host.
+func runInstallWizard() error {
+	if !isInteractiveTerminal(os.Stdin) || !isInteractiveTerminal(os.Stdout) {
+		return fmt.Errorf("%w: 交互安装需要终端，无人值守请使用 install --guided --apply", errUsage)
+	}
+	ui := interactiveUI()
+	ui.fresh = true
+	ui.install(nil, nil)
+	return ui.inputError()
 }
 
 type jmctlTUI struct {
+	packRoot       string
+	fresh          bool
 	in             io.Reader
 	out            io.Writer
 	embedded       bool
@@ -131,6 +148,9 @@ func (ui *jmctlTUI) execute(sub string, args ...string) bool {
 
 func (ui *jmctlTUI) report(err error) bool {
 	if err != nil {
+		if ui.fresh {
+			ui.err = errReported
+		}
 		if !errors.Is(err, errReported) {
 			fmt.Fprintf(ui.out, "\n%v\n", err)
 		}
@@ -338,6 +358,19 @@ func (ui *jmctlTUI) component(c jmctlDeploymentCandidate, component jmctlDiscove
 		}
 		target = append(target, "--user", user)
 	case "enroll":
+		if c.Manifest != nil {
+			if cp, ok := findManifestServiceComponent(c.Manifest, "control-plane", ""); ok {
+				var cfg installCPConfig
+				if readInstallConfig(c.Root, cp, &cfg) == nil && cfg.FirstRun != nil && cfg.FirstRun.Worker == component.NodeName {
+					fmt.Fprintln(ui.out, "请先在网页的首次配置中授权本机节点。接入时将自动读取该部署的一次性授权。")
+					if !ui.confirm("确认接入本机节点？") {
+						return
+					}
+					target = append(target, "--local")
+					break
+				}
+			}
+		}
 		fmt.Fprintln(ui.out, "在面板「节点 → 添加节点」签发一次性凭据。仅在隐藏输入提示出现后粘贴凭据，勿粘贴整条命令。")
 	case "list", "emergency":
 		if ui.execute(action, "--dir", c.Root, "--worker", component.NodeName) && action == "emergency" {
