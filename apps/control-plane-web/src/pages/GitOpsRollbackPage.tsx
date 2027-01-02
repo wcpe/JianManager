@@ -13,6 +13,8 @@ import { useAuthStore } from '@/stores/auth'
 import { usePermissionsStore } from '@/stores/permissions'
 import { useGitOpsDelivery, useGitOpsDeliveryTargets } from '@/api/gitOpsDeliveries'
 import { hasJar, readJarReceipt, validHistory } from '@/api/gitOpsJars'
+import { verified, verifiedTargets } from '@/api/gitOpsVerification'
+import { RuntimeValues } from '@/components/views/notifications/RuntimeValues'
 import { HistoryScope, JarRuntime, RestartConsent } from './gitops/JarRelease'
 import { newUUID } from '@/lib/shared/uuid'
 import { Field, WorkspaceDialog } from './gitops/WorkspaceUI'
@@ -190,7 +192,7 @@ function RollbackDetail({ id }: { id: number }) {
   const targets = useReleaseQuery<ReleaseList<RollbackTarget>>(`rollbacks/${id}/targets`, { page, pageSize: 20 })
   const row = detail.data
   const combined = !!row && hasJar(row)
-  const batchId = combined && canRead && row.state === 'succeeded' && row.deliveryId && row.id === id &&
+  const batchId = row && (combined || row.targetIds.length === 1) && canRead && row.state === 'succeeded' && row.deliveryId && row.id === id &&
     (!scope || scope === row.environment) && validHistory(row) ? row.deliveryId : null
   const delivery = useGitOpsDelivery(batchId)
   const delivered = useGitOpsDeliveryTargets(batchId)
@@ -224,11 +226,19 @@ function RollbackDetail({ id }: { id: number }) {
   const receipts = targets.isSuccess ? targets.data.items ?? [] : []
   const runtime = activation && receipts.length === 1 && receipts[0]?.instanceId === activation.targetId &&
     receipts[0].reason === 'activated' && receipts[0].state === 'succeeded' ? activation : undefined
+  const config = batch && !combined && batch.createdBy === row?.createdBy ? verified(batch) : undefined
+  const confirmed = config?.kind === 'runtime_verified' && batchId && delivered.isSuccess && !delivered.isPlaceholderData &&
+    delivered.data.total === 1 && verifiedTargets(batchId, config, delivered.data.items) &&
+    targets.isSuccess && !targets.isPlaceholderData && targets.data.total === 1 && receipts.length === 1 &&
+    receipts[0]?.state === 'succeeded' && receipts[0].reason === 'disk_written_pending_restart' && !receipts[0].failureCode &&
+    receipts[0].instanceId === row?.targetIds[0] && delivered.data.items[0]?.targetId === receipts[0].instanceId
+    ? config : undefined
   const targetState = (r: RollbackTarget) => {
+    if (confirmed) return 'activated'
     if (combined && !runtime && (r.reason === 'activated' || r.state === 'activated')) return 'unverified'
     return r.reason === 'activated' || r.reason === 'disk_written_pending_restart' ? r.reason : r.state
   }
-  const pendingActivation = receipts.some(r => r.reason === 'disk_written_pending_restart')
+  const pendingActivation = !confirmed && receipts.some(r => r.reason === 'disk_written_pending_restart')
   if (row?.state === 'awaiting_approval' && validHistory(row) && reviewer && row.targetRevision) operations.push('approve')
   const canResume = row?.state === 'paused' && (row.deliveryId
     ? row.failureCode === 'DELIVERY_NOT_STARTED'
@@ -268,7 +278,12 @@ function RollbackDetail({ id }: { id: number }) {
             {canRead && !!row.historyDeliveryId && <Link className="text-sm text-primary hover:underline"
               to={`/gitops/deliveries/${row.historyDeliveryId}`}>{t('gitJar.historyLink')}</Link>}
           </div>}
-          {batch && <JarRuntime batch={batch} receipt={runtime} />}
+          {combined && batch && <JarRuntime batch={batch} receipt={runtime} />}
+          {confirmed && <section data-testid="rollback-verification" className="space-y-1 rounded-md border bg-muted/20 p-3 text-sm">
+            <strong>{t('inbox.states.runtime_verified')}</strong>
+            <p><RuntimeValues {...confirmed} /></p>
+            <p>{t('gitOpsDeliveries.processStart')} <ImportTime value={confirmed.processStartedAt!} /> · {t('gitOpsDeliveries.proofTime')} <ImportTime value={confirmed.checkedAt} /></p>
+          </section>}
           <TargetProgress total={targets.data?.total ?? row.targetIds.length} states={receipts.map(targetState)} />
           {pendingActivation && <p role="status" className="rounded-md bg-warning-weak px-3 py-2 text-sm text-warning-ink">{t('gitRelease.pendingRestart')}</p>}
           {row.state === 'awaiting_approval' && own && !reviewer && <p className="text-sm text-muted-foreground">{t('gitRelease.awaitOther')}</p>}

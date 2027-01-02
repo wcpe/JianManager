@@ -176,7 +176,7 @@ func (h *DeliveryHandler) Events(c *gin.Context) {
 	if !showEvidenceIDs(c) {
 		for i := range rows {
 			switch rows[i].Kind {
-			case "delivery.historical_readback", "delivery.superseded":
+			case "delivery.historical_readback", "delivery.superseded", "delivery.runtime_verified":
 				rows[i].Payload = ""
 			}
 		}

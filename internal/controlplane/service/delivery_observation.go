@@ -58,7 +58,7 @@ func runtimeDelta(path string, before, after []byte) *configChange {
 	case gitopsconfig.Velocity:
 		return velocityDelta(before, after)
 	case gitopsconfig.Properties:
-		expected, ok := gitopsconfig.BackendChange(string(before), string(after), false)
+		expected, ok := gitopsconfig.BackendChange(string(before), string(after), true)
 		if ok {
 			return &configChange{Before: gitops.ManifestDigest(before), After: gitops.ManifestDigest(after), Max: int64(expected.Max), Semantic: expected.Semantic, MOTD: expected.MOTD}
 		}
@@ -117,7 +117,7 @@ func (r *deliveryRecord) configChange(t model.DeliveryTarget, path string) *conf
 			continue
 		}
 		var delta configChange
-		if found != nil || json.Unmarshal([]byte(event.Payload), &delta) != nil || !validSum(delta.Before) || delta.Before == delta.After || delta.After != expected || delta.Max <= 0 {
+		if found != nil || json.Unmarshal([]byte(event.Payload), &delta) != nil || !validSum(delta.Before) || (delta.Before == delta.After && (path != gitopsconfig.Properties || !isRollbackDelivery(r.batch.IdempotencyKey))) || delta.After != expected || delta.Max <= 0 {
 			return nil
 		}
 		if path == gitopsconfig.Properties {
@@ -139,7 +139,7 @@ func (r *deliveryRecord) configChange(t model.DeliveryTarget, path string) *conf
 			delta.Written = 1
 		}
 		count := len(r.files[t.TargetID])
-		if delta.Written < 1 || delta.Written > count || r.steps[t.ID]["apply"].Receipt != fmt.Sprintf("written:%d,unchanged:%d", delta.Written, count-delta.Written) {
+		if delta.Written < 0 || delta.Written == 0 && delta.Before != delta.After || delta.Written > count || r.steps[t.ID]["apply"].Receipt != fmt.Sprintf("written:%d,unchanged:%d", delta.Written, count-delta.Written) {
 			return nil
 		}
 		found = &delta
@@ -163,6 +163,7 @@ func earlierTargets(db *gorm.DB, t model.DeliveryTarget, path string) *gorm.DB {
 }
 
 type runtimeCandidate struct {
+	paired                   pairedExpectation
 	batch                    model.DeliveryBatch
 	target                   model.DeliveryTarget
 	inst                     model.Instance
@@ -231,11 +232,32 @@ func currentRuntime(db *gorm.DB, id uint) (*runtimeCandidate, error) {
 	if files[path] == "" || path == gitopsconfig.Velocity && len(files) != 1 {
 		return nil, ErrDeliveryManifestChanged
 	}
+	change := r.configChange(t, path)
+	var paired pairedExpectation
+	if path == gitopsconfig.Properties {
+		if change == nil {
+			for _, e := range r.events {
+				if e.Kind == changeEvent(path) {
+					return nil, ErrDeliveryManifestChanged
+				}
+			}
+		}
+		if change == nil || isRollbackDelivery(b.IdempotencyKey) && !noLaterConfigWrite(db, t, path, files) {
+			expected, witness := recheckBackend(db, r, t, i, files)
+			if expected == nil || change != nil && (expected.Identity != change.Identity || expected.Max != change.Max || expected.Semantic != change.Semantic || expected.MOTD != change.MOTD || !maps.Equal(expected.Companions, change.Companions)) {
+				return nil, ErrDeliveryManifestChanged
+			}
+			change, paired = expected, witness
+		}
+		if change == nil || !r.sameBackendFiles(t, files, change.Companions) {
+			return nil, ErrDeliveryManifestChanged
+		}
+	}
 	for name, hash := range files {
 		if name != path && !gitopsconfig.BackendCompanion(name) {
 			return nil, ErrDeliveryManifestChanged
 		}
-		if !noLaterConfigWrite(db, t, name, files) {
+		if paired.BatchID == 0 && !noLaterConfigWrite(db, t, name, files) {
 			return nil, ErrDeliveryBatchState
 		}
 		var binding model.GitOpsManagedFile
@@ -244,11 +266,10 @@ func currentRuntime(db *gorm.DB, id uint) (*runtimeCandidate, error) {
 			return nil, ErrDeliveryManifestChanged
 		}
 	}
-	change := r.configChange(t, path)
 	if change == nil || change.After != files[path] || path == gitopsconfig.Properties && (change.Identity != gitops.RuntimeIdentity(i) || i.LifecycleRevision <= change.Revision) {
 		return nil, ErrDeliveryManifestChanged
 	}
-	return &runtimeCandidate{batch: b, target: t, inst: i, max: change.Max, platform: runtimePlatform(&i), semantic: change.Semantic, motd: change.MOTD, files: files, companions: change.Companions}, nil
+	return &runtimeCandidate{paired: paired, batch: b, target: t, inst: i, max: change.Max, platform: runtimePlatform(&i), semantic: change.Semantic, motd: change.MOTD, files: files, companions: change.Companions}, nil
 }
 
 func (c *runtimeCandidate) proof(r *workerpb.SafeLifecycleReceipt) *model.DeliveryVerification {
@@ -264,8 +285,15 @@ func (c *runtimeCandidate) proof(r *workerpb.SafeLifecycleReceipt) *model.Delive
 			return nil
 		}
 		started := time.UnixMilli(v.ProcessStartedMs).UTC()
-		return &model.DeliveryVerification{Kind: runtimeVerified, ManifestDigest: c.batch.ManifestDigest, TargetCount: 1, FileCount: 1,
+		proof := &model.DeliveryVerification{Kind: runtimeVerified, ManifestDigest: c.batch.ManifestDigest, TargetCount: 1, FileCount: 1,
 			Generation: jarGeneration(i, r.ProcessId), ProcessStartedAt: &started, CheckedAt: time.UnixMilli(r.CheckedAtMs).UTC(), ObservedMax: int(v.ObservedMax), Platform: c.platform, MOTDVerified: c.motd != ""}
+		if p := c.paired; p.BatchID != 0 {
+			if !proof.CheckedAt.After(p.CheckedAt) || started.Before(p.StartedAt) || started.Equal(p.StartedAt) != (proof.Generation == p.Generation) {
+				return nil
+			}
+			proof.EvidenceBatches = []uint{p.BatchID}
+		}
+		return proof
 	}
 	if c.platform != "velocity" || r.Velocity == nil || r.Backend != nil {
 		return nil
@@ -291,7 +319,7 @@ func (s *DeliveryService) confirmRuntime(ctx context.Context, first *runtimeCand
 		if e != nil {
 			return e
 		}
-		if latest.target.ID != first.target.ID || latest.batch.ManifestDigest != first.batch.ManifestDigest || !maps.Equal(latest.companions, first.companions) || !maps.Equal(latest.files, first.files) || latest.max != first.max || latest.platform != first.platform || latest.semantic != first.semantic || latest.motd != first.motd || latest.target.AppliedDigest != first.target.AppliedDigest ||
+		if latest.paired != first.paired || latest.target.ID != first.target.ID || latest.batch.ManifestDigest != first.batch.ManifestDigest || !maps.Equal(latest.companions, first.companions) || !maps.Equal(latest.files, first.files) || latest.max != first.max || latest.platform != first.platform || latest.semantic != first.semantic || latest.motd != first.motd || latest.target.AppliedDigest != first.target.AppliedDigest ||
 			latest.inst.LifecycleRevision != first.inst.LifecycleRevision || latest.inst.PID != first.inst.PID || latest.inst.NodeID != first.inst.NodeID ||
 			latest.inst.ServerPort != first.inst.ServerPort || latest.inst.WorkDir != first.inst.WorkDir || latest.inst.Node.UUID != first.inst.Node.UUID || latest.inst.UUID != first.inst.UUID {
 			return ErrDeliveryManifestChanged
@@ -303,6 +331,9 @@ func (s *DeliveryService) confirmRuntime(ctx context.Context, first *runtimeCand
 		proof.FileCount = len(latest.files)
 		if e = saveVerification(tx, latest.batch, proof); e != nil {
 			return e
+		}
+		if latest.paired.BatchID != 0 {
+			return nil
 		}
 		// 相同目标的旧版本没有本次运行代次的证据，绝不能回填成已激活。
 		var older []model.DeliveryTarget
@@ -334,12 +365,8 @@ func (s *DeliveryService) confirmRuntime(ctx context.Context, first *runtimeCand
 // 只走已连接的 Worker 反向隧道。启动未完成、旧节点或证据不完整时，保留待核验。
 func (s *DeliveryService) observeRuntime(ctx context.Context, inst *InstanceService) {
 	db := s.db.WithContext(ctx)
-	var ids []uint
-	if e := db.Table("delivery_batches b").Joins("JOIN delivery_targets t ON b.id=t.batch_id").
-		Joins("JOIN release_manifest_items i ON i.manifest_id=b.manifest_id AND i.target_id=t.target_id").
-		Where("EXISTS (SELECT 1 FROM delivery_events e WHERE e.batch_id=b.id AND e.target_id=t.id AND e.kind IN ?)", []string{changeEvent(gitopsconfig.Velocity), changeEvent(gitopsconfig.Properties)}).
-		Where("b.state=? AND b.verification IS NULL AND t.state=? AND i.kind=? AND i.path IN ?", model.DeliveryBatchSucceeded, model.DeliveryTargetStateReadbackOK, "config", []string{gitopsconfig.Velocity, gitopsconfig.Properties}).
-		Group("t.target_id").Pluck("max(b.id)", &ids).Error; e != nil {
+	ids, err := runtimeBatchIDs(db)
+	if err != nil {
 		return
 	}
 	for _, id := range ids {
@@ -373,4 +400,18 @@ func (s *DeliveryService) ObserveDeliveryRuntime(ctx context.Context, inst *Inst
 		case <-ticker.C:
 		}
 	}
+}
+
+// 一份缺失变化事件的旧回退不能遮挡常规观测，也不应被较新的交付挤出候选集。
+func runtimeBatchIDs(db *gorm.DB) ([]uint, error) {
+	var ids []uint
+	changes := db.Model(&model.DeliveryEvent{}).Select("1").Where("batch_id=b.id AND target_id=t.id AND kind IN ?", []string{changeEvent(gitopsconfig.Velocity), changeEvent(gitopsconfig.Properties)})
+	old := db.Model(&model.RollbackOrder{}).Select("1").Where("delivery_id=b.id AND state=? AND history_delivery_id=0", model.RollbackStatusSucceeded)
+	pairs := db.Table("delivery_targets n").Select("1").Joins("JOIN delivery_batches j ON j.id=n.batch_id").Where("n.target_id=t.target_id AND n.batch_id>b.id AND j.jar_lock_id<>'' AND j.state=?", model.DeliveryBatchSucceeded)
+	err := db.Table("delivery_batches b").Joins("JOIN delivery_targets t ON b.id=t.batch_id").
+		Joins("JOIN release_manifest_items i ON i.manifest_id=b.manifest_id AND i.target_id=t.target_id").
+		Where("b.state=? AND b.verification IS NULL AND t.state=? AND i.kind=? AND i.path IN ?", model.DeliveryBatchSucceeded, model.DeliveryTargetStateReadbackOK, "config", []string{gitopsconfig.Velocity, gitopsconfig.Properties}).
+		Where("EXISTS (?) OR (i.path=? AND EXISTS (?) AND EXISTS (?))", changes, gitopsconfig.Properties, old, pairs).
+		Distinct("b.id").Order("b.id desc").Pluck("b.id", &ids).Error
+	return ids, err
 }
