@@ -1,7 +1,7 @@
 //go:build docker_integration
 
 // 本文件是 docker 模式的真机集成测试，需本机 Docker 守护进程可用。
-// 默认不参与构建/CI（build tag docker_integration），手动跑：
+// 普通单测不启动容器。镜像 CI 在 Linux amd64 上运行，也可手动执行：
 //
 //	go test -tags docker_integration -run TestDockerRealMachine ./internal/worker/process/ -v
 //

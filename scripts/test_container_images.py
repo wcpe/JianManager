@@ -57,6 +57,8 @@ class ContainerDistribution(unittest.TestCase):
         self.assertIn("embed-controlplane", str(build["steps"]))
         self.assertIn("embed-worker", str(build["steps"]))
         self.assertIn("scripts/container/smoke.sh", str(build["steps"]))
+        self.assertIn("-tags=docker_integration", str(build["steps"]))
+        self.assertIn("TestDockerRealMachine", str(build["steps"]))
         self.assertNotIn("publish", flow["jobs"])
         publisher = load(".github/workflows/container-publish.yml")
         self.assertEqual(set(publisher["on"]), {"workflow_call"})

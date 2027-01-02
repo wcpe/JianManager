@@ -80,6 +80,10 @@ jobs:
           name: embed-worker
           path: internal/worker/embed/cfr
 
+      - name: 实测 Worker 的容器启停、挂载保护和资源限制
+        if: matrix.arch == 'amd64' && !inputs.reuse_release
+        run: go test -tags=docker_integration -count=1 -timeout=5m -v -run '^TestDockerRealMachine_' ./internal/worker/process
+
       - name: 准备镜像输入并在本机架构构建
         run: |
           set -euo pipefail
