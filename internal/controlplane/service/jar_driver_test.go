@@ -235,12 +235,16 @@ func TestWorkerJarDriverRejectsStaleConfirmation(t *testing.T) {
 }
 
 func TestBackendRefusesMaintenanceBeforeWrites(t *testing.T) {
-	for _, test := range []string{"old-worker", "no-plugin", "held", "available"} {
+	for _, test := range []string{"old-worker", "drift-before-stop", "no-plugin", "held", "available"} {
 		t.Run(test, func(t *testing.T) {
 			d, w, p := jarWorkerFixture(t)
 			db := d.inst.db
 			require.NoError(t, db.AutoMigrate(&model.OperationHold{}))
 			p.Platform = "paper"
+			p.PreviousProperties = gitops.ManifestDigest([]byte("properties"))
+			if test == "drift-before-stop" {
+				p.PreviousProperties = gitops.ManifestDigest([]byte("other"))
+			}
 			require.NoError(t, db.Model(&model.Instance{}).Where("id=?", p.TargetID).Updates(map[string]any{"role": model.InstanceRoleBackend, "tags": `["platform:paper","environment:test","namespace:test","role:game"]`}).Error)
 			w.backend = test != "old-worker"
 			w.enabled = test != "no-plugin"
@@ -260,4 +264,31 @@ func TestBackendRefusesMaintenanceBeforeWrites(t *testing.T) {
 			require.Zero(t, w.writes)
 		})
 	}
+}
+
+func TestExternalStartBlockedBetweenConfigAndJar(t *testing.T) {
+	d, w, p := jarWorkerFixture(t)
+	db := d.inst.db
+	require.NoError(t, db.AutoMigrate(&model.DeliveryBatch{}, &model.DeliveryTarget{}))
+	ctx := t.Context()
+	before, err := d.Inspect(ctx, p)
+	require.NoError(t, err)
+	require.NoError(t, d.Stop(ctx, p, before))
+	b := model.DeliveryBatch{UUID: uuid.NewString(), State: model.DeliveryBatchApplying, JarLockID: gitops.ManifestDigest([]byte("lock"))}
+	require.NoError(t, db.Create(&b).Error)
+	require.NoError(t, db.Create(&model.DeliveryTarget{TargetID: p.TargetID, BatchID: b.ID}).Error)
+	require.ErrorIs(t, d.inst.Start(p.TargetID), ErrDeskBlocked)
+	require.ErrorIs(t, d.inst.StartForExpectedNode(p.TargetID, p.NodeID), ErrDeskBlocked)
+	batch := NewInstanceBatchService(db, d.inst.pool)
+	batch.SetInstanceService(d.inst)
+	i, err := d.inst.GetByID(p.TargetID)
+	require.NoError(t, err)
+	for _, action := range []InstanceBatchAction{InstanceBatchStart, InstanceBatchRestart} {
+		require.ErrorIs(t, batch.delegateBatchOne(InstanceBatchRequest{Action: action}, i), ErrDeskBlocked)
+	}
+	require.Zero(t, w.starts)
+	require.NoError(t, d.Install(ctx, p, before.SHA256))
+	require.NoError(t, d.Start(ctx, p))
+	d.inst.bgWG.Wait()
+	require.Equal(t, 1, w.starts)
 }

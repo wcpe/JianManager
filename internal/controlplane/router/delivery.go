@@ -388,7 +388,7 @@ func (h *DeliveryHandler) err(c *gin.Context, err error) {
 
 func (h *DeliveryHandler) scope(c *gin.Context) ([]uint, bool, bool) {
 	if a := getAccess(c); a != nil && h.auth != nil {
-		ids, restricted, e := h.auth.AccessibleInstanceIDs(a)
+		ids, restricted, e := h.auth.DeliveryScope(a)
 		if e == nil {
 			return ids, restricted, true
 		}

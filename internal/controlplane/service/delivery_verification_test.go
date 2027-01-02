@@ -2,6 +2,7 @@ package service
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -295,4 +296,29 @@ func TestDeliveryVisibilityRequiresAllTargetsBeforePaging(t *testing.T) {
 	require.EqualValues(t, 1, total)
 	require.Len(t, rows, 1)
 	require.Equal(t, visible, rows[0].ID)
+}
+
+func TestDeliveryScopeTracksDeployment(t *testing.T) {
+	db := testdb.New(t)
+	auth := NewAuthzService(db)
+	auth.SetDeployment(&Deployment{Role: DevelopmentPlane})
+	i := model.Instance{Name: "sample", UUID: uuid.NewString(), Tags: `["environment:test","namespace:test"]`}
+	require.NoError(t, db.Create(&i).Error)
+	require.NoError(t, db.Create(&model.GroupInstance{GroupID: 1, InstanceID: i.ID}).Error)
+	for _, a := range []*UserAccess{{IsPlatformAdmin: true}, {AccessibleGroups: map[uint]struct{}{1: {}}}} {
+		for _, probe := range []struct {
+			tags    string
+			allowed bool
+		}{
+			{`["environment:test","namespace:test"]`, true},
+			{`["environment:prod","namespace:prod"]`, false},
+			{`["environment:test","namespace:prod"]`, false},
+		} {
+			require.NoError(t, db.Model(&i).Update("tags", probe.tags).Error)
+			ids, scoped, e := auth.DeliveryScope(a)
+			require.NoError(t, e)
+			require.True(t, scoped)
+			require.Equal(t, probe.allowed, slices.Contains(ids, i.ID))
+		}
+	}
 }

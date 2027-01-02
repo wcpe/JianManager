@@ -261,13 +261,13 @@ func (d *workerJarDriver) Start(ctx context.Context, p JarPlan) error {
 	if err != nil || !before.Stopped || before.SHA256 != p.SHA256 {
 		return ErrSafeReleaseBlocked
 	}
-	err = d.inst.startWithGuard(p.TargetID, p.NodeID, func(i *model.Instance) error {
+	err = d.inst.guardedStart(p.TargetID, p.NodeID, func(i *model.Instance) error {
 		stopped, current, _, _, err := d.inspect(ctx, p)
 		if err != nil || before != stopped || opHold(d.inst.db, p.TargetID) || i.LifecycleRevision != current.LifecycleRevision || i.UUID != current.UUID || i.WorkDir != current.WorkDir || ctx.Err() != nil {
 			return ErrSafeReleaseBlocked
 		}
 		return beginLifecycle(d.inst.db.WithContext(ctx), i, model.InstanceStatusStarting, delegateRPCTimeout("start", d.inst.gracefulStopTimeoutSeconds()))
-	})
+	}, true)
 	if err != nil {
 		return ErrSafeReleaseBlocked
 	}
@@ -392,7 +392,7 @@ func (d *workerJarDriver) beforeBackendStop(ctx context.Context, i *model.Instan
 		return false
 	}
 	b := live.Backend
-	if !validSum(b.ConfigDigest) || !validSum(b.SemanticDigest) || b.ObservedMax <= 0 || b.ServerPort != uint32(i.ServerPort) || b.ProcessStartedMs <= 0 || b.ProcessStartedMs >= live.CheckedAtMs || !maps.Equal(b.CompanionSemantics, p.companions()) {
+	if !validSum(b.ConfigDigest) || b.ConfigDigest != p.PreviousProperties || !validSum(b.SemanticDigest) || b.ObservedMax <= 0 || b.ServerPort != uint32(i.ServerPort) || b.ProcessStartedMs <= 0 || b.ProcessStartedMs >= live.CheckedAtMs || !maps.Equal(b.CompanionSemantics, p.companions()) {
 		return false
 	}
 	plugins, e := d.business.RuntimePlugins(ctx, i.ID)

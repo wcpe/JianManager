@@ -510,3 +510,26 @@ func (s *AuthzService) GetQuotaUsage(groupID uint) (*QuotaUsage, error) {
 
 	return usage, nil
 }
+
+// DeliveryScope 按当前面板和实例授权取交集，防止历史批次泄露已迁移或标签冲突的目标。
+func (s *AuthzService) DeliveryScope(access *UserAccess) ([]uint, bool, error) {
+	ids, restricted, err := s.AccessibleInstanceIDs(access)
+	if err != nil || s.deployment == nil || restricted && len(ids) == 0 {
+		return ids, restricted, err
+	}
+	q := s.db.Select("id,uuid,tags,name")
+	if restricted {
+		q = q.Where("id IN ?", ids)
+	}
+	var rows []model.Instance
+	if e := q.Find(&rows).Error; e != nil {
+		return nil, true, e
+	}
+	allowed := make([]uint, 0, len(rows))
+	for _, i := range rows {
+		if s.deployment.accepts(&i) {
+			allowed = append(allowed, i.ID)
+		}
+	}
+	return allowed, true, nil
+}

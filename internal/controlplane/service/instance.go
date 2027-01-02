@@ -970,7 +970,7 @@ func (s *InstanceService) instanceUpdateQuery(i *model.Instance, f UpdateInstanc
 func (s *InstanceService) Update(id uint, f UpdateInstanceFields) (*model.Instance, error) {
 	releaseOperation := s.acquireInstanceOperation(id)
 	defer releaseOperation()
-	if opHold(s.db, id) {
+	if opHold(s.db, id) || applyingPair(s.db, id) {
 		return nil, ErrDeskBlocked
 	}
 
@@ -1212,7 +1212,7 @@ func (s *InstanceService) DeleteForExpectedNode(id, expectedNodeID uint) error {
 func (s *InstanceService) deleteInternal(id, expectedNodeID uint) error {
 	releaseOperation := s.acquireInstanceOperation(id)
 	defer releaseOperation()
-	if opHold(s.db, id) {
+	if opHold(s.db, id) || applyingPair(s.db, id) {
 		return ErrDeskBlocked
 	}
 
@@ -1537,6 +1537,11 @@ func (s *InstanceService) startInternal(id, expectedNodeID uint) error {
 }
 
 func (s *InstanceService) startWithGuard(id, expectedNodeID uint, before func(*model.Instance) error) error {
+	return s.guardedStart(id, expectedNodeID, before, false)
+}
+
+// 联合交付自己的启动还必须在回调内匹配同一次停服凭据。其余启动入口均不得穿插。
+func (s *InstanceService) guardedStart(id, expectedNodeID uint, before func(*model.Instance) error, paired bool) error {
 	releaseOperation := s.acquireInstanceOperation(id)
 	delegateOwnsOperation := false
 	defer func() {
@@ -1544,7 +1549,7 @@ func (s *InstanceService) startWithGuard(id, expectedNodeID uint, before func(*m
 			releaseOperation()
 		}
 	}()
-	if before == nil && opHold(s.db, id) {
+	if (before == nil && opHold(s.db, id)) || (!paired && applyingPair(s.db, id)) {
 		return ErrDeskBlocked
 	}
 
@@ -1693,7 +1698,7 @@ func (s *InstanceService) stopInternal(id, expectedNodeID uint) error {
 			releaseOperation()
 		}
 	}()
-	if opHold(s.db, id) {
+	if opHold(s.db, id) || applyingPair(s.db, id) {
 		return ErrDeskBlocked
 	}
 
@@ -1741,7 +1746,7 @@ func (s *InstanceService) restartInternal(id, expectedNodeID uint) error {
 			releaseOperation()
 		}
 	}()
-	if opHold(s.db, id) {
+	if opHold(s.db, id) || applyingPair(s.db, id) {
 		return ErrDeskBlocked
 	}
 
@@ -1846,7 +1851,7 @@ func (s *InstanceService) killInternal(id, expectedNodeID uint) error {
 			releaseOperation()
 		}
 	}()
-	if opHold(s.db, id) {
+	if opHold(s.db, id) || applyingPair(s.db, id) {
 		return ErrDeskBlocked
 	}
 
@@ -1893,7 +1898,7 @@ func (s *InstanceService) AdoptForeignRuntime(id uint) error {
 	// 与其它生命周期操作共用同一把单实例锁：接管内含「停进程 + 拉起进程」，不得与删除/启停并发穿叉。
 	releaseOperation := s.acquireInstanceOperation(id)
 	defer releaseOperation()
-	if opHold(s.db, id) {
+	if opHold(s.db, id) || applyingPair(s.db, id) {
 		return ErrDeskBlocked
 	}
 
@@ -1957,7 +1962,7 @@ func (s *InstanceService) AdoptForeignRuntime(id uint) error {
 // 与 Start/Stop 的异步委托不同：命令需即时反馈成功/失败，故走同步委托（与 GetMetrics 一致），
 // 不经 spawnDelegate，因此测试中 Shutdown 禁用异步委托后仍可观测结果。
 func (s *InstanceService) SendCommand(id uint, command string) error {
-	if opHold(s.db, id) {
+	if opHold(s.db, id) || applyingPair(s.db, id) {
 		return ErrDeskBlocked
 	}
 	return s.sendCommandInternal(id, command, 0)
@@ -1968,7 +1973,7 @@ func (s *InstanceService) SendCommandForExpectedNode(id uint, command string, ex
 	if expectedNodeID == 0 {
 		return fmt.Errorf("expectedNodeID 无效")
 	}
-	if opHold(s.db, id) {
+	if opHold(s.db, id) || applyingPair(s.db, id) {
 		return ErrDeskBlocked
 	}
 	return s.sendCommandInternal(id, command, expectedNodeID)
@@ -3475,4 +3480,14 @@ func (s *InstanceService) updateStatusReasonOnly(id uint, reason string) {
 		}).Error; err != nil {
 		slog.Error("更新实例状态原因失败", "instanceId", id, "error", err)
 	}
+}
+
+// 停服后，写配置、传输制品和读回之间仍须阻止普通操作加载半套版本。
+func applyingPair(db *gorm.DB, id uint) bool {
+	if !db.Migrator().HasTable(&model.DeliveryBatch{}) {
+		return false
+	}
+	var n int64
+	return db.Table("delivery_batches b").Joins("JOIN delivery_targets t ON t.batch_id=b.id").
+		Where("t.target_id=? AND b.jar_lock_id<>'' AND b.state IN ?", id, []model.DeliveryBatchState{model.DeliveryBatchPreparing, model.DeliveryBatchApplying}).Count(&n).Error != nil || n != 0
 }

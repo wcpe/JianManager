@@ -16,6 +16,7 @@ import (
 // JarPlan contains only trusted, server-resolved values. One rollout replaces one
 // existing plugin on a managed test instance, never arbitrary filenames from the request.
 type JarPlan struct {
+	PreviousProperties                   string
 	Transition                           gitops.JarTransition
 	Platform                             string
 	Settings                             gitopsconfig.BackendSettings
@@ -121,6 +122,7 @@ func (s *DeliveryService) pairSnapshot(ctx context.Context, b *model.DeliveryBat
 					return base, ErrDeliveryManifestChanged
 				}
 				base.Plan.Settings = expected
+				base.Plan.PreviousProperties = sum
 			} else {
 				if !sameConfig(item.Path, live, want) {
 					return base, ErrDeliveryManifestChanged
