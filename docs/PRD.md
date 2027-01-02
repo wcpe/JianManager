@@ -746,6 +746,12 @@ git show origin/master:docs/PRD.md | grep -c '^| FR-XXX |'   # >0 ⇒ 只能标�
 | FR-641 | 多入口维护、退役留档、跨节点重建、智能体委托和外发限制 [规格](specs/private-operations/spec.md) | P0 | 🔨 开发中 |
 | FR-642 | 实例详情支持跨页草稿保护、分栏及紧凑布局记忆、资源与日志范围提示、停机影响核对及 Bot 目标检查 [规格](specs/instance-console-redesign/spec.md) | P1 | ✅ 已交付 |
 | FR-643 | 通过专用 MCP 权限向空闲节点安装独立批准的 mcbot 制品，支持重复确认及失败回滚 [规格](specs/mcbot-import/spec.md) | P1 | ✅ 已交付 |
+| FR-644 | 引导管理员完成局域网正式面板首次配置，核对节点与已启用项后由本人确认 [规格](specs/private-operations/spec.md) | P0 | 🔨 开发中 |
+| FR-645 | 可选的 GitHub 自动拉取、HTTPS 和 MCP，升级提醒及可重看版本引导 [规格](specs/private-operations/spec.md) | P0 | 🔨 开发中 |
+| FR-646 | 通过 jmctl 在空白主机上安装同机面板和节点，从网页授权并验证接入 [规格](specs/private-operations/spec.md) | P0 | 🔨 开发中 |
+| FR-647 | 全新主机引导下载、网卡与网段选择、从源码生成可执行离线安装和更新包 [规格](specs/private-operations/spec.md) | P0 | 🔨 开发中 |
+| FR-648 | Linux 和 Windows x86-64 原生便携包、组件清单及同机引导 [规格](specs/private-operations/spec.md) | P0 | 🔨 开发中 |
+| FR-649 | Go Task 统一便携构建、分发校验和安全清理 [规格](specs/private-operations/spec.md) | P0 | 🔨 开发中 |
 
 ### 范围外（后续版本，暂不纳入 V1）
 

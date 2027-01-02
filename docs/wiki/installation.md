@@ -12,6 +12,136 @@
 | 容器部署 | [预构建镜像或本地构建](../DEPLOY.md#11-docker-compose) | 节点重建后仍使用原身份和数据卷 |
 | 面板与节点分属不同主机 | [反向代理与节点连接](networking.md) | 浏览器、下载、隧道、游戏入口分别通过验证 |
 
+## 没有 jmctl 时从哪里开始
+
+Linux x86-64 与 Windows x64 各使用一个原生程序。同一版本能管理同一套工作流。两个操作系统的可执行文件、服务注册和数据目录不可混用。
+
+| 目标系统 | 内部分发文件 | 服务管理 | 终端 |
+|---|---|---|---|
+| Linux x86-64 | `jianmanager-<版本>-linux-amd64` | systemd 用户或系统服务 | Bash 或其他交互终端 |
+| Windows x64 | `jianmanager-<版本>-windows-amd64.exe` | Windows SCM | 注册服务时使用管理员 PowerShell |
+
+### 公开发行版
+
+先确认目标 Release 含新版 full 安装器和本平台安装脚本。较早的发布版可能只有轻量 CLI。核对脚本来源和内容后运行。以下示例需要终端可交互。
+
+**Linux**　使用 curl 和系统 CA。下载后校验 SHA-256、平台、命令身份、版本和向导支持。可通过 SSH 连接并分配伪终端。
+
+```bash
+curl -qfsSL --proto '=https' --proto-redir '=https' https://github.com/wcpe/JianManager/releases/latest/download/install-jm.sh | sh
+```
+
+**Windows**　使用 PowerShell 5.1 或 7。脚本不自行提升权限。
+
+```powershell
+Invoke-WebRequest -UseBasicParsing 'https://github.com/wcpe/JianManager/releases/latest/download/install-jm.ps1' -OutFile .\install-jm.ps1
+.\install-jm.ps1
+```
+
+可使用 `--verify-only` 或 `-VerifyOnly` 只检查下载。固定发行版本时从对应标签下载脚本，并使用 `--version vX.Y.Z` 或 `-Version vX.Y.Z`。从可信渠道另行取得安装器摘要时，传入 `--sha256` 或 `-Sha256`。安装成功后使用安装目录中的 `jmctl` 或 `jmctl.exe`。
+
+### 内部便携包
+
+目标机运行便携包无需安装 Go Task。构建机按[贡献指南](https://github.com/wcpe/JianManager/blob/master/docs/CONTRIBUTING.md#1-开发环境)准备依赖后，从源码根目录运行以下命令。Linux 和 Windows 使用相同入口。
+
+```bash
+task pack
+task pack:verify
+```
+
+只需一个平台时，改用 `task pack:linux` 或 `task pack:windows`。单平台构建仍为控制面内嵌双平台节点工具。首次构建需要下载依赖。准备好依赖缓存和日志归档后，在 Bash 使用 `PACK_OFFLINE=1 task pack`。PowerShell 可先设置 `$env:PACK_OFFLINE = '1'` 再运行 `task pack`。
+
+需要 Go Task、Git、Go（以 go.mod 为准）、Node.js 和 pnpm。构建读取已跟踪文件的工作树内容，包含未提交修改。新增文件请先按需暂存，未跟踪文件不会进入安装器。打包前请核对差异。版本包含提交标识及 UTC 构建时间，不需要打标签。首构建下载依赖和批准的 VictoriaLogs 归档。可用 `JMCTL_LOG_PACKAGE_LINUX` 和 `JMCTL_LOG_PACKAGE_WINDOWS` 指向各平台的归档。
+
+`dist/portable/<版本>/` 中的 `release.json` 记录平台、服务管理器、版本、文件大小和摘要。`checksums.txt` 覆盖完整程序、清单及下载脚本。每个程序包含对应系统的控制面、Worker、本机管理工具和 VictoriaLogs 归档。控制面内置 Web 和供节点分发的双平台工具。组件展开体积和压缩后单文件大小不同。可选的客户端更新器、反编译工具与机器人引擎需另行准备。账号、节点身份、证书、游戏文件、数据库与 Git 镜像由目标部署持有。
+
+构建会先核验临时目录，再发布到本地版本目录。独立执行 `task pack:verify` 默认核对按构建时间排序的最新版本。用 `task pack:verify PACK_DIR=dist/portable/<版本>` 可选择其他版本或传输后保存的完整目录。请将占位符替换为实际目录名。目录中只放同一次构建的完整产物。校验会检查文件清单、目标系统、CPU 架构、组件版本、嵌入数据及摘要，无需执行安装器。跨主机传输仍应使用可信构建端另行提供的摘要核对来源。
+
+**离线传输**　只需传目标平台的程序，放在安装目录外。执行前与可信构建端记录的 SHA-256 比对。下例假设下载目录中只有一个版本。
+
+```bash
+sha256sum jianmanager-*-linux-amd64
+# 核对摘要后
+chmod 700 jianmanager-*-linux-amd64
+./jianmanager-*-linux-amd64 --contents
+./jianmanager-*-linux-amd64
+```
+
+```powershell
+$Installer = (Get-Item .\jianmanager-*-windows-amd64.exe).FullName
+Get-FileHash -Algorithm SHA256 -LiteralPath $Installer
+# 核对摘要后
+& $Installer --contents
+& $Installer
+```
+
+`--contents` 会在私有临时目录解出组件并验证，完成后清理，不注册服务、不改变现有部署。使用 `--contents --json` 可以与 `release.json` 的 `installers[].components` 逐项比对。
+
+**已有支持 pack 的 jmctl**　从可信构建端取得小写 SHA-256 摘要并设置 `PACK_SHA256`。Linux 示例中的程序路径按实际文件替换。
+
+```bash
+./jmctl pack --file ../jianmanager-*-linux-amd64 --sha256 "$PACK_SHA256" --dir .
+```
+
+```powershell
+.\jmctl.exe pack --file $Installer --sha256 $env:PACK_SHA256 --dir .
+```
+
+**内网 HTTPS 下载**　把同一版本的产物放在单独的受控 HTTPS 目录，下载目录不开放服务器运行文件。安装机先信任站点证书。把示例 URL 换成实际目录。
+
+```bash
+BASE=https://downloads.example.com/jm/build-001
+curl -qfsSL --proto '=https' --proto-redir '=https' "$BASE/install-jm.sh" | sh -s -- --base-url "$BASE" --sha256 "$PACK_SHA256"
+```
+
+```powershell
+$Base = 'https://downloads.example.com/jm/build-001'
+Invoke-WebRequest -UseBasicParsing "$Base/install-jm.ps1" -OutFile .\install-jm.ps1
+.\install-jm.ps1 -BaseUrl $Base -Sha256 $env:PACK_SHA256
+```
+
+### 更新与回退
+
+直接运行便携程序并输入现有受管根目录。选择更新或回退，先核对组件版本、服务重启和受影响的实例。取消不切换版本。确认后程序重新核对计划指纹并执行。非空且没有受管清单的目录会停止。数据库迁移和游戏数据需要另行备份，程序回退不能撤销迁移。
+
+```bash
+./jianmanager-*-linux-amd64 upgrade --dir ./jm --dry-run
+./jianmanager-*-linux-amd64 rollback --dir ./jm --dry-run
+```
+
+```powershell
+& $Installer upgrade --dir $InstallDir --dry-run
+& $Installer rollback --dir $InstallDir --dry-run
+```
+
+## 同机 Web 引导安装
+
+Linux 使用普通账户，检查 `systemctl --user show` 是否可用。Windows x64 使用管理员 PowerShell 和支持私有 ACL 的本地磁盘。选一个空安装目录。已有面板请从原安装目录管理，避免重复注册。当前版本通过 `jmctl-full-linux-amd64 --help` 列出 `--guided`。
+
+1. 从同一可信版本取得适用平台的安装器和校验清单，按上节核验。
+2. 运行安装器并传入 `install --wizard`，直接进入同机 Web 引导，不扫描其他部署。也可以在普通安装菜单中选择「Web 引导安装」。选择空安装目录和节点名。直接回车只在本机打开面板。通过 WireGuard 访问时选择隧道接口的编号，再选择可信来源网段编号。可多选或手填私网地址，多个用逗号分隔。候选网段来自网卡掩码，不能证明网段内所有设备可信。选择额外目的地址不会放宽来源限制。检查后再确认。
+3. 核对安装计划。输入 `m` 注册服务并关闭开机自启，或输入 `y` 注册并允许自启。面板会启动，节点等待网页授权。可选 `f` 只安装文件。
+4. 通过输出的地址进入 `/setup`，立即创建首个管理员。首次注册前只允许可信设备访问。HTTP 入口需通过可信隧道使用。默认回环入口可用 SSH 本地端口转发访问，浏览器中的主机和端口需与安装地址一致。
+5. 在网页点「授权本机 Worker」，进入安装目录，运行网页给出的命令。默认节点在 Linux 使用 `./jmctl worker enroll --local --name default`，在 Windows 使用 `.\jmctl.exe worker enroll --local --name default`。授权过期时在网页重新签发。已注册的节点保留身份，停止后使用 `./jmctl worker start --name default`。
+6. 回到网页检查隧道、心跳和采集器，选择是否启用 HTTPS、MCP 或仓库。可跳过可选项。最后由管理员核对摘要并确认。安装不会代为接管或启动游戏服。
+
+也可以从下载目录直接执行以下命令。示例使用当前账户的默认目录，加入 `--dir ./jm` 可以另选位置。
+
+```bash
+./jmctl-full-linux-amd64 install --guided --apply --no-autostart
+```
+
+| 安装选项 | 用途 |
+|---|---|
+| `--web-bind` 与 `--web-allow` | 明确指定服务器私网 IPv4 和受信来源 CIDR。自动保留服务器自身的隧道地址。 |
+| `--web-alias` | 指定同机另一个 IPv4，沿用相同来源限制。仅允许配合私网主入口使用。 |
+| `--http-port`、`--grpc-port`、`--ws-port`、`--log-port` | 默认依次为 8080、9100、9102、9428。后三者仅限本机。 |
+| `--mirror-dir` 与 `--mirror-repo` | 可选。指向含 main 提交的本地 SHA-1 裸仓库及其来源，例如 `example/config`。需要 Git。首次启动后在 Web 单独确认绑定。GitHub 凭据只在网页输入。未预设镜像时可稍后从 GitOps 页面配置来源。 |
+| `--test-key-file` | 可选。指定可信测试面板导出的 Base64 验收公钥文件。跳过后可完成基本安装，生产晋级仍未获得信任。 |
+| `--log-package` | 轻量版或未内嵌日志组件的自建版本需提供[批准的上游归档](https://github.com/wcpe/JianManager/blob/master/docs/specs/worker-victorialogs-runtime/asset-inventory.md)。 |
+
+同机模式写入面板的 `first_run` 配置，指定 `worker`、`networks`，可选 `alias`、`device`、`mirror_dir` 和 `mirror_repo`。配置在启动时加载。Worker 只信任本次安装的本地 TLS 证书，证书有效期三年。备份包含私有密钥，应限制访问。本地 Git 镜像另行备份。安装中断请使用原版本、原目录和原参数续办。使用已安装的 `./jmctl status` 和 `./jmctl doctor` 核对状态。
+
 ## 用 jmctl 安装
 
 先在目标机[安装独立的 `jmctl`](cli.md#安装命令行工具)，或从 [Releases](https://github.com/wcpe/JianManager/releases) 下载对应平台的文件并核对校验清单。`jmctl --help` 中应包含 `install`。`v0.26.0` 的工具仅支持应急操作，请按[手动部署步骤](../QUICKSTART.md)安装该版本。
@@ -91,3 +221,7 @@ try {
 | 数据恢复 | 做一次 [备份与恢复演练](backups.md) | 仓库连通性、传输信任、文件范围和磁盘空间 |
 
 如果要从旧安装升级，先阅读 [运维手册](../OPERATIONS.md)。不要用另一个新节点挂载仍在运行的节点身份。
+
+## 可选的私网首次配置
+
+仅在关闭开发模式、开启节点 TLS、设置晋级验收公钥、绑定明确私网 IPv4 地址并配置本地 Git 镜像的正式环境使用。将 `JM_FIRST_RUN_WORKER` 设为预定节点名称，`JM_FIRST_RUN_NETWORKS` 设为允许的 IPv4 私网 CIDR 列表，使用逗号分隔并包含本机监听地址。两项留空保留原流程。只接受直接连接和匹配的 Host 与来源，不采用代理转发的地址。仅在受信隧道内提供 HTTP。HTTP 下 MCP 默认关闭，显式启用后仅接受授权的 MCP 传输。Web 可独立配置 HTTPS 和 MCP。使用随安装提供的管理脚本分别启动面板和 Worker，详见[首次使用](workspace.md#首次使用)。
