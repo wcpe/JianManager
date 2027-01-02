@@ -996,6 +996,8 @@ Worker 直接 spawn Go mcbot，通过本机 Unix domain socket 上的 gRPC 通�
 
 Worker 按来源分片校验事件和 Fleet 归属。节点容量对外报告分片代次的最大值，进程内订阅和幂等缓存使用代次之和感知任一分片重启。旧进程的迟到事件不能覆盖当前状态，也不能关闭新订阅。
 
+同一分片的订阅可跨进程重启复用。退出时只淘汰该代及更早的普通状态与心跳，后续代次继续投递，动作回执仍可靠传递。
+
 创建、停止和命令计划按 Bot 归属路由。仅重放已获准入的配置。传输结果未知时保持原路由，避免重试时在另一片重复创建。在线与连接中的 Bot 均占用容量，批次内只为新增占用预留名额。子进程退出会清空 runtime/容量缓存、关闭就绪信号并让 `StreamBotFleetEvents` 以 unavailable 退出，后续 Fleet RPC 懒重拉新 child。Worker gRPC 层另维护按 Bot、worker epoch 与 child generation 绑定的 Fleet ownership 账本：Fleet Apply 与 legacy Create/Delete 串行，ownership 存在时旧接口不得越过 Fleet 修改；停止逐项 accepted 或 already-stopped 后才释放，子进程世代变化时旧 ownership 与幂等缓存失效，相同 idempotencyKey 必须在新 child 重新下发。普通 legacy Bot 与 Fleet Bot 因此在同一进程内隔离，旧 `StreamBotEvents` 不承担 Fleet 生命周期收敛。
 
 Bot 场景保持 **Control Plane 单点解析**（FR-274/352/404）：新会话的 `scenario` 可提交 Scenario V2 JSON 对象或 YAML/JSON 字符串，两种输入都解析为显式 Go DTO、走同一 validator，并冻结为规范 JSON `ScenarioSnapshot`。MCP `loadtest_run_create.scenario` 将结构化对象原样交给同一创建链路，不另设解析或授权旁路。CP 按 seed 与稳定 Bot ordinal 确定性分配 cohort，把单 Bot `{seed,botOrdinal,scenario:{key,steps}}` 信封写入 Fleet assignment；Worker Node 只透传规范 JSON。旧 `orchestrationYaml` 与无编排 `behavior` 仍保留，CP 尽力转换为单 cohort V2 snapshot；转换失败时继续走原 `orchestrated`/legacy 行为，不覆盖原 YAML、不破坏既有会话。完整 Scenario V2 字段与动作语义见 [FR-352 规格](specs/bot-scenario-engine/spec.md)，跨节点执行边界见 [ADR-074](adr/074-bot-distributed-load.md)。

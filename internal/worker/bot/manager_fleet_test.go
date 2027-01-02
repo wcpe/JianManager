@@ -362,3 +362,46 @@ func TestManagerMissingBinaryDoesNotFallback(t *testing.T) {
 	require.False(t, mgr.IsRunning())
 	require.False(t, mgr.CapacitySnapshot().Ready)
 }
+
+// 同一订阅跨受管切换和回滚继续使用。退出消息只能淘汰对应代次，后续代次的状态、心跳和动作必须可达。
+func TestSubscriberSurvivesRuntimeReplacement(t *testing.T) {
+	sub := newEventSubscriber(8)
+	defer sub.stop()
+	receive := func(kind string, generation int64) {
+		t.Helper()
+		select {
+		case event := <-sub.out:
+			require.Equal(t, kind, event.Evt)
+			require.Equal(t, generation, event.WorkerEpochGeneration)
+		case <-time.After(time.Second):
+			t.Fatalf("第 %d 代事件 %s 未送达", generation, kind)
+		}
+	}
+	for old := int64(1); old <= 3; old++ {
+		require.True(t, sub.enqueue(&BotWorkerEvent{Evt: "worker-exit", WorkerEpochGeneration: old}))
+		receive("worker-exit", old)
+		require.True(t, sub.shouldDropInFlight(&BotWorkerEvent{Evt: "bot-state", WorkerEpochGeneration: old}))
+		require.True(t, sub.enqueue(&BotWorkerEvent{Evt: "action-event", WorkerEpochGeneration: old}))
+		receive("action-event", old)
+		for _, kind := range []string{"worker-ready", "heartbeat", "bot-state"} {
+			require.True(t, sub.enqueue(&BotWorkerEvent{Evt: kind, WorkerEpochGeneration: old + 1}))
+			receive(kind, old+1)
+		}
+		require.True(t, sub.shouldDropInFlight(&BotWorkerEvent{Evt: "heartbeat", WorkerEpochGeneration: old}))
+	}
+}
+
+func TestSubscriberLateExitKeepsNewRuntime(t *testing.T) {
+	s := &eventSubscriber{out: make(chan *BotWorkerEvent, 4), limit: 8, retiredThrough: -1}
+	fresh := &BotWorkerEvent{Evt: "bot-state", WorkerEpochGeneration: 3}
+	older := &BotWorkerEvent{Evt: "bot-state", WorkerEpochGeneration: 2}
+	s.out <- &BotWorkerEvent{Evt: "heartbeat", WorkerEpochGeneration: 3}
+	s.out <- older
+	require.True(t, s.enqueue(fresh))
+	require.True(t, s.enqueue(&BotWorkerEvent{Evt: "worker-exit", WorkerEpochGeneration: 2}))
+	require.True(t, s.enqueue(older))
+	require.Equal(t, "heartbeat", s.next().Evt)
+	require.Same(t, fresh, s.next())
+	require.Equal(t, "worker-exit", s.next().Evt)
+	require.Nil(t, s.next())
+}
