@@ -273,9 +273,9 @@ func TestOrphanScan_DockerLeftoverAuto(t *testing.T) {
 
 	s.listContainers = func(context.Context) ([]ManagedContainer, error) {
 		return []ManagedContainer{
-			{UUID: "exited-uuid", Name: "jianmanager-exited-uuid", Running: false},         // 应删
-			{UUID: "running-uuid", Name: "jianmanager-running-uuid", Running: true},        // running → 不删
-			{UUID: "registered-uuid", Name: "jianmanager-registered-uuid", Running: false}, // 在册 → 不删
+			{ID: "id-exited-uuid", UUID: "exited-uuid", Name: "jianmanager-exited-uuid", Running: false}, // 应删
+			{UUID: "running-uuid", Name: "jianmanager-running-uuid", Running: true},                      // running → 不删
+			{UUID: "registered-uuid", Name: "jianmanager-registered-uuid", Running: false},               // 在册 → 不删
 		}, nil
 	}
 	var removed []string
@@ -286,7 +286,7 @@ func TestOrphanScan_DockerLeftoverAuto(t *testing.T) {
 
 	findings := s.ScanOnce()
 	require.Len(t, findings, 3)
-	assert.Equal(t, []string{"jianmanager-exited-uuid"}, removed, "仅删已退出且无主且平台归属的容器")
+	assert.Equal(t, []string{"id-exited-uuid"}, removed, "仅删已退出且无主且平台归属的容器")
 
 	var disposed, blocked int
 	for _, a := range *audits {
@@ -311,9 +311,9 @@ func TestOrphanScan_DockerLeftoverOwnership(t *testing.T) {
 	s, _, audits := newTestScanner(t, t.TempDir(), OrphanPolicyAuto)
 	s.listContainers = func(context.Context) ([]ManagedContainer, error) {
 		return []ManagedContainer{
-			{UUID: "labeled-ok", Name: "jianmanager-labeled-ok", Running: false, ManagedLabel: true, LabelInstanceUUID: "labeled-ok"},
+			{ID: "id-labeled-ok", UUID: "labeled-ok", Name: "jianmanager-labeled-ok", Running: false, ManagedLabel: true, LabelInstanceUUID: "labeled-ok"},
 			{UUID: "labeled-bad", Name: "jianmanager-labeled-bad", Running: false, ManagedLabel: true, LabelInstanceUUID: "someone-else"},
-			{UUID: "legacy", Name: "jianmanager-legacy", Running: false},
+			{ID: "id-legacy", UUID: "legacy", Name: "jianmanager-legacy", Running: false},
 		}, nil
 	}
 	var removed []string
@@ -324,7 +324,7 @@ func TestOrphanScan_DockerLeftoverOwnership(t *testing.T) {
 
 	findings := s.ScanOnce()
 	require.Len(t, findings, 3)
-	assert.ElementsMatch(t, []string{"jianmanager-labeled-ok", "jianmanager-legacy"}, removed,
+	assert.ElementsMatch(t, []string{"id-labeled-ok", "id-legacy"}, removed,
 		"强归属与仅名字格式匹配者删除；标签与容器名矛盾者拒绝")
 
 	joined := ""

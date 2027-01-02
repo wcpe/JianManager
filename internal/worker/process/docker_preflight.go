@@ -2,7 +2,6 @@ package process
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"net/netip"
@@ -12,49 +11,39 @@ import (
 	"strings"
 	"time"
 
-	containertypes "github.com/docker/docker/api/types/container"
-	"github.com/docker/docker/api/types/filters"
-	"github.com/docker/docker/api/types/mount"
-	"github.com/docker/docker/client"
-	"github.com/docker/docker/errdefs"
+	"github.com/containerd/errdefs"
+	containertypes "github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/client"
 )
 
 // 旧版本没有容器启动记录。清单只提示可能漏掉了哪些实例，不能证明实例已退出。
 // 即使清单丢失，也按节点标签和实际挂载查找未接管的容器。
-func (m *Manager) legacyDockerHints(known map[string]bool) error {
+func (m *Manager) legacyDockerHints(known map[string]bool, workDirs *[]string, legacyImport bool) error {
 	f, err := os.Open(filepath.Join(m.pidDir, InstanceIndexFilename))
 	if err != nil {
 		return err
 	}
 	defer f.Close()
-	var idx InstanceIndex
-	if err := json.NewDecoder(io.LimitReader(f, 8<<20)).Decode(&idx); err != nil {
+	raw, err := io.ReadAll(io.LimitReader(f, maxIndexBytes+1))
+	if err != nil {
+		return err
+	}
+	idx, err := DecodeInstanceIndex(raw, legacyImport)
+	if err != nil {
 		return err
 	}
 	for _, inst := range idx.Instances {
-		if inst.ProcessType == string(ProcessTypeDocker) {
-			if inst.UUID == "" {
-				return errors.New("清单中的 Docker 实例缺少标识")
-			}
+		if workDirs != nil && inst.WorkDir != "" {
+			*workDirs = append(*workDirs, inst.WorkDir)
+		}
+		if inst.ProcessType == string(ProcessTypeDocker) && !inst.DockerNeverStarted {
 			known[inst.UUID] = true
 		}
 	}
 	return nil
 }
 
-func (m *Manager) mountsDockerWorkDir(c containertypes.Summary) bool {
-	for _, point := range c.Mounts {
-		if point.Type != mount.TypeBind || point.Destination != containerWorkDir || !filepath.IsAbs(point.Source) {
-			continue
-		}
-		if rel, err := filepath.Rel(m.pidDir, point.Source); err == nil && filepath.IsLocal(rel) {
-			return true
-		}
-	}
-	return false
-}
-
-const dockerStopUnknown = "Docker 容器归属或退出状态未核实，请先检查本节点的容器和引擎"
+const dockerStopUnknown = "Docker 容器归属或退出状态未核实，请先检查本节点的容器和引擎（最低 API " + client.MinAPIVersion + "）"
 
 func (e *StopPreflightEvidence) blockDocker(uuid string) {
 	e.LoadKnown = false
@@ -70,19 +59,35 @@ func VerifyOfflineDocker(ctx context.Context, dir string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	entries, err := os.ReadDir(dir)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
+	_, err := verifyOfflineEngine(ctx, dir, "", "")
+	return err
+}
+
+type offlineDockerCheck struct {
+	destination, legacyID string
+	binding               string
+	err                   error
+}
+
+// VerifyDockerImport 只读检查旧节点。返回值绑定到正式目的目录，不绑定到备份或暂存路径。
+func VerifyDockerImport(ctx context.Context, dir, destination, legacyID string) (string, error) {
+	if !filepath.IsAbs(destination) {
+		return "", errDockerBinding
 	}
-	if err != nil {
-		return err
-	}
+	return verifyOfflineEngine(ctx, dir, destination, legacyID)
+}
+
+func verifyOfflineEngine(ctx context.Context, dir, destination, legacyID string) (string, error) {
 	e := StopPreflightEvidence{LoadKnown: true}
-	NewManager(dir).checkDockerStop(ctx, entries, &e, true)
-	if !e.LoadKnown {
-		return errors.New(dockerStopUnknown)
+	check := offlineDockerCheck{destination: destination, legacyID: legacyID}
+	NewManager(dir).scanDockerStop(ctx, &e, &check)
+	if check.err != nil {
+		return "", check.err
 	}
-	return ctx.Err()
+	if !e.LoadKnown {
+		return "", errors.New(dockerStopUnknown)
+	}
+	return check.binding, ctx.Err()
 }
 
 func localDockerEndpoint(host string) bool {
@@ -101,43 +106,63 @@ func localDockerEndpoint(host string) bool {
 	return ok && filepath.IsAbs(path) && !strings.HasPrefix(path, "//")
 }
 
-// Docker 的不同种类过滤条件按交集计算。分别按名称和平台标签查询，
-// 才能同时覆盖未加标签的旧容器及被改名的带标签容器。
-func listDockerStopContainers(ctx context.Context, cli client.APIClient) ([]containertypes.Summary, error) {
-	var result []containertypes.Summary
-	for _, filter := range []filters.KeyValuePair{
-		filters.Arg("name", containerNamePrefix), filters.Arg("label", containerManagedLabelKey+"="+containerManagedLabelValue),
-	} {
-		list, err := cli.ContainerList(ctx, containertypes.ListOptions{
-			All: true, Limit: maxScannedContainers + 1, Filters: filters.NewArgs(filter),
-		})
-		if err != nil && len(result) > 0 {
-			return nil, errors.New("Docker 容器清单复核中断")
-		}
-		if err != nil {
-			return nil, err
-		}
-		if list == nil || len(list) > maxScannedContainers {
-			return nil, errors.New("Docker 容器清单不完整")
-		}
-		result = append(result, list...)
+// 不能按名称或标签过滤，否则看不到仅保留工作目录挂载的容器。
+// 统一对完整清单设上限，达到截断边界时不能推断某个容器不存在。
+func dockerInventory(ctx context.Context, cli dockerAPI) ([]containertypes.Summary, error) {
+	list, err := cli.ContainerList(ctx, client.ContainerListOptions{All: true, Limit: maxScannedContainers + 1})
+	if err != nil {
+		return nil, err
 	}
-	return result, nil
+	if list == nil || len(list) > maxScannedContainers {
+		return nil, errors.New("Docker 容器清单不完整")
+	}
+	return list, ctx.Err()
 }
 
-// 预检不复用周期扫描器的告警结果。每次预览、准备、提交均重新取证，
-// 只核对当前节点，不能替没有 stdin 句柄的旧容器提交停止。
-func (m *Manager) checkDockerStop(ctx context.Context, entries []os.DirEntry, e *StopPreflightEvidence, offline bool) {
-	owner, err := m.dockerOwner()
+// 目录枚举和记录解析使用同一把锁，之后再向引擎取证。不能在网络调用期间阻塞退出回执。
+func (m *Manager) scanDockerStop(ctx context.Context, e *StopPreflightEvidence, check *offlineDockerCheck) []os.DirEntry {
+	m.indexFileMu.Lock()
+	entries, err := os.ReadDir(m.pidDir)
+	var disk dockerEvidence
+	if err == nil || errors.Is(err, os.ErrNotExist) {
+		disk, err = m.dockerEvidence(entries, check != nil && check.destination != "")
+	}
+	m.indexFileMu.Unlock()
 	if err != nil {
 		e.blockDocker("")
-		return
+		return entries
 	}
+	if check == nil {
+		// 只在读锁内复制目录名。链接解析与引擎调用在锁外进行。
+		m.mu.RLock()
+		for _, inst := range m.instances {
+			if inst.WorkDir != "" {
+				disk.workDirs = append(disk.workDirs, inst.WorkDir)
+			}
+		}
+		m.mu.RUnlock()
+	}
+	m.checkDockerStop(ctx, disk, len(entries) > 0 || len(disk.workDirs) > 0, e, check)
+	return entries
+}
+
+// 预检不复用周期扫描器的告警结果。每次预览、准备、提交均重新取证。
+func (m *Manager) checkDockerStop(ctx context.Context, disk dockerEvidence, hasFiles bool, e *StopPreflightEvidence, check *offlineDockerCheck) {
+	offline := check != nil
+	importing := offline && check.destination != ""
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	known := make(map[string]bool)
+	// 在线服务也不能将另一台引擎的空列表视为旧容器已退出。
+	if disk.present() && disk.saved == "" && (!importing || check.legacyID == "") {
+		if offline {
+			check.err = errDockerUnbound
+		}
+		e.blockDocker("")
+		e.Targets[len(e.Targets)-1].BlockReason = errDockerUnbound.Error()
+		return
+	}
+	owner, known, runs := disk.owner, disk.known, disk.runs
 	verified := make(map[string]StopTargetEvidence)
-	runs := make(map[string]dockerRun)
 	for _, target := range e.Targets {
 		if target.ProcessType != ProcessTypeDocker {
 			continue
@@ -147,26 +172,23 @@ func (m *Manager) checkDockerStop(ctx context.Context, entries []os.DirEntry, e 
 			verified[target.ContainerID] = target
 		}
 	}
-	for _, entry := range entries {
-		switch {
-		case strings.HasSuffix(entry.Name(), dockerRunSuffix):
-			run, ok := m.readDockerRun(entry, owner)
-			if !ok || len(runs) >= maxScannedContainers || ctx.Err() != nil {
-				e.blockDocker("")
-				return
-			}
-			known[run.Instance] = true
-			runs[run.Container] = run
-		case entry.Name() == InstanceIndexFilename:
-			// 运行中的管理器仍有本代实例表和启动记录。离线时不能忽略损坏的旧版线索。
-			if (!entry.Type().IsRegular() || m.legacyDockerHints(known) != nil) && offline {
-				e.blockDocker("")
-				return
-			}
-		}
+	for _, run := range runs {
+		known[run.Instance] = true
 	}
 	host := os.Getenv(client.EnvOverrideHost)
-	if len(known) == 0 && (offline || (len(entries) == 0 && host == "")) {
+	evidence := disk.present()
+	if !evidence {
+		if offline && check.legacyID != "" {
+			check.err = errors.New("当前节点没有 Docker 实例记录，不能指定引擎身份")
+			return
+		}
+		// 即使没有受管清单，旧目录也可能正在被手工启动的容器写入。离线绝不探测外部主机。
+		if !hasFiles && (offline || host == "") {
+			return
+		}
+	}
+	if importing && len(runs) != 0 {
+		check.err = errors.New("请在原节点核实并清理 Docker 容器运行记录后再导入")
 		return
 	}
 	if offline && !localDockerEndpoint(host) {
@@ -180,10 +202,47 @@ func (m *Manager) checkDockerStop(ctx context.Context, entries []os.DirEntry, e 
 		return
 	}
 	defer cli.Close()
-	list, err := listDockerStopContainers(ctx, cli)
+	var proof string
+	if evidence {
+		if offline {
+			if _, err := checkedDockerVersion(ctx, cli); err != nil {
+				check.err = err
+				return
+			}
+		}
+		var confirmedID string
+		if offline {
+			confirmedID = check.legacyID
+		}
+		id, err := disk.verify(ctx, cli, confirmedID)
+		if err != nil {
+			e.blockDocker("")
+			return
+		}
+		proof = dockerProof(owner, id)
+		if importing {
+			newOwner, err := NewManager(check.destination).dockerOwner()
+			if err != nil {
+				check.err = err
+				return
+			}
+			check.binding = dockerProof(newOwner, id)
+		}
+	}
+	dirs := dockerWorkDirs{}
+	dirs.add(m.pidDir)
+	for _, work := range disk.workDirs {
+		dirs.add(work)
+	}
+	list, err := dockerInventory(ctx, cli)
 	if err != nil {
 		// 该节点从未登记过 Docker，且宿主未安装或当前账户无权使用引擎。
-		if len(known) == 0 && (client.IsErrConnectionFailed(err) || errors.Is(err, os.ErrPermission) || errors.Is(err, os.ErrNotExist)) {
+		if !evidence && localDockerEndpoint(host) && errdefs.IsInvalidArgument(err) {
+			if engine, ok := cli.(engineClient); ok && m.legacyEngineUnrelated(ctx, engine, dirs) {
+				return
+			}
+		}
+		if !evidence && (client.IsErrConnectionFailed(err) || !offline && errors.Is(err, os.ErrPermission) || errors.Is(err, os.ErrNotExist)) {
 			return
 		}
 		e.blockDocker("")
@@ -204,8 +263,12 @@ func (m *Manager) checkDockerStop(ctx context.Context, entries []os.DirEntry, e 
 			}
 		}
 		run, recorded := runs[c.ID]
-		if !recorded && worker != owner && !m.mountsDockerWorkDir(c) && !known[name] && !known[instance] {
+		if !recorded && worker != owner && !dirs.overlaps(c) && !known[name] && !known[instance] {
 			continue
+		}
+		if importing {
+			check.err = errors.New("原节点仍有 Docker 容器，请核实并清理后再导入")
+			return
 		}
 		if c.ID == "" || name == "" || (worker != "" && worker != owner) ||
 			(recorded && (run.Instance != name || run.Owner != worker)) ||
@@ -243,10 +306,13 @@ func (m *Manager) checkDockerStop(ctx context.Context, entries []os.DirEntry, e 
 			return
 		}
 	}
+	if proof != "" && m.recheckDockerEngine(ctx, cli, proof) != nil {
+		e.blockDocker("")
+	}
 }
 
 func (r dockerRun) stopped(info containertypes.InspectResponse) bool {
-	if info.ContainerJSONBase == nil || info.ID != r.Container || info.State == nil || info.Config == nil ||
+	if info.ID != r.Container || info.State == nil || info.Config == nil ||
 		info.HostConfig == nil || info.HostConfig.RestartPolicy.Name != containertypes.RestartPolicyDisabled ||
 		strings.TrimPrefix(info.Name, "/") != containerNamePrefix+r.Instance ||
 		info.Config.Labels[containerManagedLabelKey] != containerManagedLabelValue ||

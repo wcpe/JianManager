@@ -7,8 +7,6 @@ import (
 	"path/filepath"
 	"sync"
 
-	containertypes "github.com/docker/docker/api/types/container"
-	"github.com/docker/docker/errdefs"
 	psproc "github.com/shirou/gopsutil/v4/process"
 
 	"github.com/wcpe/JianManager/internal/worker/daemon"
@@ -97,16 +95,7 @@ func (m *Manager) CheckWorldBackupStopped(ctx context.Context, uuid string) erro
 			return ErrWorldBackupNotStopped
 		}
 		defer cli.Close()
-		info, err := cli.ContainerInspect(ctx, containerNamePrefix+uuid)
-		if errdefs.IsNotFound(err) {
-			return nil
-		}
-		// 空策略也可能来自不完整的检查结果，只有明确禁用自动重启才可采集。
-		if err != nil || info.ContainerJSONBase == nil || info.HostConfig == nil || info.HostConfig.RestartPolicy.Name != containertypes.RestartPolicyDisabled {
-			return ErrWorldBackupNotStopped
-		}
-		state := info.State
-		if state == nil || state.Running || state.Restarting || state.Paused || state.Dead || state.Pid != 0 || (state.Status != "exited" && state.Status != "created") {
+		if err := m.checkDockerTarget(ctx, cli, uuid, dir, "", false); err != nil {
 			return ErrWorldBackupNotStopped
 		}
 		return nil
@@ -128,6 +117,10 @@ func (m *Manager) CheckWorldBackupStopped(ctx context.Context, uuid string) erro
 		if err == nil && (rec.WrapperPID <= 0 || m.pidAlive(rec.WrapperPID) || rec.JavaPID > 0 && m.pidAlive(rec.JavaPID)) {
 			return ErrWorldBackupNotStopped
 		}
+	}
+	// 普通进程已停也不能排除有人把存档挂载到手工启动的容器。
+	if err := m.VerifyDockerWorkDir(ctx, uuid, dir); err != nil {
+		return ErrWorldBackupNotStopped
 	}
 	// 现场复查仅取进程目录和运行时名称，不读取参数和环境，也不依赖上轮漂移扫描。
 	inspect := m.inspectBackupDir

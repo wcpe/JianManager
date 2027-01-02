@@ -41,7 +41,7 @@ build-jmagent: build-jm
 
 # 构建前端（FR-283：pnpm workspace，主应用在 apps/control-plane-web）
 build-web:
-	pnpm --filter control-plane-web build
+	APP_VERSION="$(VERSION)" pnpm --filter control-plane-web build
 
 # 扫描三源依赖与许可证，生成 apps/control-plane-web/public/licenses.json（FR-135，开源许可页 /licenses 数据源）。
 # 需 pnpm install 已完成；Go 侧需 go-licenses（go install github.com/google/go-licenses@latest），
@@ -91,6 +91,7 @@ embed-cfr:
 # ServerProbe 不再作为 CP 内嵌物；版本库运行时从来源同步并落既有 CAS，Worker 从 CP 本地拉取。
 # client-updater 内嵌物另见 embed-client-updater。
 VERSION ?= $(shell node scripts/release-metadata.mjs --print-version)
+CLI_LDFLAGS = -s -w -X github.com/wcpe/JianManager/internal/version.Version=jm-cli[$(VERSION)]
 DIST_LDFLAGS = -s -w -X github.com/wcpe/JianManager/internal/version.Version=$(VERSION)
 
 # 交叉编译两平台 Worker 并注入 CP 内嵌目录（FR-278/ADR-062）：CP 随身自带与自身版本一致的
@@ -113,8 +114,8 @@ clear-worker-embed:
 # 不跑此目标时 CP 不内嵌 jmctl，下载端点返回 503，Worker 侧跳过 jmctl 同步。
 embed-jmctl:
 	mkdir -p internal/controlplane/embed/jmctl
-	GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "$(DIST_LDFLAGS)" -o internal/controlplane/embed/jmctl/jmctl-linux-amd64 ./apps/jmctl
-	GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "$(DIST_LDFLAGS)" -o internal/controlplane/embed/jmctl/jmctl-windows-amd64.exe ./apps/jmctl
+	GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "$(CLI_LDFLAGS)" -o internal/controlplane/embed/jmctl/jmctl-linux-amd64 ./apps/jmctl
+	GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "$(CLI_LDFLAGS)" -o internal/controlplane/embed/jmctl/jmctl-windows-amd64.exe ./apps/jmctl
 	go run ./scripts/embed-worker-manifest.go --dir internal/controlplane/embed/jmctl --version $(VERSION) --prefix jmctl
 
 # 两档共用的前端等内嵌（不含 Worker 内嵌）。
@@ -159,11 +160,11 @@ dist-bin: dist-bin-full
 # darwin 一并出：macOS 是 `jm` 的主要使用环境之一（钥匙串实现见 internal/platform/keyring）。
 dist-jm:
 	mkdir -p dist
-	GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "$(DIST_LDFLAGS)" -o dist/jm-windows-amd64.exe ./apps/jm
-	GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "$(DIST_LDFLAGS)" -o dist/jm-linux-amd64 ./apps/jm
-	GOOS=darwin GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "$(DIST_LDFLAGS)" -o dist/jm-darwin-amd64 ./apps/jm
-	GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags "$(DIST_LDFLAGS)" -o dist/jm-darwin-arm64 ./apps/jm
-	GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags "$(DIST_LDFLAGS)" -o dist/jm-linux-arm64 ./apps/jm
+	GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "$(CLI_LDFLAGS)" -o dist/jm-windows-amd64.exe ./apps/jm
+	GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "$(CLI_LDFLAGS)" -o dist/jm-linux-amd64 ./apps/jm
+	GOOS=darwin GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "$(CLI_LDFLAGS)" -o dist/jm-darwin-amd64 ./apps/jm
+	GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags "$(CLI_LDFLAGS)" -o dist/jm-darwin-arm64 ./apps/jm
+	GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags "$(CLI_LDFLAGS)" -o dist/jm-linux-arm64 ./apps/jm
 
 # 本地只打包，正式发布使用 release.yml 各自独立的身份。
 dist-jm-npm: dist-jm dist-jmctl
@@ -179,8 +180,8 @@ dist-jm-npm: dist-jm dist-jmctl
 # 实际部署只有这两类主机。
 dist-jmctl:
 	mkdir -p dist
-	GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "$(DIST_LDFLAGS)" -o dist/jmctl-windows-amd64.exe ./apps/jmctl
-	GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "$(DIST_LDFLAGS)" -o dist/jmctl-linux-amd64 ./apps/jmctl
+	GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "$(CLI_LDFLAGS)" -o dist/jmctl-windows-amd64.exe ./apps/jmctl
+	GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "$(CLI_LDFLAGS)" -o dist/jmctl-linux-amd64 ./apps/jmctl
 
 # 从同版 CP、Worker、轻量 jmctl 生成两个平台的 full 单文件、归档和在线 manifest.json。
 dist-jmctl-full: dist-full dist-jmctl

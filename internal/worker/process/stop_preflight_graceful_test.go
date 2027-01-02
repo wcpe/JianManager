@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	containertypes "github.com/docker/docker/api/types/container"
-	"github.com/docker/docker/errdefs"
+	"github.com/containerd/errdefs"
+	containertypes "github.com/moby/moby/api/types/container"
 	"github.com/stretchr/testify/require"
 )
 
@@ -191,7 +191,7 @@ func (f *managedTestDocker) ContainerInspect(_ context.Context, id string) (cont
 	defer f.mu.Unlock()
 	f.inspected = append(f.inspected, id)
 	if f.missing {
-		return containertypes.InspectResponse{}, errdefs.NotFound(fmt.Errorf("missing"))
+		return containertypes.InspectResponse{}, errdefs.ErrNotFound
 	}
 	if f.refuseInspect {
 		return containertypes.InspectResponse{}, fmt.Errorf("unavailable")
@@ -208,12 +208,10 @@ func (f *managedTestDocker) ContainerInspect(_ context.Context, id string) (cont
 		}
 	}
 	return containertypes.InspectResponse{
-		ContainerJSONBase: &containertypes.ContainerJSONBase{
-			ID: "fakecontainerid0001", Name: "/" + containerNamePrefix + "docker-a",
-			State:      state,
-			HostConfig: &containertypes.HostConfig{RestartPolicy: containertypes.RestartPolicy{Name: f.restart}},
-		},
-		Config: &containertypes.Config{OpenStdin: true, AttachStdin: true, Labels: map[string]string{containerManagedLabelKey: containerManagedLabelValue, containerInstanceLabelKey: uuid}},
+		ID: "fakecontainerid0001", Name: "/" + containerNamePrefix + "docker-a",
+		State:      state,
+		HostConfig: &containertypes.HostConfig{RestartPolicy: containertypes.RestartPolicy{Name: f.restart}},
+		Config:     &containertypes.Config{OpenStdin: true, AttachStdin: true, Labels: map[string]string{containerManagedLabelKey: containerManagedLabelValue, containerInstanceLabelKey: uuid}},
 	}, nil
 }
 
@@ -326,6 +324,10 @@ func TestManagedStopDocker(t *testing.T) {
 				require.NoError(t, err)
 				require.True(t, target.ContainerStopped)
 				require.Equal(t, StateStopped, inst.State)
+				d.mgr.indexMu.Lock()
+				pending := d.mgr.indexDone != nil
+				d.mgr.indexMu.Unlock()
+				require.False(t, pending, "确认停机返回前应已完成清单写入")
 			} else {
 				require.Error(t, err)
 				require.False(t, target.ContainerStopped)

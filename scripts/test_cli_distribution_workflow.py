@@ -7,6 +7,19 @@ from workflow_contract import load
 
 
 class DistributionContract(unittest.TestCase):
+    def test_retry_window_and_reproducible_inputs(self):
+        prepare = str(self.jobs["prepare-embeds"]["steps"])
+        self.assertIn("SOURCE_DATE_EPOCH", prepare)
+        self.assertIn("APP_VERSION", prepare)
+        images = load(".github/workflows/container-images.yml")["jobs"]["build"]
+        for job in (self.jobs["prepare-embeds"], self.jobs["build"], self.jobs["release"], images):
+            uploads = [s for s in job["steps"] if "actions/upload-artifact@" in s.get("uses", "")]
+            self.assertTrue(uploads)
+            for step in uploads:
+                self.assertGreaterEqual(int(step["with"]["retention-days"]), 14)
+        for job in ("npmjs", "github-npm"):
+            self.assertIn("sha256sum --strict -c", str(self.jobs[job]))
+
     def setUp(self):
         self.ci = load(".github/workflows/ci.yml")
         self.release = load(".github/workflows/release.yml")
@@ -27,6 +40,17 @@ class DistributionContract(unittest.TestCase):
         self.assertEqual(self.ci["jobs"]["images"]["needs"], "web-static")
         self.assertEqual(self.ci["jobs"]["images"]["uses"], "./.github/workflows/container-images.yml")
         self.assertNotIn("reuse_release", self.ci["jobs"]["images"].get("with", {}))
+
+    def test_smoke_and_web_use_distribution_version(self):
+        import shutil
+        import subprocess
+        windows = str(self.ci["jobs"]["jmctl-lifecycle-windows"])
+        self.assertIn('jm-cli[$version]', windows)
+        if not shutil.which("make"):
+            self.skipTest("需要 GNU Make")
+        cmd = ["make", "-n", "build-web", "VERSION=1.2.3"]
+        web = subprocess.check_output(cmd, text=True)
+        self.assertIn('APP_VERSION="1.2.3"', web)
 
     def test_each_jm_asset_is_built_once(self):
         steps = self.jobs["build"]["steps"]
@@ -80,6 +104,52 @@ class DistributionContract(unittest.TestCase):
             self.assertTrue((Path(__file__).resolve().parent.parent / path).is_file())
             self.assertLess(commands.index(path), commands.index("sha256sum *"))
         self.assertLess(commands.index("--dry-run"), commands.index("gh release create"))
+
+    def test_verify_release_tag_resolves_exact_remote_ref(self):
+        import os
+        import shutil
+        import subprocess
+        import tempfile
+        if os.name == "nt" or not shutil.which("bash"):
+            self.skipTest("需要原生 Bash")
+        with tempfile.TemporaryDirectory() as d:
+            for name, body in {
+                "git": 'echo "$GITHUB_SHA"',
+                "gh": """case "$2" in
+                  */git/ref/tags/v1.2.3)
+                    case "$SCENARIO" in
+                      deleted) exit 1 ;;
+                      moved) echo commit "$OTHER" ;;
+                      annotated) echo tag "$OTHER" ;;
+                      lightweight) echo commit "$GITHUB_SHA" ;;
+                    esac ;;
+                  */git/tags/"$OTHER") echo commit "$GITHUB_SHA" ;;
+                  *) exit 1 ;;
+                esac""",
+            }.items():
+                tool = Path(d) / name
+                tool.write_text("#!/bin/sh\n" + body + "\n")
+                tool.chmod(0o755)
+            for case in ("deleted", "moved", "annotated", "lightweight"):
+                result = subprocess.run(["bash", "scripts/verify-release-tag.sh"],
+                    cwd=Path(__file__).resolve().parent.parent,
+                    env=dict(PATH=d + os.pathsep + os.environ["PATH"], SCENARIO=case,
+                             GITHUB_REPOSITORY="wcpe/JianManager", GITHUB_REF="refs/tags/v1.2.3",
+                             GITHUB_SHA="1"*40, OTHER="2"*40), capture_output=True)
+                self.assertEqual(result.returncode == 0, case in ("annotated", "lightweight"), case)
+
+    def test_release_rechecks_tag_before_each_writer(self):
+        self.assertEqual(self.release["concurrency"], {"group": "jianmanager-release", "queue": "max"})
+        for job in ("release", "npmjs", "github-npm"):
+            runs = "\n".join(s.get("run", "") for s in self.jobs[job]["steps"])
+            write = "gh release create" if job == "release" else "--publish"
+            self.assertIn("scripts/verify-release-tag", runs)
+            self.assertLess(runs.index("scripts/verify-release-tag"), runs.index(write))
+        release = self.jobs["release"]["steps"][-1]["run"]
+        self.assertIn("--verify-tag", release)
+        self.assertGreaterEqual(release.count("bash scripts/verify-release-tag.sh"), 3)
+        for job in ("npmjs", "github-npm"):
+            self.assertIn("GH_TOKEN", self.jobs[job]["steps"][-1]["env"])
 
     def test_release_reuses_matching_assets_and_rejects_mutation(self):
         commands = "\n".join(step.get("run", "") for step in self.jobs["release"]["steps"])

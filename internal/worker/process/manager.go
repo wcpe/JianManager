@@ -123,15 +123,20 @@ type Manager struct {
 	inspectBackupDir func(context.Context, string) error
 	mu               sync.RWMutex
 	instances        map[string]*Instance
+	registering      map[string]int  // 建目录前登记，直至日志和启动配置同步完成，由 mu 保护。
+	deleting         map[string]bool // 删除托管目录期间也保护尚未恢复登记的 UUID，由 mu 保护。
 	serversDir       string
 	onOutput         func(instanceID string, stream string, data []byte)
 	// pidDir 存放 daemon wrapper 的 PID 文件目录。
 	pidDir string
 	// indexMu / indexDirty / indexDone 是实例清单快照的写盘合并控制
 	// （见 instance_index.go 的 refreshInstanceIndexAsync）。
-	indexMu    sync.Mutex
-	indexDirty bool
-	indexDone  chan struct{} // 非空表示写入中，合并的最后一次写盘结束时关闭
+	// 仅信任本代刚写入的快照，避免将新分配但还未启动的 Docker 实例误认成历史部署。
+	indexFileMu sync.Mutex
+	localIndex  os.FileInfo
+	indexMu     sync.Mutex
+	indexDirty  bool
+	indexDone   chan struct{} // 非空表示写入中，合并的最后一次写盘结束时关闭
 	// onStateChange 实例状态变更回调，用于 StreamInstanceEvents 推送。
 	onStateChange func(instanceUUID string, oldState, newState InstanceState)
 	// onCrash 进程非正常退出回调，用于组装崩溃快照上报 CP。
@@ -683,6 +688,16 @@ func (m *Manager) emitObservedState(uuid string, oldState, newState InstanceStat
 
 // 托管进程由 jmctl 读取本机清单。人工恢复和正常启停完成时也要取代上次复核的结论。
 func (m *Manager) emitActionResult(uuid string, strategy IProcessCommand, oldState, newState InstanceState) {
+	if _, docker := strategy.(*dockerStrategy); docker && oldState != newState {
+		// 返回后调用方可能立即关闭 Worker 或导入该目录。复用单飞写盘并在锁外有界等待，
+		// 已确认的容器结果不因旁路快照超时而改判。保留未确认启动的过渡态。
+		m.refreshInstanceIndexAsync("docker:" + string(newState))
+		if !m.waitInstanceIndexIdle(3 * time.Second) {
+			slog.Warn("Docker 实例清单仍在写入，请在离线维护前复核状态", "instanceId", uuid, "state", newState)
+		}
+		m.emitStateChange(uuid, oldState, newState)
+		return
+	}
 	if _, managed := strategy.(daemonObserver); managed {
 		m.emitObservedState(uuid, oldState, newState)
 		return
@@ -744,16 +759,30 @@ type InstanceSnapshot struct {
 	ForeignCmdline string
 }
 
-// snapshotStateLocked 供心跳和本机清单共用。调用方须持有 Manager 的读锁或写锁。
-// daemon 的策略状态只描述 wrapper，业务状态由进程复核更新。
-func (inst *Instance) snapshotStateLocked() InstanceState {
-	if inst.State != StateRunning || inst.strategy == nil {
-		return inst.State
+// snapshotLocked 只读进程内状态。调用方持有管理器锁，不能等待 Docker 请求或启动锁。
+// Docker PID 由心跳在锁外刷新，daemon 的业务状态由进程复核更新。
+func (inst *Instance) snapshotLocked() (InstanceState, int) {
+	state := inst.State
+	if inst.strategy == nil {
+		return state, 0
 	}
-	if _, daemonOwned := inst.strategy.(daemonObserver); !daemonOwned && inst.strategy.State() == StateCrashed {
-		return StateCrashed
+	if d, ok := inst.strategy.(*dockerStrategy); ok {
+		if !d.mu.TryLock() {
+			return state, 0
+		}
+		defer d.mu.Unlock()
+		if state == StateRunning && d.state == StateCrashed {
+			state = StateCrashed
+		}
+		if d.closed || d.state != StateRunning && d.state != StateStopping {
+			return state, 0
+		}
+		return state, d.snapshotPID
 	}
-	return inst.State
+	if _, daemonOwned := inst.strategy.(daemonObserver); state == StateRunning && !daemonOwned && inst.strategy.State() == StateCrashed {
+		state = StateCrashed
+	}
+	return state, inst.strategy.GetPID()
 }
 
 // GetAllInstanceStates 返回所有实例的状态快照（用于心跳上报）。
@@ -762,6 +791,15 @@ func (m *Manager) GetAllInstanceStates() []InstanceSnapshot {
 	states := make([]InstanceSnapshot, 0, len(uuids))
 	for _, uuid := range uuids {
 		checked, obs, err := m.InspectLifecycle(uuid)
+		m.mu.RLock()
+		var docker *dockerStrategy
+		if inst := m.instances[uuid]; inst != nil && (inst.State == StateRunning || inst.State == StateStopping) {
+			docker, _ = inst.strategy.(*dockerStrategy)
+		}
+		m.mu.RUnlock()
+		if docker != nil {
+			docker.GetPID()
+		}
 		m.mu.RLock()
 		inst := m.instances[uuid]
 		if inst == nil {
@@ -778,11 +816,7 @@ func (m *Manager) GetAllInstanceStates() []InstanceSnapshot {
 				obs.CircuitReason, _ = m.isCircuitBroken(uuid)
 			}
 		}
-		state := inst.snapshotStateLocked()
-		pid := 0
-		if inst.strategy != nil {
-			pid = inst.strategy.GetPID()
-		}
+		state, pid := inst.snapshotLocked()
 		fault, reason := m.healthFault(uuid)
 		if obs != nil && obs.CircuitReason != "" {
 			fault, reason = HealthFaultCircuitBroken, obs.CircuitReason
@@ -807,6 +841,33 @@ func (m *Manager) GetAllInstanceStates() []InstanceSnapshot {
 	return states
 }
 
+var ErrInstanceExists = errors.New("实例已存在")
+
+// BeginRegistration 在创建工作目录和登记日志前占用实例标识。重推规格仍可并发，删除与登记互斥。
+// 只在 mu 下检查、增减计数，不持锁执行文件操作或日志注册。
+func (m *Manager) BeginRegistration(uuid string) (func(), error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.managedResume != nil {
+		return nil, errManagedStopping
+	}
+	if m.deleting[uuid] {
+		return nil, fmt.Errorf("实例 %s 正在删除", uuid)
+	}
+	if m.registering == nil {
+		m.registering = make(map[string]int)
+	}
+	m.registering[uuid]++
+	return sync.OnceFunc(func() {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		m.registering[uuid]--
+		if m.registering[uuid] == 0 {
+			delete(m.registering, uuid)
+		}
+	}), nil
+}
+
 // Create 创建实例（但不启动）。processType 决定启动方式（direct/daemon/docker/rcon）。// jdkPath / jdkBinPath 非空时会被注入到实例启动时的环境。
 // stopCommand 为优雅停止命令（按角色派生：MC 后端 stop / 代理 end），空时回退默认 stop。
 // probePort 为实例 ServerProbe /metrics 端口（CP 分配），供心跳采集器自采富指标；0=未部署。
@@ -818,8 +879,11 @@ func (m *Manager) Create(uuid, name, startCommand, stopCommand, workDir string, 
 	if m.managedResume != nil {
 		return errManagedStopping
 	}
+	if m.deleting[uuid] {
+		return fmt.Errorf("实例 %s 正在删除", uuid)
+	}
 	if _, exists := m.instances[uuid]; exists {
-		return fmt.Errorf("实例 %s 已存在", uuid)
+		return fmt.Errorf("%w: %s", ErrInstanceExists, uuid)
 	}
 	// 注销会清理本实例的记账。Worker 重启后 CP 重登同一 daemon 时必须保留持久化的熔断。
 	restored := processType == ProcessTypeDaemon && m.restorePersistedCircuit(uuid)
@@ -1021,13 +1085,16 @@ func (m *Manager) GetRCONConfig(uuid string) (port int, password string, err err
 // 策略未启动或已退出时返回 0。
 func (m *Manager) GetInstancePID(uuid string) int {
 	m.mu.RLock()
-	defer m.mu.RUnlock()
-
-	inst, exists := m.instances[uuid]
-	if !exists || inst.strategy == nil {
+	inst := m.instances[uuid]
+	if inst == nil || inst.strategy == nil {
+		m.mu.RUnlock()
 		return 0
 	}
-
+	if docker, ok := inst.strategy.(*dockerStrategy); ok {
+		m.mu.RUnlock()
+		return docker.GetPID()
+	}
+	defer m.mu.RUnlock()
 	return inst.strategy.GetPID()
 }
 
@@ -1332,7 +1399,7 @@ func (m *Manager) startWithPolicy(ctx context.Context, uuid string, inst *Instan
 			prevState := inst.State
 			inst.State = oldState
 			m.mu.Unlock()
-			m.emitStateChange(uuid, prevState, oldState)
+			m.emitActionResult(uuid, strategy, prevState, oldState)
 			return fmt.Errorf("启动实例 %s 被取消（可重试）: %w", uuid, err)
 		}
 		m.mu.Lock()
@@ -1823,6 +1890,83 @@ func (m *Manager) Remove(uuid string) error {
 
 // removeLocked 在已持有实例生命周期锁时移除实例记录。
 func (m *Manager) removeLocked(uuid string, inst *Instance) error {
+	return m.removeWithCleanupLocked(uuid, inst, nil)
+}
+
+// RemovalDirectory 在同一读锁下取删除预览，执行时仍须复核状态和目录。
+func (m *Manager) RemovalDirectory(uuid string) (string, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	inst := m.instances[uuid]
+	if inst == nil {
+		return "", nil
+	}
+	if inst.State != StateStopped && inst.State != StateCrashed {
+		return "", fmt.Errorf("实例进程仍在运行（状态 %s），拒绝删除工作目录", inst.State)
+	}
+	return inst.WorkDir, nil
+}
+
+// RemoveForDelete 先在实例操作锁内核实目录，再终止残留策略。只有目录清理完成后才撤销登记。
+// 注册缺失时也保留 UUID，阻止面板重推或周期接管在磁盘操作期间插入新实例。
+func (m *Manager) RemoveForDelete(ctx context.Context, uuid string, work string, cleanup func(string) error) error {
+	m.mu.RLock()
+	inst := m.instances[uuid]
+	m.mu.RUnlock()
+	if inst != nil {
+		if err := inst.operationMu.LockContext(ctx); err != nil {
+			return err
+		}
+		defer inst.operationMu.Unlock()
+	}
+	m.mu.Lock()
+	_, pending := m.takeoverPending[uuid]
+	if m.managedResume != nil || pending || m.deleting[uuid] || m.registering[uuid] > 0 || m.instances[uuid] != inst ||
+		inst != nil && (inst.WorkDir != "" && inst.WorkDir != work || inst.backupOp != backupIdle || inst.State != StateStopped && inst.State != StateCrashed) {
+		m.mu.Unlock()
+		return fmt.Errorf("实例 %s 状态或目录已变化，请重新核对", uuid)
+	}
+	if m.deleting == nil {
+		m.deleting = make(map[string]bool)
+	}
+	m.deleting[uuid] = true
+	m.mu.Unlock()
+	defer func() { m.mu.Lock(); delete(m.deleting, uuid); m.mu.Unlock() }()
+
+	verify := func() error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if cleanup != nil {
+			if err := m.VerifyDockerWorkDir(ctx, uuid, work); err != nil {
+				return fmt.Errorf("无法核对 Docker 工作目录占用，已保留文件: %w", err)
+			}
+		}
+		return nil
+	}
+	if err := verify(); err != nil {
+		return err
+	}
+	finish := func() error {
+		m.ReapDaemonForDelete(uuid)
+		if cleanup == nil {
+			return nil
+		}
+		if err := verify(); err != nil {
+			return err
+		}
+		if err := cleanup(work); err != nil {
+			return fmt.Errorf("删除工作目录失败: %w", err)
+		}
+		return nil
+	}
+	if inst == nil {
+		return finish()
+	}
+	return m.removeWithCleanupLocked(uuid, inst, finish)
+}
+
+func (m *Manager) removeWithCleanupLocked(uuid string, inst *Instance, finish func() error) error {
 	m.mu.Lock()
 	if m.managedResume != nil {
 		m.mu.Unlock()
@@ -1845,6 +1989,11 @@ func (m *Manager) removeLocked(uuid string, inst *Instance) error {
 	m.mu.Unlock()
 	if err := m.terminateStrategy(inst, strategy); err != nil {
 		return err
+	}
+	if finish != nil {
+		if err := finish(); err != nil {
+			return err
+		}
 	}
 
 	m.mu.Lock()

@@ -51,6 +51,9 @@ func TestRV016RPCStartAndRestartCancellation(t *testing.T) {
 			m.SetMemGuard(process.MemGuardConfig{Disabled: true})
 			const uuid = "rv016-rpc"
 			require.NoError(t, m.Create(uuid, "实例", "sleep 60", "", t.TempDir(), nil, false, process.ProcessTypeDaemon, "", "", 0, 0))
+			// RPC 处理结束后，取消触发的终态清单仍可能在写入。先关闭下方注册的
+			// RPC 客户端与服务，再由 Remove 等待清单写完，最后交给 TempDir 回收。
+			t.Cleanup(func() { require.NoError(t, m.Remove(uuid)) })
 			require.NoError(t, daemon.NewPIDFile(daemon.PIDFileName(pidDir, uuid)).WriteRecord(daemon.PIDRecord{WrapperPID: os.Getpid(), JavaPID: os.Getpid(), InstanceUUID: uuid}))
 			// 先确认服务端进入启动流程，再从客户端取消。拦截器记录处理函数
 			// 真正退出的时刻，避免在客户端先返回时误判状态已经收敛。

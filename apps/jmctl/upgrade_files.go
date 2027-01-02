@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	workerprocess "github.com/wcpe/JianManager/internal/worker/process"
 )
 
 // 回退记录只保存不可变制品信息，切换时从当前清单继承节点身份、绑定和启动策略。
@@ -22,6 +23,7 @@ type upgradeRevision struct {
 }
 
 type upgradeChange struct {
+	confirmLegacyEngine bool
 	upgradeComponentResult
 	target                                 componentTarget
 	next                                   upgradeRevision
@@ -106,7 +108,15 @@ func (m *jmctlManifest) retainPreviousWorker(t componentTarget) error {
 	return m.retainWorkerImage(p.component(t))
 }
 
-func (rt upgradeRuntime) plan(ctx context.Context, t componentTarget, tool jmctlManifestComponent, artifacts map[string]PlannedArtifact, kind string) (upgradeChange, error) {
+func verifyUpgradeEngine(ctx context.Context, t componentTarget, expected, legacyID string, commit bool) (string, error) {
+	dir := filepath.Join(componentDataRoot(t), "var", "servers")
+	if err := rejectInstallLinks(dir); err != nil {
+		return "", err
+	}
+	return workerprocess.CheckUpgradeBinding(ctx, dir, workerprocess.UpgradeEngineCheck{Expected: expected, LegacyID: legacyID, Commit: commit})
+}
+
+func (rt upgradeRuntime) plan(ctx context.Context, t componentTarget, tool jmctlManifestComponent, artifacts map[string]PlannedArtifact, kind, legacyID string) (upgradeChange, error) {
 	c := t.Component
 	if t.Role == "worker" {
 		c.EmergencySHA256 = upgradeEmergencySHA(c, tool)
@@ -134,7 +144,7 @@ func (rt upgradeRuntime) plan(ctx context.Context, t componentTarget, tool jmctl
 		if cmp, ok := compareReleaseVersions(c.Version, change.next.Version); ok && cmp > 0 {
 			return change, errors.New("目标版本低于已安装版本，请核对 rollback 备份")
 		}
-	} else if c.PreviousVersion != nil {
+	} else if kind != "binding" && c.PreviousVersion != nil {
 		change.next = *c.PreviousVersion
 		if err := change.next.validate(c.Role); err != nil {
 			return change, err
@@ -162,6 +172,17 @@ func (rt upgradeRuntime) plan(ctx context.Context, t componentTarget, tool jmctl
 	}
 	if c.Role == "jmctl" {
 		return change, nil
+	}
+	if c.Role == "worker" && (change.Changed && artifacts != nil || legacyID != "") {
+		endpoint, err := verifyUpgradeEngine(ctx, t, "", legacyID, false)
+		if err != nil {
+			return change, err
+		}
+		change.DockerEndpoint = endpoint
+		change.confirmLegacyEngine = legacyID != ""
+		if !change.Changed && legacyID != "" {
+			change.ResumeStep = "核实并登记原 Docker 引擎，保留当前版本和运行状态"
+		}
 	}
 	if change.Changed {
 		if _, err := existingUpgradeDirectory(t, next); err != nil {

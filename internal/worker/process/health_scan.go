@@ -883,6 +883,10 @@ func (s *HealthScanner) scanOne(uuid string, pol HealthPolicy, now time.Time) He
 
 	// 2) 存活维度：复用456 同源证据。
 	ev := s.liveness(uuid)
+	if ev.inconclusive {
+		s.clearSuspicion(uuid)
+		return HealthReport{UUID: uuid, Reason: ev.Detail}
+	}
 	if !ev.Running {
 		s.clearSuspicion(uuid)
 		reason := "进程/容器不存活"

@@ -17,7 +17,10 @@ func (s *Server) ProbeInstanceEvidence(ctx context.Context, req *workerpb.ProbeI
 	if len(uuids) > maxEvidenceBatch {
 		uuids = uuids[:maxEvidenceBatch]
 	}
-	evidences := s.manager.ProbeInstanceEvidence(uuids)
+	evidences := s.manager.ProbeInstanceEvidenceContext(ctx, uuids)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	resp := &workerpb.ProbeInstanceEvidenceResponse{Evidence: make([]*workerpb.InstanceEvidence, 0, len(evidences))}
 	for _, e := range evidences {
 		resp.Evidence = append(resp.Evidence, &workerpb.InstanceEvidence{

@@ -12,8 +12,8 @@ import (
 	"sync/atomic"
 	"testing"
 
-	containertypes "github.com/docker/docker/api/types/container"
-	"github.com/docker/docker/api/types/mount"
+	containertypes "github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/mount"
 	"github.com/stretchr/testify/require"
 
 	"github.com/wcpe/JianManager/internal/localipc"

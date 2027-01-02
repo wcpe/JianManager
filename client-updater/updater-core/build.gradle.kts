@@ -61,10 +61,17 @@ fun gitDirty(): String {
 val updaterBuildVersion = providers.gradleProperty("updaterVersion").orElse(project.version.toString()).get()
 val updaterGitCommit = gitOutput("rev-parse", "--short=12", "HEAD")
 val updaterGitDirty = gitDirty()
-val updaterBuildTime = Instant.now().toString()
+// 同一提交重跑正式流水线必须产生相同的内嵌字节。
+val sourceEpoch = providers.environmentVariable("SOURCE_DATE_EPOCH").orNull
+    ?: gitOutput("show", "-s", "--format=%ct", "HEAD")
+val updaterBuildTime = Instant.ofEpochSecond(sourceEpoch.toLongOrNull() ?: 0L).toString()
 val generatedBuildInfoDir = layout.buildDirectory.dir("generated/resources/build-info")
 
 val generateBuildInfo by tasks.registering {
+    inputs.property("version", updaterBuildVersion)
+    inputs.property("commit", updaterGitCommit)
+    inputs.property("dirty", updaterGitDirty)
+    inputs.property("buildTime", updaterBuildTime)
     outputs.dir(generatedBuildInfoDir)
     doLast {
         val file = generatedBuildInfoDir.get().file("META-INF/jm-updater-core.properties").asFile

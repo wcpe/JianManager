@@ -127,6 +127,22 @@ func absTestPath(elems ...string) string {
 	return filepath.Join(append([]string{root}, elems...)...)
 }
 
+// HTTP 201 仅表示任务已登记。任务状态提交后还要写站内信，等最后一次写库完成
+// 再结束用例，避免 Windows 清理临时库时与后台任务争用文件句柄。
+func requireBinaryProvisionFinished(t *testing.T, db *gorm.DB, taskID string) {
+	t.Helper()
+	require.NotEmpty(t, taskID)
+	require.Eventually(t, func() bool {
+		var count int64
+		err := db.Model(&model.Notification{}).Where("task_id = ?", taskID).Count(&count).Error
+		return err == nil && count > 0
+	}, 15*time.Second, 20*time.Millisecond, "等待二进制搭建任务完成终态通知")
+	var task model.Task
+	require.NoError(t, db.Where("task_id = ?", taskID).First(&task).Error)
+	require.Equal(t, model.TaskKindBinaryProvision, task.Kind)
+	require.Equal(t, model.TaskStateSucceeded, task.State, task.Error)
+}
+
 // TestProvisionRequestValidation 参数校验与 MC 路径回归保护。
 func TestProvisionRequestValidation(t *testing.T) {
 	db := setupTestDB(t)
@@ -168,6 +184,8 @@ func TestProvisionRequestValidation(t *testing.T) {
 			},
 		}, adminToken)
 		require.Equal(t, http.StatusCreated, resp.Code, resp.Body.String())
+		taskID, _ := parseJSON(t, resp)["taskId"].(string)
+		requireBinaryProvisionFinished(t, db, taskID)
 	})
 
 	t.Run("binary 越界 node_file 为 422 且不建实例", func(t *testing.T) {
@@ -220,17 +238,7 @@ func TestBinaryProvisionRouteEndToEnd(t *testing.T) {
 	require.Zero(t, wrapper.Instance.JDKID, "编译型二进制不绑定 JDK")
 	require.Equal(t, "./beacon-1.1.0-linux-amd64", wrapper.Instance.StartCommand)
 
-	require.Eventually(t, func() bool {
-		var task model.Task
-		if err := db.Where("task_id = ?", wrapper.TaskID).First(&task).Error; err != nil {
-			return false
-		}
-		return task.State == model.TaskStateSucceeded
-	}, 3*time.Second, 20*time.Millisecond, "二进制搭建任务应进入 succeeded")
-
-	var task model.Task
-	require.NoError(t, db.Where("task_id = ?", wrapper.TaskID).First(&task).Error)
-	require.Equal(t, model.TaskKindBinaryProvision, task.Kind)
+	requireBinaryProvisionFinished(t, db, wrapper.TaskID)
 
 	// 取件请求已下发：目标文件名、来源类别与地址均随请求直达 Worker。
 	req := worker.lastFetch()

@@ -134,10 +134,19 @@ func TestResolveKeyEncryptor_ExistingDataRequiresPersistedKey(t *testing.T) {
 	require.ErrorIs(t, statErr, os.ErrNotExist)
 }
 
-func TestResolveKeyEncryptor_ExistingDataDoesNotAcceptNewEnvKey(t *testing.T) {
+func TestResolveKeyEncryptor_ExistingDataUsesOriginalEnvironmentKey(t *testing.T) {
 	path := keyEncFilePath(t)
-	_, _, err := ResolveKeyEncryptorWithExistingData("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=", false, path, true)
-	require.ErrorIs(t, err, ErrExistingEncryptedDataWithoutKey)
+	key := randSecretB64(t)
+	first, _, err := ResolveKeyEncryptor(key, false, path)
+	require.NoError(t, err)
+	encrypted, err := first.Encrypt("fixture")
+	require.NoError(t, err)
+	restart, source, err := ResolveKeyEncryptorWithExistingData(key, false, path, true)
+	require.NoError(t, err)
+	require.Equal(t, KeyEncSourceEnv, source)
+	value, err := restart.Decrypt(encrypted)
+	require.NoError(t, err)
+	require.Equal(t, "fixture", value)
 	require.NoFileExists(t, path)
 }
 
@@ -266,4 +275,16 @@ func TestDevKeyEncSecret_IsValidBase64Len(t *testing.T) {
 	raw, err := base64.StdEncoding.DecodeString(DevKeyEncSecretBase64)
 	require.NoError(t, err)
 	require.Len(t, raw, keyEncSecretLen)
+}
+
+func TestProductionRejectsDevelopmentKey(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "key")
+	require.NoError(t, os.WriteFile(file, []byte(DevKeyEncSecretBase64), 0600))
+	for _, existing := range []bool{false, true} {
+		for _, source := range []string{"", DevKeyEncSecretBase64, DevKeyEncSecretBase64[:10] + "\n" + DevKeyEncSecretBase64[10:]} {
+			enc, _, err := ResolveKeyEncryptorWithExistingData(source, false, file, existing)
+			require.ErrorIs(t, err, ErrInvalidKeyEncSecret)
+			require.Nil(t, enc)
+		}
+	}
 }

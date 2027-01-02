@@ -17,6 +17,15 @@ spec.loader.exec_module(smoke)
 
 
 class CLISmokeTest(unittest.TestCase):
+    def test_smoke_build_uses_packaged_cli_version(self):
+        def build(args, *rest):
+            self.assertIn("Version=jm-cli[1.2.3]", args[args.index("-ldflags")+1])
+            Path(args[args.index("-o")+1]).write_bytes(b"jm-cli[1.2.3]")
+            return subprocess.CompletedProcess(args, 0)
+
+        with tempfile.TemporaryDirectory() as d, patch.object(smoke, "run", build):
+            smoke.prepare(Path(d) / "dist", "1.2.3", "linux-amd64", ("jm", "jmctl"), None)
+
     def test_supported_tools(self):
         self.assertEqual(smoke.target("Linux", "x86_64"), ("linux-amd64", ("jm", "jmctl")))
         self.assertEqual(smoke.target("Windows", "AMD64"), ("windows-amd64", ("jm", "jmctl")))

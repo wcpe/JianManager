@@ -10,6 +10,7 @@ import (
 	"time"
 
 	cpconfig "github.com/wcpe/JianManager/internal/controlplane/config"
+	"github.com/wcpe/JianManager/internal/controlplane/sqlitepath"
 	"github.com/wcpe/JianManager/internal/worker/register"
 	"gopkg.in/yaml.v3"
 )
@@ -92,18 +93,28 @@ func (c *legacyPart) prepareCP(root, dest string, req *InstallRequest, doc map[s
 	if cfg.Server.Port < 1 || cfg.Server.Port > 65535 || cfg.GRPC.Port < 1 || cfg.GRPC.Port > 65535 {
 		return errors.New("旧面板监听端口无效")
 	}
-	if cfg.Database.Driver != "sqlite" || cfg.Database.DSN == "" || strings.ContainsAny(cfg.Database.DSN, "?#") || strings.HasPrefix(cfg.Database.DSN, "file:") {
+	parsed, err := sqlitepath.Parse(cfg.Database.DSN)
+	if cfg.Database.Driver != "sqlite" || err != nil || parsed.Memory || strings.HasPrefix(cfg.Database.DSN, "file:") {
 		return errors.New("仅支持本机 SQLite 普通文件，外部数据库或 URI 需单独迁移")
+	}
+	// 受管配置固定为普通文件名。旧驱动忽略的 URI 选项不影响定位，不能静默丢弃生效的驱动选项。
+	if len(parsed.Query) != 0 {
+		return errors.New("原 SQLite 使用自定义驱动选项，请单独迁移并核对配置")
 	}
 	dataDir := env["JIANMANAGER_DATA_DIR"]
 	if dataDir == "" {
 		dataDir = "data"
 	}
-	c.Database, err = c.path(root, cfg.Database.DSN)
+	c.Database, err = c.path(root, parsed.Path)
 	if err != nil {
 		return err
 	}
-	if st, err := os.Stat(c.Database); err != nil || !st.Mode().IsRegular() || st.Size() == 0 {
+	// 导入仍只允许部署根内的普通文件。清理路径后的导入候选必须与旧面板实际打开的文件一致。
+	loc, err := sqlitepath.Resolve(cfg.Database.DSN, c.work, false)
+	if err != nil {
+		return errors.New("面板原数据库不存在或为空，禁止初始化新库")
+	}
+	if st, err := os.Stat(c.Database); err != nil || !os.SameFile(st, loc.File) || st.Size() == 0 {
 		return errors.New("面板原数据库不存在或为空，禁止初始化新库")
 	}
 	c.Data, err = c.path(root, dataDir)

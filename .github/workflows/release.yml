@@ -38,6 +38,11 @@ on:
     tags: ['v*']
   workflow_dispatch:
 
+# 各正式版依次完成所有发布渠道，防止两个版本交错改写 latest。
+concurrency:
+  group: jianmanager-release
+  queue: max
+
 permissions:
   contents: read
 
@@ -181,6 +186,8 @@ jobs:
 
       - name: 前端依赖与构建 + 许可清单（pnpm workspace）
         shell: bash
+        env:
+          APP_VERSION: ${{ needs.metadata.outputs.version }}
         run: |
           set -euo pipefail
           corepack enable
@@ -194,6 +201,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          export SOURCE_DATE_EPOCH
+          SOURCE_DATE_EPOCH=$(git show -s --format=%ct HEAD)
           (cd client-updater && ./gradlew --no-daemon :wedge:jar :updater-core:jar)
           mkdir -p internal/controlplane/embed/client-updater
           cp client-updater/wedge/build/libs/wedge-*.jar internal/controlplane/embed/client-updater/wedge.jar || {
@@ -223,7 +232,7 @@ jobs:
           path: |
             internal/controlplane/embed/dist/
             internal/controlplane/embed/client-updater/
-          retention-days: 1
+          retention-days: 14
           include-hidden-files: true # 保留各目录 .gitignore 占位，避免空目录被丢弃
 
       - name: 上传 Worker embed 产物（cfr）
@@ -231,7 +240,7 @@ jobs:
         with:
           name: embed-worker
           path: internal/worker/embed/cfr/
-          retention-days: 1
+          retention-days: 14
           include-hidden-files: true
 
   # ───────────────────────── go-test：Go 编译/静态检查/单测（发布前门禁） ─────────────────────────
@@ -382,7 +391,7 @@ jobs:
           set -euo pipefail
           # 必须在 CP 编译前注入：go:embed 只打包编译期已存在的文件，漏掉则发布
           # 版 CP 的 /downloads/jmctl-* 恒 503,install-worker 分发与升级同步失效。
-          LDFLAGS="-s -w -X github.com/wcpe/JianManager/internal/version.Version=${VERSION}"
+          LDFLAGS="-s -w -X github.com/wcpe/JianManager/internal/version.Version=jm-cli[${VERSION}]"
           mkdir -p internal/controlplane/embed/jmctl
           GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "${LDFLAGS}" \
             -o internal/controlplane/embed/jmctl/jmctl-windows-amd64.exe ./apps/jmctl
@@ -449,7 +458,7 @@ jobs:
           set -euo pipefail
           # 每件制品只有一个来源。Windows 作业提供 exe，Linux 作业提供 Linux 及 macOS，
           # 避免后续合并下载时同名文件覆盖已经通过 smoke 的程序。
-          LDFLAGS="-s -w -X github.com/wcpe/JianManager/internal/version.Version=${VERSION}"
+          LDFLAGS="-s -w -X github.com/wcpe/JianManager/internal/version.Version=jm-cli[${VERSION}]"
           mkdir -p dist
           for target in $JM_TARGETS; do
             os="${target%%/*}"
@@ -478,7 +487,7 @@ jobs:
           # 可后续增量」，此处兑现。
           # 只出 linux/windows amd64：jmctl 直连本机 daemon 的 socket/命名管道，
           # 实际部署只有这两类主机。
-          LDFLAGS="-s -w -X github.com/wcpe/JianManager/internal/version.Version=${VERSION}"
+          LDFLAGS="-s -w -X github.com/wcpe/JianManager/internal/version.Version=jm-cli[${VERSION}]"
           mkdir -p dist
           for target in $JMCTL_TARGETS; do
             [[ "$target" == "${{ matrix.os }}/${{ matrix.arch }}" ]] || continue
@@ -510,12 +519,12 @@ jobs:
           fi
           go run ./scripts/jmctl-package -dist "$PWD/dist" -version "$VERSION" -os "${{ matrix.os }}" -arch "${{ matrix.arch }}"
 
-      - name: 上传二进制产物（供 smoke 校验，retention 1 天）
+      - name: 上传二进制产物（供 smoke 校验，retention 14 天）
         uses: actions/upload-artifact@v7
         with:
           name: binaries-${{ matrix.os }}-${{ matrix.arch }}
           path: dist/*
-          retention-days: 1
+          retention-days: 14
 
   # ───────────────────────── smoke：原生执行发布二进制、核对版本与离线安装 ─────────────────────────
   smoke:
@@ -653,7 +662,7 @@ jobs:
           mkdir -p "${npm_packs}"
           cp .tmp/jm-npm-build/packs/*.tgz .tmp/jm-npm-build/packs/manifest.json "${npm_packs}/"
           test "$(find "${npm_packs}" -maxdepth 1 -name '*.tgz' | wc -l)" -eq 9
-          sha256sum "${npm_packs}"/*.tgz > "${npm_packs}/sha256sums.txt"
+          (cd "${npm_packs}" && sha256sum manifest.json *.tgz > sha256sums.txt)
           cp scripts/install-cli.sh scripts/install-cli.ps1 dist/
           cp scripts/install-jm.sh scripts/install-jm.ps1 dist/
 
@@ -663,7 +672,7 @@ jobs:
           name: npm-packs-${{ needs.metadata.outputs.version }}
           path: ${{ runner.temp }}/jm-npm-packs/
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 14
 
       - name: 生成 checksums.txt（每件 sha256，ADR-036 §2）
         shell: bash
@@ -674,13 +683,14 @@ jobs:
           sha256sum * > checksums.txt
           cat checksums.txt
 
-      - name: 创建或覆盖 GitHub Release（generate-notes）
+      - name: 创建或核对不可覆盖的 GitHub Release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           TAG_NAME: ${{ needs.metadata.outputs.release_tag }}
         run: |
           set -euo pipefail
+          bash scripts/verify-release-tag.sh
           release_error="${RUNNER_TEMP}/release-lookup.err"
           set +e
           release_json=$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${TAG_NAME}" 2>"${release_error}")
@@ -720,11 +730,13 @@ jobs:
             done < <(find dist -maxdepth 1 -type f -print | sort)
             echo "正式 Release 已存在且资产摘要一致，跳过覆盖。"
           else
-            gh release create "${TAG_NAME}" dist/* \
+            bash scripts/verify-release-tag.sh
+            gh release create "${TAG_NAME}" dist/* --verify-tag \
               --title "${TAG_NAME}" \
               --generate-notes \
               --repo "${GITHUB_REPOSITORY}"
           fi
+          bash scripts/verify-release-tag.sh
 
   # 发布身份相互隔离。两个 npm 作业只消费同次发行已经 smoke 通过的二进制。
   npmjs:
@@ -747,8 +759,15 @@ jobs:
         with:
           name: npm-packs-${{ needs.metadata.outputs.version }}
           path: npm-packs
+      - name: 验证同批归档摘要
+        run: cd npm-packs && sha256sum --strict -c sha256sums.txt
+      - name: 复核远端正式标签仍指向本次提交
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/verify-release-tag.sh
       - name: 用 GitHub Actions OIDC 发布到 npmjs.org
         env:
+          GH_TOKEN: ${{ github.token }}
           JM_VERSION: ${{ needs.metadata.outputs.version }}
           JM_NPM_BOOTSTRAP: ${{ vars.NPM_TRUSTED_PUBLISHER_BOOTSTRAP || '0' }}
         run: node packages/jm-npm/scripts/build-npm-packages.js --publish --registry npmjs --packs-dir npm-packs
@@ -773,8 +792,15 @@ jobs:
         with:
           name: npm-packs-${{ needs.metadata.outputs.version }}
           path: npm-packs
+      - name: 验证同批归档摘要
+        run: cd npm-packs && sha256sum --strict -c sha256sums.txt
+      - name: 复核远端正式标签仍指向本次提交
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/verify-release-tag.sh
       - name: 用仓库授权发布到 GitHub Packages
         env:
+          GH_TOKEN: ${{ github.token }}
           JM_VERSION: ${{ needs.metadata.outputs.version }}
           NODE_AUTH_TOKEN: ${{ github.token }}
         run: node packages/jm-npm/scripts/build-npm-packages.js --publish --registry github --packs-dir npm-packs

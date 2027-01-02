@@ -151,11 +151,9 @@ business_action_policy: []  # 第三方业务动作授权；默认不开放，�
 | `JIANMANAGER_JWT_SECRET` | jwt.secret | dev-secret-change-me（**必改**；只签用户会话，不再下发 Worker） |
 | `JIANMANAGER_JWT_WS_SECRET` | jwt.ws_secret | 空（生产自动生成持久化 + 注册自动下发 Worker；仅过渡兼容时显式配，FR-275/ADR-061） |
 | `JIANMANAGER_DATA_DIR` | 数据根（资产/缓存） | 进程目录下 `data/` |
-| `JIANMANAGER_CLIENT_KEY_ENC_SECRET` | client_dist.key_enc_secret | 空（env 优先；未配时生产自动生成并持久化，dev 兜底；不阻断建密钥，见下） |
+| `JIANMANAGER_CLIENT_KEY_ENC_SECRET` | client_dist.key_enc_secret | 使用原有 32 字节密钥的 Base64。生产环境只有无密文的新库才会自动生成密钥 |
 
-> **拉取密钥可逆加密密钥（FR-192，见 ADR-044）**：让管理员可在频道页**查看拉取密钥明文 + 复制**（解决「忘记密钥只能轮换→已分发玩家集体断更」）。鉴权仍只用哈希比对、行为不变；另存一份 AES-256-GCM 可逆加密副本。密钥来源优先级为：`JIANMANAGER_CLIENT_KEY_ENC_SECRET`（32 字节 base64，生成示例 `openssl rand -base64 32`）环境变量注入优先；生产未配置时自动生成并持久化到数据根 `etc/client-key-enc.key`；`dev_mode: true` 时使用内置开发密钥兜底。自动生成或持久化失败时优雅降级为密钥不可查看，拉取密钥创建、改值与鉴权不被阻断。注：更换此密钥后旧加密副本解不开（按「不可查看」处理，不崩；密钥版本化为后续事项）。
->
-> **客户端分发信任模型（FR-087，见 ADR-054）**：当前统一为 HTTPS 传输 + 拉取密钥鉴权 + sha256 完整性校验；manifest 不再签名，也不再需要配置签名私钥。验签 / `JIANMANAGER_CLIENT_SIGN_PRIVKEY` / Ed25519 签名私钥相关方案已由 ADR-054 废弃，不作为现行部署项。
+> **凭据主密钥**　面板在修改业务表和恢复任务前检查存量凭据。生产模式禁止通过环境变量或文件使用内置开发密钥。面板优先读取 `JIANMANAGER_CLIENT_KEY_ENC_SECRET`，环境变量部署每次都要注入同一密钥。生产环境未配置时读取数据根的 `etc/client-key-enc.key`。新库没有密文时可生成并持久化该文件。存在对象存储、客户端拉取、助手或 MCP 密文时，密钥缺失、错误或存在不可读的密文都会阻止启动。请恢复对应的配置、密钥及数据库备份。拉取鉴权仍使用哈希，详见 [ADR-044](adr/README.md)。
 
 ## 5. 首次启动引导
 
@@ -578,11 +576,34 @@ docker compose logs --tail 50 worker-01
 
 ### 升级与独立 CLI
 
+管理 Docker 实例的 Worker 需要宿主 Docker Engine API 1.40 或更高版本。升级前在该节点使用服务账户运行 `docker version --format '{{.Server.APIVersion}}'`，检查服务端 API 和套接字权限。版本过低时先升级宿主引擎，再核对节点的 Docker 可用性和受管容器。有受管容器记录时，`jmctl upgrade --dry-run` 会核对节点归属、记录完整性、引擎端点、实际守护进程 ID 和 API 版本。Worker 首次为节点启动容器时会在实例目录保存独立的引擎绑定摘要，容器退出后保留。升级、切换前和中断续办时均复核，地址相同但守护进程变更也会阻止切换。请使用与原 Worker 相同的本机 Docker 连接配置。若无法核实或版本过低，先处理引擎再切换程序。不要用远程端点代替本机预检。
+
+如旧节点缺少绑定，请在原 Worker 的运行环境中核实 `docker info --format '{{.ID}}'`，不要直接采用另一终端或另一套 Docker 环境的结果。按[单节点首次升级步骤](wiki/cli.md#升级与回退)确认 ID，预览不写入绑定，执行时复核后登记。已有绑定不允许用该参数替换。若引擎已重装或迁移，先确认原引擎和容器归属，不要删除记录强行升级。
+
+只运行普通进程或 daemon 的节点无需另装 Docker。本机旧引擎的 API 在 1.24 至 1.39 之间、节点没有受管记录时，Worker 只读核对容器清单。确认无关后可继续停机。发现旧名称、管理标签、关联挂载或不完整清单时仍会阻止停机，请先核对容器归属。实例清单必须完整，合法空数组可表示空载，缺少数组、重复字段、未知状态、残缺条目或多段 JSON 都需先核实并恢复清单。
+
 先安排维护窗口并备份数据，确认游戏已保存退出。预构建部署改为目标 `JM_IMAGE_TAG` 后运行 `docker compose pull`，本机构建部署切到目标源码后运行 `docker compose build`。再执行 `docker compose up -d` 和 `docker compose ps`，核对登录、节点身份、隧道和日志。切换镜像不会撤销已执行的数据库迁移。
 
 容器中的 Control Plane 和 Worker 禁止直接替换自身二进制，升级必须切换 Compose 的镜像标签或源码版本后重建。Worker 运行层使用带 glibc 的 Temurin 21 JRE，以兼容按 Foojay 下载的 glibc JDK。
 
-已有数据卷从旧开发配置升级到生产 Compose 前，先停止服务并备份整个数据卷。旧开发模式可能使用源码内置的客户端密钥加密 S3、助手和 MCP 凭据，生产模式不会自动解密这些旧密文。启动前必须按当前版本的迁移提示完成密钥迁移或重新录入并重新签发相关凭据。不要仅替换 JIANMANAGER_JWT_SECRET，它不负责这些客户端密文。迁移未完成时，生产容器应保持停止。
+### 旧开发卷迁移
+
+仅适用于旧版在开发模式下使用内置开发密钥保存凭据的场景。原来已用生产密钥的部署直接恢复原密钥，不要执行开发卷迁移。面板会话密钥 `JIANMANAGER_JWT_SECRET` 与凭据主密钥用途不同。
+
+1. 停止旧服务并完整备份数据库、数据卷、密钥及原有配置，准备可恢复的隔离副本。先用隔离副本确认恢复流程。旧开发密钥公开过，迁移后应轮换相关外部凭据。
+2. 通过密钥管理器生成并保存独立的 32 字节随机密钥，用 Base64 形式经 `JIANMANAGER_CLIENT_KEY_ENC_SECRET` 注入新配置，此后每次启动都需提供同一值。不要在命令行、日志或提交中写入实际密钥。
+3. 选定新版本的 Compose 文件和镜像，沿用旧项目名与数据卷并确认服务均已停止。先运行第一条预检，核对需要迁移的字段数量。确认备份有效后才执行第二条。原生程序可运行 `control-plane migrate-dev-credentials --config FILE`，同样需要生产模式和原数据库。SQLite 路径为相对路径时，两次命令都必须增加 `--work-dir DIR`，DIR 是原服务工作目录的绝对路径。包含目录链接和 `..` 的相对路径按文件系统逐段解析，不能先手工消去链接层级。若无法确认目标，请用原服务实际打开的绝对路径重新预检。面板和离线迁移共用 SQLite 定位逻辑。普通路径会保留文件名中的井号、百分号和首尾空格。普通路径沿用旧驱动的行为，只处理 `_pragma`、`_txlock`、`_time_format` 和 `vfs`。比如 `demo.db?mode=memory` 仍打开磁盘文件 `demo.db`，只有 `:memory:` 或显式内存 URI 才会使用内存库。使用 `file:` URI 时，未转义的 `#` 开始片段，文件名中的井号写为 `%23`，空格写为 `%20`。路径只解码一次，查询参数与片段单独处理。拒绝不支持的远程 URI、无效转义和重复打开模式。确认配置、环境覆盖和卷映射都指向原库，记录预检输出中的目标标识，用它替换下方的 `TARGET_ID`。标识同时绑定数据库身份、当前凭据记录和目标密钥。SQLite 核对文件身份，MySQL 核对服务端身份和库名。预检和写入必须使用同一数据卷、同一组凭据和同一密钥。换卷、恢复备份、增删或改动凭据、改变密钥后，请重新预检再决定是否写入。
+
+```sh
+docker compose run --rm --no-deps control-plane migrate-dev-credentials --config configs/control-plane.yml
+docker compose run --rm --no-deps control-plane migrate-dev-credentials --config configs/control-plane.yml --apply --target TARGET_ID
+```
+
+使用 MySQL 时，预检和写入都会检查涉及的凭据表是否支持事务。若仍使用 MyISAM 或无法核实引擎，请先在备份副本中核对表结构和迁移方案。工具不会自行更换存储引擎。
+
+预检以只读方式打开 SQLite，不切换日志模式。离线迁移不接受内存库。执行写入时会在读取凭据前取得即时写锁。写入时在同一事务内重新计算确认标识，有变化会在首条更新之前拒绝。成功改写后旧标识失效。执行时仅重新加密使用旧开发密钥的字段，已使用目标密钥的字段保持不变。无法解密或写入时整个事务回滚。再次预检应显示零个待迁移字段。启动面板并核对对象存储、客户端密钥、助手及 MCP，再启动节点并确认连接。回退时一起恢复备份中的库、配置与原密钥。
+
+### 独立 CLI 镜像
 
 只需远程运维时可单独运行 `jm` 镜像。将容器可访问的面板 HTTPS 基址和个人令牌分别注入当前终端的 `JM_URL`、`JM_TOKEN`，以下命令只引用变量名。
 

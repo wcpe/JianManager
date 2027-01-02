@@ -115,7 +115,8 @@ func (p *legacyPlan) importFingerprint() string {
 	data, _ := json.Marshal(struct {
 		Parts               []legacyPart
 		Source, Kind, Scope string
-	}{p.Parts, p.request.Source, p.request.SourceType, p.Scope})
+		Engine              string `json:"engine,omitempty"`
+	}{p.Parts, p.request.Source, p.request.SourceType, p.Scope, p.dockerEngineID})
 	return fmt.Sprintf("%x", sha256.Sum256(data))
 }
 

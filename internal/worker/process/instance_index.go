@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -17,7 +18,7 @@ import (
 // （以及刚连上服务器的 agent）只能看到一串 UUID，不知道那是什么服。
 //
 // 设计约束：
-//   - **纯增量**：不参与 Worker 的任何决策，删掉它 Worker 照常运行
+//   - 旧清单只提供可能存在的负载线索；停机与升级不能把损坏的快照当成空载。
 //   - **只读消费**：jmctl 只读，不写、不锁；文件用原子替换，读到旧值也自洽
 //   - **失败不致命**：写快照出错只记日志，绝不影响实例生命周期
 //
@@ -47,6 +48,8 @@ type InstanceEntry struct {
 	WorkDir string `json:"workDir,omitempty"`
 	// ProcessType 说明启动方式（direct/daemon/docker/rcon），排查时先看这个。
 	ProcessType string `json:"processType,omitempty"`
+	// 仅新节点无引擎绑定且无运行回执时写入。缺省值不能解除历史节点的身份核实要求。
+	DockerNeverStarted bool `json:"dockerNeverStarted,omitempty"`
 	// ServerPort / QueryPort 非零时一并带上，方便直接连服或做端口冲突排查。
 	ServerPort int `json:"serverPort,omitempty"`
 	QueryPort  int `json:"queryPort,omitempty"`
@@ -59,11 +62,7 @@ type InstanceEntry struct {
 func (m *Manager) buildInstanceIndexLocked() InstanceIndex {
 	entries := make([]InstanceEntry, 0, len(m.instances))
 	for uuid, inst := range m.instances {
-		state := inst.snapshotStateLocked()
-		pid := 0
-		if inst.strategy != nil {
-			pid = inst.strategy.GetPID()
-		}
+		state, pid := inst.snapshotLocked()
 		entries = append(entries, InstanceEntry{
 			UUID:        uuid,
 			Name:        inst.Name,
@@ -163,6 +162,31 @@ func (m *Manager) WriteInstanceIndex(dir string) error {
 	idx := m.buildInstanceIndexLocked()
 	m.mu.RUnlock()
 
+	m.indexFileMu.Lock()
+	defer m.indexFileMu.Unlock()
+	if dir == m.pidDir {
+		saved, err := m.readDockerBinding()
+		if err != nil {
+			return err
+		}
+		if saved == "" {
+			if err := m.checkUnboundIndex(); err != nil {
+				return err
+			}
+			entries, err := os.ReadDir(dir)
+			if err != nil && !os.IsNotExist(err) {
+				return err
+			}
+			if !slices.ContainsFunc(entries, func(entry os.DirEntry) bool { return strings.HasSuffix(entry.Name(), dockerRunSuffix) }) {
+				for i, r := range idx.Instances {
+					if r.ProcessType == string(ProcessTypeDocker) && r.PID == 0 && (r.State == string(StateStopped) || r.State == string(StateCrashed)) {
+						idx.Instances[i].DockerNeverStarted = true
+					}
+				}
+			}
+		}
+	}
+
 	data, err := json.MarshalIndent(idx, "", "  ")
 	if err != nil {
 		return fmt.Errorf("序列化实例清单失败: %w", err)
@@ -202,5 +226,9 @@ func (m *Manager) WriteInstanceIndex(dir string) error {
 		return fmt.Errorf("替换清单失败: %w", err)
 	}
 	tmpName = "" // 已成功 rename，勿再删
+	if dir == m.pidDir {
+		m.localIndex, err = os.Lstat(target)
+		return err
+	}
 	return nil
 }

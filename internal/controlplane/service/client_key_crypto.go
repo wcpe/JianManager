@@ -85,13 +85,8 @@ func ResolveKeyEncryptor(secretB64 string, devMode bool, keyFilePath string) (en
 // 旧的 dev_mode 数据使用源码内置密钥，切到生产后若直接生成新密钥，存量凭据会永久无法解密。
 // existingEncryptedData 由装配层根据业务表只读探测得到，探测失败应阻止启动。
 func ResolveKeyEncryptorWithExistingData(secretB64 string, devMode bool, keyFilePath string, existingEncryptedData bool) (enc *KeyEncryptor, source string, err error) {
-	if existingEncryptedData && !devMode {
-		if _, statErr := os.Lstat(keyFilePath); errors.Is(statErr, os.ErrNotExist) {
-			return nil, "", fmt.Errorf("%w: %s", ErrExistingEncryptedDataWithoutKey, keyFilePath)
-		}
-	}
 	if strings.TrimSpace(secretB64) != "" {
-		e, perr := newKeyEncryptor(secretB64)
+		e, perr := configuredKeyEncryptor(secretB64, devMode)
 		if perr != nil {
 			return nil, "", perr
 		}
@@ -105,7 +100,19 @@ func ResolveKeyEncryptorWithExistingData(secretB64 string, devMode bool, keyFile
 		}
 		return e, KeyEncSourceDev, nil
 	}
-	// 生产态：自动生成或读取持久化密钥。失败时返回错误给装配层记录原因，但仍由装配层降级不崩。
+	// 已有数据时只允许读取原密钥，不能因为文件缺失或并发删除而重新生成。
+	if existingEncryptedData {
+		data, err := os.ReadFile(keyFilePath)
+		if err != nil {
+			return nil, "", fmt.Errorf("%w: %w", ErrExistingEncryptedDataWithoutKey, err)
+		}
+		e, err := configuredKeyEncryptor(string(data), false)
+		if err != nil {
+			return nil, "", err
+		}
+		return e, KeyEncSourceGenerated, nil
+	}
+	// 无存量凭据的生产环境允许自动生成密钥。
 	e, gerr := loadOrGenerateKeyEncryptor(keyFilePath)
 	if gerr != nil {
 		return nil, "", gerr
@@ -124,7 +131,7 @@ func loadOrGenerateKeyEncryptor(keyFilePath string) (*KeyEncryptor, error) {
 		if secret == "" {
 			return nil, fmt.Errorf("加密密钥文件为空: %s", keyFilePath)
 		}
-		enc, err := newKeyEncryptor(secret)
+		enc, err := configuredKeyEncryptor(secret, false)
 		if err != nil {
 			return nil, fmt.Errorf("加密密钥文件内容非法: %w", err)
 		}
@@ -173,6 +180,17 @@ func writeKeyFileAtomic(path string, data []byte) error {
 		return fmt.Errorf("原子重命名失败: %w", err)
 	}
 	return nil
+}
+
+// 按解码后的值比较，避免不同的 Base64 拼写造成策略不一致。
+func configuredKeyEncryptor(secret string, devMode bool) (*KeyEncryptor, error) {
+	if !devMode {
+		raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(secret))
+		if err == nil && base64.StdEncoding.EncodeToString(raw) == DevKeyEncSecretBase64 {
+			return nil, fmt.Errorf("%w: 生产模式禁止使用内置开发密钥", ErrInvalidKeyEncSecret)
+		}
+	}
+	return newKeyEncryptor(secret)
 }
 
 // newKeyEncryptor 用 base64 编码的 32 字节密钥构造 AES-256-GCM 加密器。

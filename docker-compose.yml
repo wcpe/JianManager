@@ -17,6 +17,7 @@ services:
       - JIANMANAGER_DATABASE_DRIVER=sqlite
       - JIANMANAGER_DATABASE_DSN=/app/data/jianmanager.db
       - JIANMANAGER_SERVER_DEV_MODE=false
+      - JIANMANAGER_CLIENT_KEY_ENC_SECRET=${JIANMANAGER_CLIENT_KEY_ENC_SECRET:-}
       - JIANMANAGER_CONTAINER_MODE=true
       - JIANMANAGER_JWT_SECRET=${JIANMANAGER_JWT_SECRET:?请设置并妥善保管面板会话密钥}
       # CP↔Worker WS 令牌密钥（FR-275，见 ADR-061）：留空=生产自动生成持久化 + 注册自动下发 Worker

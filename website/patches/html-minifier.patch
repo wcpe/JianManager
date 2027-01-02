@@ -1,0 +1,7 @@
+diff --git a/package.json b/package.json
+--- a/package.json
++++ b/package.json
+@@ -34,2 +34,3 @@
+       "types": "./dist/types/htmlminifier.d.ts",
++      "require": "./src/htmlminifier.js",
+       "import": "./src/htmlminifier.js"

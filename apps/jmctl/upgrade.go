@@ -18,6 +18,8 @@ import (
 const upgradeWarning = "仅切换程序和服务计划，保留当前配置、身份和业务数据。数据库迁移不能自动回退，升级前请单独备份数据并核实版本兼容性。"
 
 type upgradeOptions struct {
+	dockerEngineID string
+	bindOnly       bool
 	targetSelection
 	role, action, source, version, expected string
 	json, dryRun                            bool
@@ -38,6 +40,7 @@ type upgradeResult struct {
 }
 
 type upgradeComponentResult struct {
+	DockerEndpoint  string         `json:"dockerEndpointSha256,omitempty"`
 	Role            string         `json:"role"`
 	NodeName        string         `json:"nodeName,omitempty"`
 	Previous        string         `json:"previous"`
@@ -71,6 +74,8 @@ func parseUpgradeOptions(role, action string, args []string) (upgradeOptions, er
 	fs.BoolVar(&o.dryRun, "preview", false, "预检")
 	bindTargetValue(fs, "expected-plan", "复核预览指纹", &o.expected)
 	if action == "upgrade" {
+		fs.BoolVar(&o.bindOnly, "bind-only", false, "仅核实并登记当前节点的 Docker 引擎，不切换版本")
+		bindTargetValue(fs, "docker-engine-id", "原 Worker 的 Docker 守护进程 ID（首次核对旧节点）", &o.dockerEngineID)
 		bindTargetValue(fs, "source", "制品目录", &o.source)
 		bindTargetValue(fs, "version", "目标版本", &o.version)
 	}
@@ -88,6 +93,12 @@ func parseUpgradeOptions(role, action string, args []string) (upgradeOptions, er
 	}
 	if o.worker != "" {
 		o.role = "worker"
+	}
+	if o.bindOnly && (o.dockerEngineID == "" || o.version != "" || o.source != "" || len(o.accepted) > 0) {
+		return o, fmt.Errorf("%w: --bind-only 需要 --docker-engine-id，不能指定制品、版本或停机影响", errUsage)
+	}
+	if o.dockerEngineID != "" && (o.role != "worker" || o.worker == "") {
+		return o, fmt.Errorf("%w: --docker-engine-id 需要指定单个 Worker 名称", errUsage)
 	}
 	return o, nil
 }
@@ -240,11 +251,19 @@ func (o upgradeOptions) run(ctx context.Context, rt upgradeRuntime) (upgradeResu
 		targets = append(targets, tool)
 	}
 	if m.PendingUpgrade != nil {
+		if o.dockerEngineID != "" {
+			return result, fmt.Errorf("%w: 续办时不能重新指定引擎身份", errUsage)
+		}
 		return rt.resume(ctx, o, targets)
 	}
 	var artifacts map[string]PlannedArtifact
 	var kind string
-	if o.action == "upgrade" {
+	if o.bindOnly {
+		if len(targets) != 1 || targets[0].Role != "worker" || o.dockerEngineID == "" {
+			return result, errUsage
+		}
+		kind, result.Version = "binding", targets[0].Component.Version
+	} else if o.action == "upgrade" {
 		input, err := openUpgradeSource(ctx, o.source, o.version, mode, false)
 		if err != nil {
 			return result, err
@@ -253,12 +272,22 @@ func (o upgradeOptions) run(ctx context.Context, rt upgradeRuntime) (upgradeResu
 		artifacts, kind, result.Version = input.artifacts, input.kind, input.manifest.Version
 	}
 	result.SchemaVersion, result.Operation, result.Target, result.Revision, result.Warning = 1, o.action, root, m.Revision, upgradeWarning
+	if o.bindOnly {
+		result.Operation = "bind-docker-engine"
+		result.Warning = "仅核实并登记 Docker 引擎，不下载制品、不切换版本、不启停服务。"
+	}
 	if last := m.LastOperation; last != nil && last.Phase == "partial" {
 		result.Warning += " " + upgradeGapNotice(last.ID, last.AffectedWorker, last.DaemonGaps)
 	}
+	for _, t := range targets {
+		if t.Role == "worker" {
+			result.Warning += " 若节点管理 Docker 实例，升级前请确认宿主 Engine API 不低于 1.40。旧引擎只允许核对无关容器，发现管理记录或无法确认归属时仍会阻止停机。"
+			break
+		}
+	}
 	var changes []upgradeChange
 	for _, t := range targets {
-		change, err := rt.plan(ctx, t, tool.Component, artifacts, kind)
+		change, err := rt.plan(ctx, t, tool.Component, artifacts, kind, o.dockerEngineID)
 		if err != nil {
 			return result, fmt.Errorf("%w: %s %s: %w", errRefused, t.Role, t.Worker, err)
 		}
@@ -275,6 +304,17 @@ func (o upgradeOptions) run(ctx context.Context, rt upgradeRuntime) (upgradeResu
 	}
 	if err = o.confirmImpacts(changes); err != nil {
 		return result, err
+	}
+	if len(changes) == 0 && o.dockerEngineID != "" {
+		if len(targets) != 1 || targets[0].Role != "worker" || result.Components[0].DockerEndpoint == "" {
+			return result, errRefused
+		}
+		if err := checkUpgradeManifest(root, m); err != nil {
+			return result, err
+		}
+		if _, err := verifyUpgradeEngine(ctx, targets[0], result.Components[0].DockerEndpoint, o.dockerEngineID, true); err != nil {
+			return result, fmt.Errorf("%w: Docker 身份确认失败: %w", errRefused, err)
+		}
 	}
 	if len(changes) == 0 {
 		return result, nil

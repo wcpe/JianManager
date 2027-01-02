@@ -159,13 +159,22 @@ func TestWorldBackupChecksDockerRestartPolicy(t *testing.T) {
 					w.Header().Set("API-Version", "1.47")
 					return
 				}
-				if !strings.HasSuffix(r.URL.Path, "/containers/"+containerNamePrefix+"docker/json") {
+				w.Header().Set("Content-Type", "application/json")
+				switch {
+				case strings.HasSuffix(r.URL.Path, "/info"):
+					_, _ = fmt.Fprint(w, `{"ID":"test-engine"}`)
+					return
+				case strings.HasSuffix(r.URL.Path, "/containers/json"):
+					_, _ = fmt.Fprint(w, `[{"Id":"test-id","Names":["/jianmanager-docker"],"State":"exited","Labels":{"com.jianmanager.instance":"docker","com.jianmanager.managed":"true"}}]`)
+					return
+				}
+				if !strings.HasSuffix(r.URL.Path, "/containers/test-id/json") {
 					t.Errorf("意外检查路径 %s", r.URL.Path)
 					http.Error(w, "请求错误", http.StatusBadRequest)
 					return
 				}
 				w.Header().Set("Content-Type", "application/json")
-				_, _ = fmt.Fprint(w, tc.response)
+				_, _ = fmt.Fprint(w, `{"Id":"test-id","Name":"/jianmanager-docker","Config":{"Labels":{"com.jianmanager.instance":"docker","com.jianmanager.managed":"true"}},`+tc.response[1:])
 			}))
 			defer srv.Close()
 			t.Setenv("DOCKER_HOST", "tcp://"+srv.Listener.Addr().String())

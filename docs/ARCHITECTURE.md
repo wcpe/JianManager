@@ -981,7 +981,7 @@ direct 启动的进程按代记录退出信号。停止或重启须等待进程�
 
 #### docker 容器化实例生命周期（ADR-019，FR-078）
 
-- **管理方式**：`dockerStrategy`（`process/docker.go`）作为 `IProcessCommand` 第三种实现，Worker 经本机 Docker Engine API（`github.com/docker/docker/client`，`FromEnv` 自动发现守护进程）管理容器，不叠 daemon wrapper（隔离由 Docker 守护进程提供）。CP 不直连 Docker，所有容器/镜像操作经 gRPC 委托 Worker。
+- **管理方式**：`dockerStrategy`（`process/docker.go`）作为 `IProcessCommand` 第三种实现，Worker 经本机 Docker Engine API（`github.com/moby/moby/client`，`FromEnv` 自动发现守护进程）管理容器，不叠 daemon wrapper（隔离由 Docker 守护进程提供）。CP 不直连 Docker，所有容器/镜像操作经 gRPC 委托 Worker。
 - **容器模型**：一个实例 ⇄ 一个容器，命名 `jianmanager-<uuid>`；`tty=false` + 三路 attach（stdin/stdout/stderr）。`Start` 前若本地缺镜像则 `ImagePull` 拉取，随后 `ContainerCreate`→`ContainerAttach`→`ContainerStart`。
 - **工作目录/端口**：系统分配的实例工作目录（ADR-010 数据根的宿主绝对路径）bind-mount 到容器 `/data`，使文件/备份/配置走同一套宿主路径；端口经 `PortBindings` 把容器内端口（MC 约定 25565）发布到宿主端口（FR-032 端口池分配），不引入新网络面。
 - **资源限额（FR-079）**：CP 在实例模型/API 中持久化 `cpuLimit`（核数）、`memLimitMb`、`diskLimitMb`，创建/编辑时 `0`、负值或留空均归一化为无显式上限；启动下发经 `CreateInstance` proto 传给 Worker。这些字段不参与 daemon 的预算和硬限。Worker `dockerStrategy` 只把 CPU / 内存写进真实 Docker `HostConfig.NanoCPUs` / `HostConfig.Memory`，Docker stats 优先按容器 cgroup 口径回报 CPU% / 内存实际值 / 内存上限。磁盘限额在当前 bind-mount 工作目录模型下无法可靠强制，故仅持久化与前端展示，不向 `HostConfig.StorageOpt` 假装注入。
@@ -2021,7 +2021,7 @@ log_export:
 ```
 data/
 ├── bin/              # 平台/辅助可执行
-├── etc/              # 平台与节点配置；当前 OTA 不再生成 client-sign-key.pem 作为信任根，key_enc 主密钥可由 JIANMANAGER_CLIENT_KEY_ENC_SECRET 注入或自动生成持久化为 client-key-enc.key；CP 侧 WS 令牌密钥生产 autogen 持久化为 ws-token-secret.key（0600，FR-275/ADR-061，勿删——删除即轮换、已下发探针 token 失效）；Worker 侧 node-identity.json 含 wsTokenSecret
+├── etc/              # 平台与节点配置；当前 OTA 不再生成 client-sign-key.pem 作为信任根，凭据主密钥优先从 JIANMANAGER_CLIENT_KEY_ENC_SECRET 读取，生产模式拒绝内置开发密钥，业务表迁移和任务恢复前先核对现有密文，面板与离线迁移共用 SQLite 路径及 URI 定位规则，按原工作目录解析链接、保留有效文件名，受管导入复核文件身份，写入前在事务内复验数据库身份、凭据快照和目标密钥，无密文的新库可自动生成 client-key-enc.key；CP 侧 WS 令牌密钥生产 autogen 持久化为 ws-token-secret.key（0600，FR-275/ADR-061，勿删——删除即轮换、已下发探针 token 失效）；Worker 侧 node-identity.json 含 wsTokenSecret
 ├── opt/jdks/         # 便携 JDK：<vendor>-<ver>/（取代旧的 <serversDir>/jdks）
 ├── var/
 │   ├── servers/      # 服务器工作目录：<slug>-<shortid>/（系统分配）
@@ -2096,6 +2096,8 @@ proxy:
 
 **开发**: `go run ./apps/control-plane --dev` + `pnpm --filter control-plane-web dev`（FR-283 pnpm workspace）
 **生产**: 多节点部署，Control Plane 一个 + Worker Node 多个
+面板、离线迁移与旧部署导入共用 SQLite 位置解析。普通文件名沿用已有驱动参数语义，SQLite 原生打开模式只对显式 `file:` URI 生效。Docker 节点身份同时关联实例目录、本机端点和守护进程 ID。容器启动记录与长期绑定独立保存。启动、停机、目录删除、世界备份、心跳取证及残留清理共用原引擎和运行记录的核验逻辑，容器改名不能作为已退出的证明。目录占用按宿主机绑定挂载源与工作目录的双向包含关系核实。批量心跳取证在单次请求内复用有界引擎清单，遇到名称复用或归属冲突时保留未知状态，请求取消后停止取证。Worker 重启后通过实例快照区分首次启动前失败的实例和需要人工确认的旧部署。旧部署导入时先核验源身份并按正式目标目录计算绑定，备份保留原始记录。
+
 **Docker**: `Dockerfile.control-plane` + `Dockerfile.worker` + `docker-compose.yml`
 
 ### 12.1 构建与发布管线（GitHub Actions，FR-173，见 ADR-036 / ADR-108）

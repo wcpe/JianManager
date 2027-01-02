@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
-	containertypes "github.com/docker/docker/api/types/container"
-	"github.com/docker/docker/errdefs"
+	"github.com/containerd/errdefs"
+	containertypes "github.com/moby/moby/api/types/container"
 
 	"github.com/wcpe/JianManager/internal/worker/daemon"
 )
@@ -73,7 +73,7 @@ func inspectManagedProcess(ctx context.Context, strategy IProcessCommand, target
 
 func inspectManagedDocker(ctx context.Context, d *dockerStrategy, target *StopTargetEvidence) bool {
 	d.mu.Lock()
-	cli, id, state := d.cli, d.containerID, d.state
+	cli, id, state, proof := d.cli, d.containerID, d.state, d.engineProof
 	attached := d.attach != nil && d.attach.Conn != nil && !d.closed
 	d.mu.Unlock()
 	if target.Active && (state != StateRunning || !attached || id == "" || cli == nil) {
@@ -95,12 +95,15 @@ func inspectManagedDocker(ctx context.Context, d *dockerStrategy, target *StopTa
 	if ref == "" {
 		ref = d.containerName()
 	}
+	if proof != "" && d.mgr.recheckDockerEngine(ctx, cli, proof) != nil {
+		return false
+	}
 	info, err := cli.ContainerInspect(ctx, ref)
 	if id == "" && errdefs.IsNotFound(err) && ctx.Err() == nil {
 		target.ContainerStopped = true
 		return true
 	}
-	if err != nil || info.ContainerJSONBase == nil || info.ID == "" || (id != "" && info.ID != id) ||
+	if err != nil || info.ID == "" || (id != "" && info.ID != id) ||
 		strings.TrimPrefix(info.Name, "/") != d.containerName() || info.Config == nil ||
 		info.Config.Labels[containerManagedLabelKey] != containerManagedLabelValue ||
 		info.Config.Labels[containerInstanceLabelKey] != target.ID ||

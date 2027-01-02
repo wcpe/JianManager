@@ -2,7 +2,9 @@ package main
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -75,4 +77,18 @@ func TestImportPanelPortUsesRuntimeConversion(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, effective.GRPC.Port, next.GRPC.Port)
 	require.Equal(t, effective.Server.Port, next.Server.Port)
+}
+
+func TestImportRejectsDatabasePathDisagreement(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix 链接与上级目录语义")
+	}
+	root, req := legacyFixture(t, InstallCP)
+	legacyWrite(t, root, "configs/control-plane.yaml", "database:\n  driver: sqlite\n  dsn: pointer/../db/legacy.db\n")
+	legacyWrite(t, root, "second/db/legacy.db", "other")
+	require.NoError(t, os.Mkdir(filepath.Join(root, "second", "sub"), 0700))
+	require.NoError(t, os.Symlink(filepath.Join(root, "second", "sub"), filepath.Join(root, "pointer")))
+	_, err := planLegacyImport(root, req.Destination, req.Source, false)
+	require.Error(t, err)
+	require.NoDirExists(t, req.Destination)
 }

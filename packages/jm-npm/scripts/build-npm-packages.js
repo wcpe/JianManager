@@ -5,6 +5,7 @@
 // 再发布全部平台分包，最后才发布依赖它们的主包。
 const { execFileSync } = require("node:child_process")
 const { createHash } = require("node:crypto")
+const { isDeepStrictEqual } = require("node:util")
 const fs = require("node:fs")
 const os = require("node:os")
 const path = require("node:path")
@@ -51,15 +52,19 @@ function architectureMatches(data, platform, arch) {
 }
 
 function validateExecutable(file, tool, id, version) {
-  const data = fs.readFileSync(file)
+  validateProgram(fs.readFileSync(file), file, tool, id, version)
+}
+
+function validateProgram(data, file, tool, id, version) {
   const [platform, arch] = id.split("-")
   if (!architectureMatches(data, platform, arch)) {
     throw Error("程序文件与目标平台或架构不符：" + path.basename(file))
   }
-  const marker = Buffer.from("github.com/wcpe/JianManager/apps/" + tool)
-  const markerAt = data.indexOf(marker)
-  const otherTool = tool === "jm" && data.includes(Buffer.from("github.com/wcpe/JianManager/apps/jmctl"))
-  if (markerAt < 0 || otherTool || !data.includes(Buffer.from(version))) {
+  // Go 构建元数据中的入口与发行版本都必须完整匹配，不能把候选版当作正式版。
+  const entry = Buffer.from("path\tgithub.com/wcpe/JianManager/apps/" + tool + "\n")
+  const full = data.includes(Buffer.from("build\t-tags=jmctl_full"))
+  const stamp = Buffer.from("jm-cli[" + version + "]")
+  if (!data.includes(entry) || full || !data.includes(stamp)) {
     throw Error("程序入口或版本不符：" + path.basename(file))
   }
 }
@@ -86,42 +91,58 @@ function copyExecutable(from, to) {
   fs.chmodSync(to, 0o755)
 }
 
+// 同一份模板同时用于生成和验收，拒绝影响解析、依赖或平台选择的额外字段。
+function mainManifest(tool, version) {
+  const { template, platforms } = tools[tool]
+  const main = JSON.parse(fs.readFileSync(path.join(root, template), "utf8"))
+  const name = "@wcpe/" + tool
+  const names = platforms.map(id => name + "-" + id)
+  if (main.name !== name || main.repository.url !== repository.url ||
+      !isDeepStrictEqual(main.bin, { [tool]: "bin/" + tool + ".js" }) ||
+      Object.keys(main.optionalDependencies).length !== names.length ||
+      !names.every(n => main.optionalDependencies[n] === main.version)) {
+    throw Error(name + " 入口、来源或平台清单与对应模板不一致")
+  }
+  return { ...main, version, optionalDependencies: Object.fromEntries(names.map(n => [n, version])) }
+}
+
+function platformManifest(main, id) {
+  const [platform, arch] = id.split("-")
+  return {
+    name: main.name + "-" + id, version: main.version, repository, os: [platform], cpu: [arch],
+    description: main.name.slice("@wcpe/".length) + " 的 " + id + " 制品，请安装 " + main.name,
+    engines: main.engines, files: ["bin"],
+  }
+}
+
+function launcherBytes() {
+  return Buffer.from(fs.readFileSync(path.join(root, "bin", "jm.js"), "utf8").replace(/\r\n/g, "\n"))
+}
+
 function buildPackages({ dist, output, version }) {
-  if (!/^\d+\.\d+\.\d+(?:-dev(?:\+g[0-9a-f]+)?)?$/.test(version)) throw Error("版本号无效")
+  if (!/^\d+\.\d+\.\d+(?:-dev(?:\+g[0-9a-f]+)?|-rc\.(?:0|[1-9]\d*))?$/.test(version)) throw Error("版本号无效")
   const native = []
   const mains = []
-  for (const [tool, { template, platforms }] of Object.entries(tools)) {
-    const main = JSON.parse(fs.readFileSync(path.join(root, template), "utf8"))
-    const name = "@wcpe/" + tool
-    const names = platforms.map(id => name + "-" + id)
-    if (main.name !== name || main.repository.url !== repository.url ||
-        main.bin[tool] !== "bin/" + tool + ".js" ||
-        Object.keys(main.optionalDependencies).length !== names.length ||
-        !names.every(n => main.optionalDependencies[n] === main.version)) {
-      throw Error(name + " 入口、来源或平台清单与对应模板不一致")
-    }
+  for (const [tool, { platforms }] of Object.entries(tools)) {
+    const main = mainManifest(tool, version)
     for (const id of platforms) {
-      const [platform, arch] = id.split("-")
+      const [platform] = id.split("-")
       const ext = platform === "win32" ? ".exe" : ""
       const file = tool + "-" + id.replace("win32", "windows").replace("x64", "amd64") + ext
       const dir = path.join(output, tool + "-" + id)
-      const manifest = {
-        name: name + "-" + id, version, repository, os: [platform], cpu: [arch],
-        description: tool + " 的 " + id + " 制品，请安装 " + name,
-        engines: main.engines, files: ["bin"],
-      }
+      const manifest = platformManifest(main, id)
       native.push(prepareDir(dir, manifest))
       const source = path.join(dist, file)
       validateExecutable(source, tool, id, version)
       copyExecutable(source, path.join(dir, "bin", tool + ext))
       fs.writeFileSync(path.join(dir, "README.md"),
-        "# " + manifest.name + "\n\n由 npm 按平台自动选择。请安装主包 " + name + "。\n")
+        "# " + manifest.name + "\n\n由 npm 按平台自动选择。请安装主包 " + main.name + "。\n")
     }
     const dir = path.join(output, tool + "-main")
-    mains.push(prepareDir(dir, {
-      ...main, version, optionalDependencies: Object.fromEntries(names.map(n => [n, version])),
-    }))
-    copyExecutable(path.join(root, "bin", "jm.js"), path.join(dir, main.bin[tool]))
+    mains.push(prepareDir(dir, main))
+    const launcher = path.join(dir, main.bin[tool])
+    fs.writeFileSync(launcher, launcherBytes(), { mode: 0o755 })
+    fs.chmodSync(launcher, 0o755)
     fs.copyFileSync(path.join(root, "README.md"), path.join(dir, "README.md"))
   }
   return [...native, ...mains]
@@ -141,6 +162,83 @@ function npm(args, cwd, env) {
     { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] })
 }
 
+// 仅读取本工具生成的三个标准 tar 文件，不解压到磁盘，也不接受链接、扩展路径或重复条目。
+function readPackageTar(data) {
+  const tar = require("node:zlib").gunzipSync(data, { maxOutputLength: 256 * 1024 * 1024 })
+  const files = new Map()
+  const octal = field => {
+    const value = field.toString("ascii").replace(/[\0 ]+$/, "")
+    if (!/^[0-7]+$/.test(value)) throw Error("归档数字字段无效")
+    return Number.parseInt(value, 8)
+  }
+  for (let offset = 0; offset + 512 <= tar.length;) {
+    const header = tar.subarray(offset, offset + 512)
+    if (header[0] === 0) {
+      if (files.size === 3 && tar.subarray(offset).every(b => b === 0)) return { files, tar }
+      break
+    }
+    const name = header.toString("utf8", 0, 100).split("\0")[0]
+    const size = octal(header.subarray(124, 136))
+    const checksum = header.reduce((s, byte, i) => s + (i >= 148 && i < 156 ? 32 : byte), 0)
+    if (header[156] !== 48 || header[345] !== 0 || checksum !== octal(header.subarray(148, 156)) ||
+        !/^package\/(?:package\.json|README\.md|bin\/jm(?:ctl)?(?:\.js|\.exe)?)$/.test(name) ||
+        files.has(name) || size <= 0 || offset + 512 + size > tar.length) break
+    files.set(name, { header, mode: octal(header.subarray(100, 108)), data: tar.subarray(offset + 512, offset + 512 + size) })
+    offset += 512 + Math.ceil(size / 512) * 512
+  }
+  throw Error("归档条目不完整或存在意外文件")
+}
+
+// Windows 上 chmod 不会给 npm pack 写出 POSIX 执行位。仅规范本地新生成的归档。
+function normalizePackedExecutable(file, entry) {
+  const { tar, files } = readPackageTar(fs.readFileSync(file))
+  const program = files.get("package/" + entry.path)
+  if (!program || program.data.length !== entry.size) throw Error("归档程序无效")
+  if (program.mode === 0o755) return
+  const { header } = program
+  header.write("0000755\0", 100, "ascii")
+  header.fill(32, 148, 156)
+  const sum = header.reduce((total, b) => total + b, 0)
+  header.write(sum.toString(8).padStart(6, "0") + "\0 ", 148, "ascii")
+  fs.writeFileSync(file, require("node:zlib").gzipSync(tar))
+}
+
+function validatePackageContents(item, archive) {
+  const { files } = readPackageTar(archive)
+  const meta = JSON.parse(files.get("package/package.json")?.data.toString("utf8") || "{}")
+  const [tool, osName, cpu] = item.name.slice("@wcpe/".length).split("-")
+  const ext = !osName ? ".js" : osName === "win32" ? ".exe" : ""
+  const entry = "bin/" + tool + ext
+  const program = files.get("package/" + entry)
+  const bad = () => { throw Error(item.name + " 归档内部身份、依赖或程序摘要不符") }
+  const main = mainManifest(tool, item.version)
+  const id = osName && osName + "-" + cpu
+  const expected = id ? platformManifest(main, id) : main
+  if (!program || !files.has("package/README.md") || !isDeepStrictEqual(meta, expected) ||
+      (ext !== ".exe" && program.mode !== 0o755) ||
+      createHash("sha256").update(program.data).digest("hex") !== item.programSHA256) bad()
+  if (id) {
+    validateProgram(program.data, entry, tool, id, item.version)
+  } else {
+    // 已有 Windows 归档仍按原字节验证摘要，只允许同一入口的两种换行。
+    const lf = launcherBytes()
+    if (!program.data.equals(lf) && !program.data.equals(Buffer.from(lf.toString().replace(/\n/g, "\r\n")))) bad()
+  }
+}
+
+// 每次只打一个包。npm 11 及以前返回数组，npm 12 按包名返回对象。
+function packReceipt(result, manifest) {
+  const info = Array.isArray(result)
+    ? result.length === 1 && result[0]
+    : result && Object.keys(result).length === 1 && result[manifest.name]
+  if (!info || info.name !== manifest.name || info.version !== manifest.version ||
+      info.filename !== manifest.name.replace("@wcpe/", "wcpe-") + "-" + manifest.version + ".tgz" ||
+      !info.integrity || !Array.isArray(info.files)) {
+    throw Error("npm 打包回执与预期不符：" + manifest.name)
+  }
+  return info
+}
+
 function packPackages(packages, output, env) {
   const tarDir = path.join(output, "packs")
   fs.mkdirSync(tarDir, { recursive: true })
@@ -150,19 +248,25 @@ function packPackages(packages, output, env) {
     PATH: env.PATH || process.env.PATH || "",
   }
   const packed = packages.map(({ dir, manifest }) => {
-    const [info] = JSON.parse(npm(["pack", "--offline", "--json", "--ignore-scripts", "--pack-destination", tarDir], dir, offline))
+    const receipt = JSON.parse(npm(["pack", "--offline", "--json", "--ignore-scripts", "--pack-destination", tarDir], dir, offline))
+    const info = packReceipt(receipt, manifest)
     const bin = fs.readdirSync(path.join(dir, "bin"))
     const entry = info.files.find(f => f.path === "bin/" + bin[0])
-    if (info.name !== manifest.name || info.version !== manifest.version || !info.integrity ||
-        bin.length !== 1 || !entry || !entry.size || (process.platform !== "win32" && !(entry.mode & 0o111))) {
+    if (bin.length !== 1 || !entry || !entry.size) {
       throw Error("归档校验失败：" + manifest.name)
     }
     const file = path.join(tarDir, info.filename)
-    return { name: info.name, version: info.version, integrity: info.integrity, size: info.size, file }
+    if (!entry.path.endsWith(".exe")) normalizePackedExecutable(file, entry)
+    const data = fs.readFileSync(file)
+    const integrity = "sha512-" + createHash("sha512").update(data).digest("base64")
+    const programSHA256 = createHash("sha256").update(fs.readFileSync(path.join(dir, entry.path))).digest("hex")
+    const item = { name: info.name, version: info.version, integrity, size: data.length, file, programSHA256 }
+    validatePackageContents(item, data)
+    return item
   })
   fs.writeFileSync(path.join(tarDir, "manifest.json"), JSON.stringify(packed.map(pkg => ({
     name: pkg.name, version: pkg.version, integrity: pkg.integrity, size: pkg.size,
-    file: path.basename(pkg.file),
+    file: path.basename(pkg.file), programSHA256: pkg.programSHA256,
   })), null, 2) + "\n")
   return packed
 }
@@ -189,7 +293,8 @@ function loadPackedPackages(dir, version) {
     const data = fs.readFileSync(file)
     const integrity = "sha512-" + createHash("sha512").update(data).digest("base64")
     if (integrity !== item.integrity || data.length !== item.size) throw Error(item.name + " 归档摘要不符")
-    return { name: item.name, version: item.version, integrity, size: data.length, file }
+    validatePackageContents(item, data)
+    return { name: item.name, version: item.version, integrity, size: data.length, file, programSHA256: item.programSHA256 }
   }).filter(item => item)
 }
 
@@ -242,13 +347,43 @@ async function fetchArchive(url, headers, request) {
   throw Error("GitHub 归档重定向次数过多")
 }
 
-async function publishedIntegrity(pkg, registry, env, request = fetch) {
+// 对照 npm 注册表的可信发布者记录和 SLSA 来源声明，不能只看同名版本或一次写入成功。
+// 固定从公共注册表读取，不跟随包元数据中的任意地址，不向证明服务传递凭据。
+async function verifyNpmSource(pkg, item, env, request) {
+  const predicateType = "https://slsa.dev/provenance/v1"
+  const url = registries.npmjs + "-/npm/v1/attestations/" + pkg.name.replace("/", "%2f") + "@" + pkg.version
+  const proof = item.dist?.attestations
+  if (item._npmUser?.trustedPublisher?.id !== "github" || proof?.provenance?.predicateType !== predicateType ||
+      proof.url?.replace("%2F", "%2f") !== url) throw Error(pkg.name + " 缺少 GitHub OIDC 发布记录或来源证明")
+  if (env.JM_NPM_BOOTSTRAP === "1" && !item._npmUser.trustedPublisher.oidcConfigId) {
+    throw Error(pkg.name + " 首发缺少可追溯的 OIDC 配置标识")
+  }
+  const res = await request(url, { redirect: "error", signal: AbortSignal.timeout(30000) })
+  if (!res.ok) throw Error(pkg.name + " 暂时无法读取来源证明")
+  const evidence = (await res.json()).attestations?.find(entry => entry.predicateType === predicateType)
+  const payload = evidence?.bundle?.dsseEnvelope?.payload
+  if (!payload) throw Error(pkg.name + " 无有效的来源声明")
+  const statement = JSON.parse(Buffer.from(payload, "base64").toString("utf8"))
+  const def = statement.predicate?.buildDefinition
+  const workflow = def?.externalParameters?.workflow
+  const source = "https://github.com/wcpe/JianManager"
+  const name = "pkg:npm/" + pkg.name.replace("@", "%40") + "@" + pkg.version
+  const hash = Buffer.from(pkg.integrity.slice("sha512-".length), "base64").toString("hex")
+  if (statement.predicateType !== predicateType || !/^[0-9a-f]{40}$/.test(env.GITHUB_SHA) ||
+      workflow?.repository !== source || workflow.path !== ".github/workflows/release.yml" ||
+      workflow.ref !== env.GITHUB_REF || workflow.ref !== "refs/tags/v" + pkg.version ||
+      !statement.subject?.some(s => s.name === name && s.digest?.sha512 === hash) ||
+      !def.resolvedDependencies?.some(d => d.uri === "git+" + source + "@" + workflow.ref &&
+        d.digest?.gitCommit === env.GITHUB_SHA)) throw Error(pkg.name + " 的来源、版本、提交或摘要不匹配")
+}
+
+async function publishedIntegrity(pkg, registry, env, request = fetch, verify = false) {
   const endpoint = registries[registry] + pkg.name.replace("/", "%2f")
   const headers = registry === "github" ? { authorization: "Bearer " + env.NODE_AUTH_TOKEN } : {}
   const res = await request(endpoint, { headers, redirect: "error", signal: AbortSignal.timeout(30000) })
   if (res.status === 404) return null
   if (!res.ok) throw Error(pkg.name + " 无法核验已发布版本，HTTP " + res.status)
-  const { versions } = await res.json()
+  const { versions, "dist-tags": tags } = await res.json()
   if (!versions || Array.isArray(versions) || typeof versions !== "object") throw Error(pkg.name + " 未收到版本清单")
   const item = versions[pkg.version]
   if (!item) {
@@ -261,6 +396,10 @@ async function publishedIntegrity(pkg, registry, env, request = fetch) {
       if (diff >= 0 && parts[diff] > current[diff]) throw Error(pkg.name + " 已有更高版本，请人工核对旧标签")
     }
     return null
+  }
+  if (verify) {
+    if (tags?.latest !== pkg.version) throw Error(pkg.name + " 的 latest 未指向本次发行，请核对标签")
+    if (registry === "npmjs") await verifyNpmSource(pkg, item, env, request)
   }
   // GitHub Packages 的旧元数据可能缺 SRI。只能从同一注册表取原件，且不给重定向站点授权。
   if (registry === "github" && !item.dist?.integrity && item.dist?.tarball) {
@@ -288,11 +427,25 @@ function publishArgs(pkg, registry) {
   return args
 }
 
-async function publishAll(packs, lookup, publish, wait = pause) {
+function verifyReleasePrograms(packs, assets) {
+  for (const pkg of packs) {
+    const [tool, osName, arch] = pkg.name.slice("@wcpe/".length).split("-")
+    if (!osName) continue
+    const file = [tool, osName.replace("win32", "windows"), arch.replace("x64", "amd64")].join("-") +
+      (osName === "win32" ? ".exe" : "")
+    const matches = assets.filter(a => a.name === file)
+    if (matches.length !== 1 || matches[0].digest !== "sha256:" + pkg.programSHA256) {
+      throw Error(pkg.name + " 与正式 Release 的程序摘要不一致")
+    }
+  }
+}
+
+async function publishAll(packs, lookup, publish, wait = pause, verifyTag = () => {}) {
   const pending = []
   const skipped = []
-  for (const pkg of packs) {
-    const existing = await lookup(pkg)
+  const main = p => Number(p.name === "@wcpe/jm" || p.name === "@wcpe/jmctl")
+  for (const pkg of [...packs].sort((a, b) => main(a) - main(b))) {
+    const existing = await lookup(pkg, true)
     if (existing === null) pending.push(pkg)
     else if (existing !== pkg.integrity) throw Error(pkg.name + " 同版本内容冲突，停止发布")
     else {
@@ -301,21 +454,42 @@ async function publishAll(packs, lookup, publish, wait = pause) {
     }
   }
   for (const pkg of pending) {
-    await publish(pkg)
-    // 注册表的元数据可能晚于发布应答。只重查，不重复写入同一版本。
-    let digest = await lookup(pkg)
-    for (const delay of [1000, 2000, 4000, 8000, 16000]) {
-      if (digest !== null) break
-      await wait(delay)
-      digest = await lookup(pkg)
+    // 再次检查上传窗口中出现的新版本或同名包，绝不覆盖。
+    const before = await lookup(pkg, true)
+    if (before !== null && before !== pkg.integrity) throw Error(pkg.name + " 同版本内容冲突，停止发布")
+    if (before === null) {
+      // 首轮预检时复用的平台包也可能在补发期间消失。主包一旦可见就会引用它们。
+      if (main(pkg)) {
+        for (const platform of packs) {
+          if (platform.name.startsWith(pkg.name + "-") && await lookup(platform, true) !== platform.integrity) {
+            throw Error(platform.name + " 平台包回执发生变化，停止发布主包")
+          }
+        }
+      }
+      await verifyTag()
+      await publish(pkg)
+      await verifyTag()
+    } else skipped.push(pkg)
+    // 每个新包的完整回执都要先于下一个包。元数据延迟时只重试读取。
+    for (const delay of [0, 1000, 2000, 4000, 8000, 16000]) {
+      if (delay) await wait(delay)
+      let digest
+      try {
+        digest = await lookup(pkg, true)
+      } catch (error) {
+        if (delay === 16000) throw error
+        continue
+      }
+      if (digest === pkg.integrity) break
+      if (digest !== null || delay === 16000) throw Error(pkg.name + " 发布后摘要无法核实，停止后续发布")
     }
-    if (digest !== pkg.integrity) throw Error(pkg.name + " 发布后摘要无法核实，停止后续发布")
   }
-  return { published: pending, skipped }
+  return { published: pending.filter(pkg => !skipped.includes(pkg)), skipped }
 }
 
 async function main() {
   const options = parseArgs(process.argv.slice(2))
+  if (options.publish && !options.dryRun && !options.packsDir) throw Error("正式发布必须复用已核验的 --packs-dir")
   const version = resolveVersion()
   const output = path.join(repo, ".tmp/jm-npm-build")
   const packages = options.packsDir
@@ -331,6 +505,18 @@ async function main() {
   }
   const { registry } = options
   const env = publishEnv(registry, version, process.env)
+  // 只向独立的只读检查进程提供 GitHub 授权。npmjs 子进程不继承 GH_TOKEN。
+  const { PATH, HOME, GITHUB_REPOSITORY, GITHUB_REF, GITHUB_SHA, GH_TOKEN } = process.env
+  if (!GH_TOKEN) throw Error("缺少 GitHub Release 只读核验授权")
+  const guard = {
+    cwd: repo, encoding: "utf8",
+    env: { PATH, HOME, GITHUB_REPOSITORY, GITHUB_REF, GITHUB_SHA, GH_TOKEN },
+  }
+  const verifyTag = () => execFileSync("bash", ["scripts/verify-release-tag.sh"], guard)
+  verifyTag()
+  const release = JSON.parse(execFileSync("gh", ["api", "repos/" + GITHUB_REPOSITORY + "/releases/tags/v" + version], guard))
+  if (release.draft !== false || release.prerelease !== false || release.tag_name !== "v" + version) throw Error("未确认正式 Release")
+  verifyReleasePrograms(packs, release.assets)
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), "jm-registry-"))
   try {
     env.NPM_CONFIG_USERCONFIG = path.join(temp, "user.npmrc")
@@ -344,19 +530,35 @@ async function main() {
       config.push(scope + "=${NODE_AUTH_TOKEN}")
     }
     fs.writeFileSync(env.NPM_CONFIG_USERCONFIG, config.join("\n") + "\n", { mode: 0o600 })
-    const result = await publishAll(packs, pkg => publishedIntegrity(pkg, registry, env), async pkg => {
+    // 首次写入前也核对已存在的版本，避免混入手工上传的同摘要包。
+    const lookup = (pkg, verify) => publishedIntegrity(pkg, registry, env, fetch, verify)
+    const result = await publishAll(packs, lookup, async pkg => {
       console.log("发布", registry, pkg.name, pkg.version)
       npm(publishArgs(pkg, registry), temp, env)
-    })
-    if (process.env.JM_NPM_BOOTSTRAP === "1" && result.published.length === 0) {
-      throw Error("Trusted Publisher 首次验证至少需要一个包实际通过 OIDC 发布，不能全部复用已有归档")
+      console.log("已提交，等待回执", pkg.name)
+    }, pause, verifyTag)
+    // 元数据和来源证明可能晚于上传。只重试读取，不再写入注册表。
+    for (const pkg of packs) {
+      for (const delay of [0, 2000, 5000, 10000, 20000]) {
+        if (delay) await pause(delay)
+        try {
+          const digest = await publishedIntegrity(pkg, registry, env, fetch, true)
+          if (digest !== pkg.integrity) throw Error(pkg.name + " 最终归档校验失败")
+          break
+        } catch (error) {
+          if (delay === 20000) throw error
+        }
+      }
     }
+    verifyTag()
+    console.log(process.env.JM_NPM_BOOTSTRAP === "1" ? "首发逐包核对完成" : "逐包核对完成",
+      registry, "已发布", result.published.length, "已复用", result.skipped.length)
   } finally {
     fs.rmSync(temp, { recursive: true, force: true })
   }
 }
 
-module.exports = { buildPackages, packPackages, loadPackedPackages, validateExecutable, publishAll, publishEnv, publishedIntegrity, publishArgs, parseArgs, npm }
+module.exports = { verifyReleasePrograms, tools, buildPackages, packReceipt, packPackages, loadPackedPackages, validateExecutable, publishAll, publishEnv, publishedIntegrity, publishArgs, parseArgs, npm }
 if (require.main === module) {
   main().catch(err => {
     console.error("npm 制品处理失败：", err.message)

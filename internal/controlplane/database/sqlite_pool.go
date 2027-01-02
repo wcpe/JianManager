@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/url"
 	"os"
 	"runtime"
 	"strconv"
@@ -18,6 +17,8 @@ import (
 
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
+
+	"github.com/wcpe/JianManager/internal/controlplane/sqlitepath"
 )
 
 // 本文件是防护的**机制化替代**。原先靠 `SetMaxOpenConns(1)` 消灭「池内同库锁竞争」
@@ -696,20 +697,11 @@ func sqliteMaxOpenConnsOverride() int {
 	return n
 }
 
-// isMemorySQLiteDSN 判定是否内存库（含 file::memory: 与 ?mode=memory 两种写法）。
+// isMemorySQLiteDSN 判定是否内存库（含 :memory: 和显式 file: URI 的 mode=memory）。
 // 这类库不能放开连接数：:memory: 下每条连接是独立的库。
 func isMemorySQLiteDSN(dsn string) bool {
-	if sqliteFilePath(dsn) == "" {
-		return true
-	}
-	if i := strings.IndexByte(dsn, '?'); i >= 0 {
-		if q, err := url.ParseQuery(dsn[i+1:]); err == nil {
-			if strings.EqualFold(q.Get("mode"), "memory") {
-				return true
-			}
-		}
-	}
-	return false
+	loc, err := sqlitepath.Parse(dsn)
+	return err == nil && loc.Memory
 }
 
 // 编译期约束：包装类型必须完整满足各自接口，否则下面这些断言直接编译失败。

@@ -40,21 +40,22 @@ type legacyPart struct {
 }
 
 type legacyPlan struct {
-	SchemaVersion int          `json:"schemaVersion"`
-	Operation     string       `json:"operation"`
-	Root          string       `json:"root"`
-	Destination   string       `json:"destination"`
-	Parts         []legacyPart `json:"components"`
-	TargetVersion string       `json:"targetVersion"`
-	Scope         string       `json:"scope"`
-	Apply         bool         `json:"apply"`
-	Result        string       `json:"result"`
-	Backup        string       `json:"backup,omitempty"`
-	Next          string       `json:"nextAction"`
-	Recovery      string       `json:"recovery"`
-	Warnings      []string     `json:"warnings"`
-	request       InstallRequest
-	pending       *pendingImport
+	SchemaVersion  int          `json:"schemaVersion"`
+	Operation      string       `json:"operation"`
+	Root           string       `json:"root"`
+	Destination    string       `json:"destination"`
+	Parts          []legacyPart `json:"components"`
+	TargetVersion  string       `json:"targetVersion"`
+	Scope          string       `json:"scope"`
+	Apply          bool         `json:"apply"`
+	Result         string       `json:"result"`
+	Backup         string       `json:"backup,omitempty"`
+	Next           string       `json:"nextAction"`
+	Recovery       string       `json:"recovery"`
+	Warnings       []string     `json:"warnings"`
+	request        InstallRequest
+	pending        *pendingImport
+	dockerEngineID string
 }
 
 func defaultImportDestination(legacyDir string) string {
@@ -64,7 +65,8 @@ func defaultImportDestination(legacyDir string) string {
 func runImport(args []string) error {
 	fs := flag.NewFlagSet("import", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
-	var dir, dest, source string
+	var dir, dest, source, engineID string
+	bindTargetValue(fs, "docker-engine-id", "核实旧节点的 Docker 守护进程 ID", &engineID)
 	bindTargetValue(fs, "dir", "旧目录", &dir)
 	bindTargetValue(fs, "destination", "新目录", &dest)
 	bindTargetValue(fs, "source", "本机制品目录", &source)
@@ -73,12 +75,12 @@ func runImport(args []string) error {
 	jsonOut := fs.Bool("json", false, "JSON 回执")
 	apply := fs.Bool("apply", false, "注册服务，保持手动启动")
 	if err := fs.Parse(args); err != nil || dir == "" || fs.NArg() != 0 {
-		return fmt.Errorf("%w: import --dir 旧目录 [--destination 新目录] [--source 制品目录] [--yes] [--dry-run] [--apply] [--json]", errUsage)
+		return fmt.Errorf("%w: import --dir 旧目录 [--destination 新目录] [--source 制品目录] [--docker-engine-id ID] [--yes] [--dry-run] [--apply] [--json]", errUsage)
 	}
 	if source != "" && hasEmbeddedSource() {
 		return fmt.Errorf("%w: full 仅支持内嵌制品", errUsage)
 	}
-	p, err := planLegacyImport(dir, dest, source, *apply)
+	p, err := planLegacyImportWithEngine(dir, dest, source, *apply, engineID)
 	if err != nil {
 		return fmt.Errorf("%w: %w", errRefused, err)
 	}
@@ -123,6 +125,10 @@ func (p *legacyPlan) print(jsonOut bool) error {
 }
 
 func planLegacyImport(dir, dest, source string, apply bool) (*legacyPlan, error) {
+	return planLegacyImportWithEngine(dir, dest, source, apply, "")
+}
+
+func planLegacyImportWithEngine(dir, dest, source string, apply bool, engineID string) (*legacyPlan, error) {
 	root, err := filepath.Abs(dir)
 	if err != nil || filepath.Dir(root) == root || strings.ContainsAny(root, "\r\n\x00") {
 		return nil, errors.New("旧目录无效")
@@ -202,6 +208,10 @@ func planLegacyImport(dir, dest, source string, apply bool) (*legacyPlan, error)
 	} else {
 		r.Mode = InstallCP
 	}
+	if engineID != "" && r.Mode == InstallCP {
+		return nil, errors.New("--docker-engine-id 只适用于含 Worker 的旧部署")
+	}
+	p.dockerEngineID = engineID
 	p.request = r
 	if pending != nil {
 		p.pending = pending
@@ -231,7 +241,7 @@ func (p *legacyPlan) offline() error {
 	}
 	for _, c := range p.Parts {
 		if c.Role == "worker" {
-			if err := checkLegacyInstances(c.Data); err != nil {
+			if _, err := p.checkWorkerImport(c); err != nil {
 				return err
 			}
 		}
@@ -255,7 +265,7 @@ func (p *legacyPlan) execute() error {
 		return fmt.Errorf("%w: %w", errRefused, err)
 	}
 	if p.pending != nil && p.pending.Phase == "publishing" {
-		current, err := planLegacyImport(p.Root, p.Destination, p.request.Source, p.Apply)
+		current, err := planLegacyImportWithEngine(p.Root, p.Destination, p.request.Source, p.Apply, p.dockerEngineID)
 		if err != nil || !reflect.DeepEqual(current, p) {
 			return fmt.Errorf("%w: 续办计划已变化，请重新核对", errRefused)
 		}
@@ -281,7 +291,7 @@ func (p *legacyPlan) execute() error {
 	if install.Manifest.Version != p.TargetVersion {
 		return fmt.Errorf("%w: 目标版本已变化，需重新确认", errRefused)
 	}
-	current, err := planLegacyImport(p.Root, p.Destination, p.request.Source, p.Apply)
+	current, err := planLegacyImportWithEngine(p.Root, p.Destination, p.request.Source, p.Apply, p.dockerEngineID)
 	if err != nil || !reflect.DeepEqual(current, p) {
 		return fmt.Errorf("%w: 导入计划已变化，请重新核对", errRefused)
 	}

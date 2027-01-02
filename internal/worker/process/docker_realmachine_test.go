@@ -1,7 +1,7 @@
 //go:build docker_integration
 
 // 本文件是 docker 模式的真机集成测试，需本机 Docker 守护进程可用。
-// 默认不参与构建/CI（build tag docker_integration），手动跑：
+// 普通单测不启动容器。镜像 CI 在 Linux amd64 上运行，也可手动执行：
 //
 //	go test -tags docker_integration -run TestDockerRealMachine ./internal/worker/process/ -v
 //
@@ -17,15 +17,16 @@ import (
 	"testing"
 	"time"
 
-	containertypes "github.com/docker/docker/api/types/container"
-	"github.com/docker/docker/client"
-	"github.com/docker/go-connections/nat"
+	ct "github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/mount"
+	"github.com/moby/moby/api/types/network"
+	"github.com/moby/moby/client"
 	"github.com/stretchr/testify/require"
 )
 
-func mustPort(t *testing.T, p string) nat.Port {
+func mustPort(t *testing.T, p string) network.Port {
 	t.Helper()
-	port, err := nat.NewPort(strings.SplitN(p, "/", 2)[1], strings.SplitN(p, "/", 2)[0])
+	port, err := network.ParsePort(p)
 	require.NoError(t, err)
 	return port
 }
@@ -80,6 +81,27 @@ func TestDockerRealMachine_Lifecycle(t *testing.T) {
 
 	require.Equal(t, StateRunning, d.State())
 	require.NotEmpty(t, d.containerID)
+	proof, err := VerifyUpgradeEngine(t.Context(), mgr.pidDir, "")
+	require.NoError(t, err)
+	require.NotEmpty(t, proof)
+
+	// 临时改名，模拟旧 Worker 已退出、业务容器仍在运行。整个过程只操作刚创建的容器 ID。
+	engine := d.cli.(engineClient)
+	_, err = engine.ContainerRename(t.Context(), d.containerID, client.ContainerRenameOptions{NewName: uuid + "-moved"})
+	require.NoError(t, err)
+	reloaded := NewManager(mgr.pidDir)
+	require.Error(t, reloaded.VerifyDockerWorkDir(t.Context(), uuid, workDir))
+	require.Error(t, VerifyOfflineDocker(t.Context(), mgr.pidDir))
+	reloaded.instances[uuid] = &Instance{UUID: uuid, State: StateStopped, WorkDir: workDir, processType: ProcessTypeDocker}
+	_, release, err := reloaded.BeginWorldBackup(t.Context(), uuid)
+	if release != nil {
+		release()
+	}
+	require.ErrorIs(t, err, ErrWorldBackupNotStopped)
+	require.Error(t, reloaded.Remove(uuid))
+	require.Error(t, reloaded.checkDockerTarget(t.Context(), engine, uuid, workDir, proof, true))
+	_, err = engine.ContainerRename(t.Context(), d.containerID, client.ContainerRenameOptions{NewName: d.containerName()})
+	require.NoError(t, err)
 
 	// 容器主进程在宿主上应有真实 PID。
 	require.Greater(t, d.GetPID(), 0, "应能取到容器主进程宿主 PID")
@@ -104,6 +126,12 @@ func TestDockerRealMachine_Lifecycle(t *testing.T) {
 	// Kill 清理容器，确认同名容器不再存在（停/删干净）。
 	require.NoError(t, d.Kill())
 	requireContainerGone(t, "jianmanager-"+uuid)
+	require.NoError(t, mgr.WriteInstanceIndex(mgr.pidDir))
+	stopped, err := VerifyUpgradeEngine(t.Context(), mgr.pidDir, "")
+	require.NoError(t, err)
+	require.Equal(t, proof, stopped, "容器退出后重新预检仍能确认原引擎")
+	require.NoError(t, reloaded.VerifyDockerWorkDir(t.Context(), uuid, workDir))
+	require.NoError(t, VerifyOfflineDocker(t.Context(), mgr.pidDir))
 }
 
 // TestDockerRealMachine_ResourceLimits 真机验证：CPU / 内存限额真实写入 Docker HostConfig，
@@ -196,14 +224,44 @@ func requirePortPublished(t *testing.T, d *dockerStrategy, containerPort, hostPo
 
 func requireContainerGone(t *testing.T, name string) {
 	t.Helper()
-	cli, err := client.NewClientWithOpts(client.FromEnv, client.WithAPIVersionNegotiation())
+	cli, err := dockerClientFromEnv()
 	require.NoError(t, err)
 	defer cli.Close()
-	containers, err := cli.ContainerList(context.Background(), containertypes.ListOptions{All: true})
+	containers, err := cli.ContainerList(context.Background(), client.ContainerListOptions{All: true})
 	require.NoError(t, err)
 	for _, c := range containers {
 		for _, n := range c.Names {
 			require.NotEqual(t, name, strings.TrimPrefix(n, "/"), "容器 %s 应已删除", name)
 		}
 	}
+}
+
+// 手工运行的容器没有受管名称或标签。只按新建容器的完整 ID 清理测试资源。
+func TestDockerRealMachine_MountedImport(t *testing.T) {
+	ctx := t.Context()
+	cli, err := dockerClientFromEnv()
+	require.NoError(t, err)
+	defer cli.Close()
+	base := t.TempDir()
+	m := NewManager(base)
+	target := t.TempDir()
+	seedDockerBinding(t, m, cli)
+	require.NoError(t, ensureImage(ctx, cli, realImage))
+	created, err := cli.ContainerCreate(ctx, client.ContainerCreateOptions{
+		Config:     &ct.Config{Image: realImage, Cmd: []string{"sleep", "90"}},
+		HostConfig: &ct.HostConfig{Mounts: []mount.Mount{{Type: mount.TypeBind, Source: base, Target: "/world"}}},
+	})
+	require.NoError(t, err)
+	require.NotEmpty(t, created.ID)
+	defer func() {
+		cleanup, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		require.NoError(t, cli.ContainerRemove(cleanup, created.ID, client.ContainerRemoveOptions{Force: true}))
+	}()
+	require.NoError(t, cli.ContainerStart(ctx, created.ID, client.ContainerStartOptions{}))
+	require.Error(t, VerifyOfflineDocker(ctx, base))
+	require.False(t, EvaluateStopPreflight(m.SnapshotStop(ctx)).Allowed)
+	_, err = VerifyDockerImport(ctx, base, target, "")
+	require.Error(t, err)
+	require.Error(t, m.VerifyDockerWorkDir(ctx, "example", base))
 }
