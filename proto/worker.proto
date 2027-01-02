@@ -1556,6 +1556,8 @@ message GetInstanceMetricsResponse {
 
 // GetInstanceResourceSnapshotRequest 查询实例根进程及其完整子进程树的资源快照。
 message GetInstanceResourceSnapshotRequest {
+  // 压测采样不消费目录大小，允许显式跳过磁盘遍历。默认仍为配额等调用方采集。
+  bool omit_work_dir = 3;
   string instance_uuid = 1;
 }
 
