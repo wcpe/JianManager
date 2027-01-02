@@ -123,6 +123,7 @@ type Manager struct {
 	inspectBackupDir func(context.Context, string) error
 	mu               sync.RWMutex
 	instances        map[string]*Instance
+	deleting         map[string]bool // 删除托管目录期间也保护尚未恢复登记的 UUID，由 mu 保护。
 	serversDir       string
 	onOutput         func(instanceID string, stream string, data []byte)
 	// pidDir 存放 daemon wrapper 的 PID 文件目录。
@@ -686,7 +687,8 @@ func (m *Manager) emitObservedState(uuid string, oldState, newState InstanceStat
 
 // 托管进程由 jmctl 读取本机清单。人工恢复和正常启停完成时也要取代上次复核的结论。
 func (m *Manager) emitActionResult(uuid string, strategy IProcessCommand, oldState, newState InstanceState) {
-	if _, managed := strategy.(daemonObserver); managed {
+	_, docker := strategy.(*dockerStrategy)
+	if _, managed := strategy.(daemonObserver); managed || docker {
 		m.emitObservedState(uuid, oldState, newState)
 		return
 	}
@@ -821,8 +823,8 @@ func (m *Manager) Create(uuid, name, startCommand, stopCommand, workDir string, 
 	if m.managedResume != nil {
 		return errManagedStopping
 	}
-	if _, exists := m.instances[uuid]; exists {
-		return fmt.Errorf("实例 %s 已存在", uuid)
+	if _, exists := m.instances[uuid]; exists || m.deleting[uuid] {
+		return fmt.Errorf("实例 %s 已存在或正在删除", uuid)
 	}
 	// 注销会清理本实例的记账。Worker 重启后 CP 重登同一 daemon 时必须保留持久化的熔断。
 	restored := processType == ProcessTypeDaemon && m.restorePersistedCircuit(uuid)
@@ -1335,7 +1337,7 @@ func (m *Manager) startWithPolicy(ctx context.Context, uuid string, inst *Instan
 			prevState := inst.State
 			inst.State = oldState
 			m.mu.Unlock()
-			m.emitStateChange(uuid, prevState, oldState)
+			m.emitActionResult(uuid, strategy, prevState, oldState)
 			return fmt.Errorf("启动实例 %s 被取消（可重试）: %w", uuid, err)
 		}
 		m.mu.Lock()
@@ -1826,6 +1828,83 @@ func (m *Manager) Remove(uuid string) error {
 
 // removeLocked 在已持有实例生命周期锁时移除实例记录。
 func (m *Manager) removeLocked(uuid string, inst *Instance) error {
+	return m.removeWithCleanupLocked(uuid, inst, nil)
+}
+
+// RemovalDirectory 在同一读锁下取删除预览，执行时仍须复核状态和目录。
+func (m *Manager) RemovalDirectory(uuid string) (string, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	inst := m.instances[uuid]
+	if inst == nil {
+		return "", nil
+	}
+	if inst.State != StateStopped && inst.State != StateCrashed {
+		return "", fmt.Errorf("实例进程仍在运行（状态 %s），拒绝删除工作目录", inst.State)
+	}
+	return inst.WorkDir, nil
+}
+
+// RemoveForDelete 先在实例操作锁内核实目录，再终止残留策略。只有目录清理完成后才撤销登记。
+// 注册缺失时也保留 UUID，阻止面板重推或周期接管在磁盘操作期间插入新实例。
+func (m *Manager) RemoveForDelete(ctx context.Context, uuid string, work string, cleanup func(string) error) error {
+	m.mu.RLock()
+	inst := m.instances[uuid]
+	m.mu.RUnlock()
+	if inst != nil {
+		if err := inst.operationMu.LockContext(ctx); err != nil {
+			return err
+		}
+		defer inst.operationMu.Unlock()
+	}
+	m.mu.Lock()
+	_, pending := m.takeoverPending[uuid]
+	if m.managedResume != nil || pending || m.deleting[uuid] || m.instances[uuid] != inst ||
+		inst != nil && (inst.WorkDir != "" && inst.WorkDir != work || inst.backupOp != backupIdle || inst.State != StateStopped && inst.State != StateCrashed) {
+		m.mu.Unlock()
+		return fmt.Errorf("实例 %s 状态或目录已变化，请重新核对", uuid)
+	}
+	if m.deleting == nil {
+		m.deleting = make(map[string]bool)
+	}
+	m.deleting[uuid] = true
+	m.mu.Unlock()
+	defer func() { m.mu.Lock(); delete(m.deleting, uuid); m.mu.Unlock() }()
+
+	verify := func() error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if cleanup != nil {
+			if err := m.VerifyDockerWorkDir(ctx, uuid, work); err != nil {
+				return fmt.Errorf("无法核对 Docker 工作目录占用，已保留文件: %w", err)
+			}
+		}
+		return nil
+	}
+	if err := verify(); err != nil {
+		return err
+	}
+	finish := func() error {
+		m.ReapDaemonForDelete(uuid)
+		if cleanup == nil {
+			return nil
+		}
+		if err := verify(); err != nil {
+			return err
+		}
+		if err := cleanup(work); err != nil {
+			return fmt.Errorf("删除工作目录失败: %w", err)
+		}
+		return nil
+	}
+	if inst == nil {
+		return finish()
+	}
+	return m.removeWithCleanupLocked(uuid, inst, finish)
+}
+
+func (m *Manager) removeWithCleanupLocked(uuid string, inst *Instance, finish func() error) error {
 	m.mu.Lock()
 	if m.managedResume != nil {
 		m.mu.Unlock()
@@ -1848,6 +1927,11 @@ func (m *Manager) removeLocked(uuid string, inst *Instance) error {
 	m.mu.Unlock()
 	if err := m.terminateStrategy(inst, strategy); err != nil {
 		return err
+	}
+	if finish != nil {
+		if err := finish(); err != nil {
+			return err
+		}
 	}
 
 	m.mu.Lock()

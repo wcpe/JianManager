@@ -211,7 +211,7 @@ func (m *Manager) instanceAdoptedOrLive(uuid string) bool {
 func (m *Manager) adoptUnmanagedRecord(instanceUUID string, rec *daemon.PIDRecord) bool {
 	// 发现与拨号之间可能已进入受管停机。准入和在飞登记必须在同一把锁下完成。
 	m.mu.Lock()
-	if _, pending := m.takeoverPending[instanceUUID]; pending || m.managedResume != nil {
+	if _, pending := m.takeoverPending[instanceUUID]; pending || m.managedResume != nil || m.deleting[instanceUUID] {
 		m.mu.Unlock()
 		return false
 	}

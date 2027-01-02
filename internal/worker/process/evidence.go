@@ -1,6 +1,7 @@
 package process
 
 import (
+	"context"
 	"fmt"
 	"path/filepath"
 	"time"
@@ -32,22 +33,49 @@ type InstanceEvidence struct {
 	inconclusive bool
 }
 
-// ProbeInstanceEvidence 返回一批实例的进程侧证据（③）。
-// 对每个实例：优先用内存表策略的实时 PID；内存表无该实例（Worker 曾硬崩）时回退 PID 文件 / 容器名探测。
+// ProbeInstanceEvidence 保留本机巡检入口，RPC 使用调用方的取消信号。
 func (m *Manager) ProbeInstanceEvidence(uuids []string) []InstanceEvidence {
+	return m.ProbeInstanceEvidenceContext(context.Background(), uuids)
+}
+
+// ProbeInstanceEvidenceContext 先收集本机证据，再对需要 Docker 的实例共用一次有界快照。
+func (m *Manager) ProbeInstanceEvidenceContext(ctx context.Context, uuids []string) []InstanceEvidence {
 	out := make([]InstanceEvidence, 0, len(uuids))
+	var pending []int
 	for _, uuid := range uuids {
+		if ctx.Err() != nil {
+			return nil
+		}
 		if uuid == "" {
 			continue
 		}
-		if ev := m.probeOneEvidence(uuid); !ev.inconclusive {
-			out = append(out, ev)
+		ev := m.localEvidence(uuid)
+		if ev.inconclusive {
+			pending = append(pending, len(out))
+		}
+		out = append(out, ev)
+	}
+	if len(pending) > 0 {
+		m.resolveDockerEvidence(ctx, out, pending)
+	}
+	known := out[:0]
+	for _, ev := range out {
+		if !ev.inconclusive {
+			known = append(known, ev)
 		}
 	}
-	return out
+	return known
 }
 
 func (m *Manager) probeOneEvidence(uuid string) InstanceEvidence {
+	ev := m.ProbeInstanceEvidence([]string{uuid})
+	if len(ev) == 0 {
+		return InstanceEvidence{UUID: uuid, inconclusive: true, Detail: dockerStopUnknown}
+	}
+	return ev[0]
+}
+
+func (m *Manager) localEvidence(uuid string) InstanceEvidence {
 	ev := InstanceEvidence{UUID: uuid}
 
 	m.mu.RLock()
@@ -92,22 +120,7 @@ func (m *Manager) probeOneEvidence(uuid string) InstanceEvidence {
 		if ev2, ok := m.probeDaemonEvidence(uuid, pidDir); ok {
 			return ev2
 		}
-		running, err := m.dockerContainerRunning(uuid)
-		if err != nil {
-			// 没有登记、PID 或任何 Docker 痕迹时沿用缺失实例的应答。
-			// 若还有绑定、运行记录或清单损坏，则保留未知状态给面板宽限处理。
-			if disk, readErr := m.operationEvidence(); readErr == nil && !disk.present() {
-				return ev
-			}
-			ev.inconclusive = true
-			ev.Detail = dockerStopUnknown
-			return ev
-		}
-		ev.ContainerRunning = running
-		ev.Running = running
-		if running {
-			ev.Detail = "容器在跑（内存表无该实例）"
-		}
+		ev.inconclusive = true
 		return ev
 	}
 
@@ -140,17 +153,8 @@ func (m *Manager) probeOneEvidence(uuid string) InstanceEvidence {
 		base.Detail = evidenceDetail(base)
 		return base
 	case ProcessTypeDocker:
-		running, err := m.dockerContainerRunning(uuid)
-		if err != nil {
-			ev.inconclusive = true
-			ev.Detail = dockerStopUnknown
-			return ev
-		}
-		ev.ContainerRunning = running
-		ev.Running = running
-		if running {
-			ev.Detail = "容器在跑"
-		}
+		ev.inconclusive = true
+		ev.Detail = dockerStopUnknown
 		return ev
 	default: // direct（或未知）
 		if strategy != nil {

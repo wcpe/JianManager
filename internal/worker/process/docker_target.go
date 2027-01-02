@@ -146,67 +146,25 @@ func (m *Manager) verifiedInventory(ctx context.Context, cli dockerAPI, expected
 	if err != nil {
 		return disk, nil, "", err
 	}
+	list, proof, err := m.inventoryForEvidence(ctx, cli, disk, expected)
+	return disk, list, proof, err
+}
+
+func (m *Manager) inventoryForEvidence(ctx context.Context, cli dockerAPI, disk dockerEvidence, expected string) ([]ct.Summary, string, error) {
 	id, err := disk.verify(ctx, cli, "")
 	if err != nil {
-		return disk, nil, "", err
+		return nil, "", err
 	}
 	proof := dockerProof(disk.owner, id)
 	if expected != "" && expected != proof {
-		return disk, nil, "", errDockerBinding
+		return nil, "", errDockerBinding
 	}
 	list, err := dockerInventory(ctx, cli)
 	if err != nil {
-		return disk, nil, "", err
+		return nil, "", err
 	}
 	if err = m.recheckDockerEngine(ctx, cli, proof); err != nil {
-		return disk, nil, "", err
+		return nil, "", err
 	}
-	return disk, list, proof, nil
-}
-
-// 心跳取证允许识别已经改名的受管容器。不能把引擎不可达或身份漂移报告成已停止。
-func (m *Manager) dockerContainerRunning(uuid string) (bool, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	cli, err := dockerClientFromEnv()
-	if err != nil {
-		return false, err
-	}
-	defer cli.Close()
-	disk, list, proof, err := m.verifiedInventory(ctx, cli, "")
-	if err != nil {
-		return false, err
-	}
-	for _, c := range list {
-		run, recorded := disk.runs[c.ID]
-		label := c.Labels[containerInstanceLabelKey]
-		named := dockerTargetName(c, uuid)
-		if !named && label != uuid && (!recorded || run.Instance != uuid) {
-			continue
-		}
-		owner := c.Labels[containerWorkerLabelKey]
-		if owner != "" && owner != disk.owner || label != "" && label != uuid || recorded && run.Instance != uuid ||
-			!named && !recorded && (owner != disk.owner || c.Labels[containerManagedLabelKey] != containerManagedLabelValue) {
-			return false, errDockerBinding
-		}
-		if c.State == "running" {
-			return true, nil
-		}
-		if c.State != "created" && c.State != "exited" {
-			return false, errors.New(dockerStopUnknown)
-		}
-	}
-	for id, run := range disk.runs {
-		if run.Instance != uuid {
-			continue
-		}
-		info, err := cli.ContainerInspect(ctx, id)
-		if errdefs.IsNotFound(err) {
-			continue
-		}
-		if err != nil || !run.stopped(info) {
-			return false, errors.New(dockerStopUnknown)
-		}
-	}
-	return false, m.recheckDockerEngine(ctx, cli, proof)
+	return list, proof, nil
 }

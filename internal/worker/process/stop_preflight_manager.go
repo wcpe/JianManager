@@ -51,7 +51,7 @@ func (m *Manager) restartAfterCrash(uuid string, stillCrashed func(IProcessComma
 // 不拿 Manager 锁等待系统调用，也不经拨号接管或修改运行状态。
 func (m *Manager) SnapshotStop(ctx context.Context) StopPreflightEvidence {
 	m.mu.RLock()
-	e := StopPreflightEvidence{LoadKnown: m.instances != nil, LoadFresh: true, TakeoverPending: len(m.takeoverPending) > 0}
+	e := StopPreflightEvidence{LoadKnown: m.instances != nil, LoadFresh: true, TakeoverPending: len(m.takeoverPending) > 0 || len(m.deleting) > 0}
 	instances := make([]*Instance, 0, len(m.instances))
 	for _, inst := range m.instances {
 		instances = append(instances, inst)
@@ -89,7 +89,7 @@ func (m *Manager) SnapshotStop(ctx context.Context) StopPreflightEvidence {
 		}
 	}
 	m.mu.RLock()
-	if len(m.instances) != len(instances) || len(m.foreignRuntimes) > 0 || len(m.takeoverPending) > 0 {
+	if len(m.instances) != len(instances) || len(m.foreignRuntimes) > 0 || len(m.takeoverPending) > 0 || len(m.deleting) > 0 {
 		e.LoadFresh = false
 	}
 	m.mu.RUnlock()

@@ -13,7 +13,6 @@ import (
 
 	"github.com/containerd/errdefs"
 	containertypes "github.com/moby/moby/api/types/container"
-	"github.com/moby/moby/api/types/mount"
 	"github.com/moby/moby/client"
 )
 
@@ -39,18 +38,6 @@ func (m *Manager) legacyDockerHints(known map[string]bool, legacyImport bool) er
 		}
 	}
 	return nil
-}
-
-func (m *Manager) mountsDockerWorkDir(c containertypes.Summary) bool {
-	for _, point := range c.Mounts {
-		if point.Type != mount.TypeBind || point.Destination != containerWorkDir || !filepath.IsAbs(point.Source) {
-			continue
-		}
-		if rel, err := filepath.Rel(m.pidDir, point.Source); err == nil && filepath.IsLocal(rel) {
-			return true
-		}
-	}
-	return false
 }
 
 const dockerStopUnknown = "Docker 容器归属或退出状态未核实，请先检查本节点的容器和引擎（最低 API " + client.MinAPIVersion + "）"
@@ -170,11 +157,15 @@ func (m *Manager) checkDockerStop(ctx context.Context, entries []os.DirEntry, e 
 	}
 	host := os.Getenv(client.EnvOverrideHost)
 	evidence := disk.present()
-	if !evidence && (offline || (len(entries) == 0 && host == "")) {
+	if !evidence {
 		if offline && check.legacyID != "" {
 			check.err = errors.New("当前节点没有 Docker 实例记录，不能指定引擎身份")
+			return
 		}
-		return
+		// 即使没有受管清单，旧目录也可能正在被手工启动的容器写入。离线绝不探测外部主机。
+		if len(entries) == 0 && (offline || host == "") {
+			return
+		}
 	}
 	if importing && len(runs) != 0 {
 		check.err = errors.New("请在原节点核实并清理 Docker 容器运行记录后再导入")
@@ -221,12 +212,12 @@ func (m *Manager) checkDockerStop(ctx context.Context, entries []os.DirEntry, e 
 	list, err := dockerInventory(ctx, cli)
 	if err != nil {
 		// 该节点从未登记过 Docker，且宿主未安装或当前账户无权使用引擎。
-		if !offline && !evidence && localDockerEndpoint(host) && errdefs.IsInvalidArgument(err) {
+		if !evidence && localDockerEndpoint(host) && errdefs.IsInvalidArgument(err) {
 			if engine, ok := cli.(engineClient); ok && m.legacyEngineUnrelated(ctx, engine) {
 				return
 			}
 		}
-		if !evidence && (client.IsErrConnectionFailed(err) || errors.Is(err, os.ErrPermission) || errors.Is(err, os.ErrNotExist)) {
+		if !evidence && (client.IsErrConnectionFailed(err) || !offline && errors.Is(err, os.ErrPermission) || errors.Is(err, os.ErrNotExist)) {
 			return
 		}
 		e.blockDocker("")
@@ -247,7 +238,7 @@ func (m *Manager) checkDockerStop(ctx context.Context, entries []os.DirEntry, e 
 			}
 		}
 		run, recorded := runs[c.ID]
-		if !recorded && worker != owner && !m.mountsDockerWorkDir(c) && !known[name] && !known[instance] {
+		if !recorded && worker != owner && !dockerMountOverlap(c, m.pidDir) && !known[name] && !known[instance] {
 			continue
 		}
 		if importing {

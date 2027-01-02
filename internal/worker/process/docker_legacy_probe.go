@@ -132,7 +132,7 @@ func (m *Manager) legacyEngineUnrelated(ctx context.Context, engine engineClient
 		return false
 	}
 	for _, c := range list {
-		if c.ID == "" || len(c.Names) == 0 || c.Mounts == nil || c.Labels == nil || m.mountsDockerWorkDir(c) {
+		if c.ID == "" || len(c.Names) == 0 || c.Mounts == nil || c.Labels == nil || dockerMountOverlap(c, m.pidDir) {
 			return false
 		}
 		for _, label := range []string{containerManagedLabelKey, containerInstanceLabelKey, containerWorkerLabelKey} {

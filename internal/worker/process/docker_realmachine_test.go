@@ -17,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	ct "github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/mount"
 	"github.com/moby/moby/api/types/network"
 	"github.com/moby/moby/client"
 	"github.com/stretchr/testify/require"
@@ -232,4 +234,34 @@ func requireContainerGone(t *testing.T, name string) {
 			require.NotEqual(t, name, strings.TrimPrefix(n, "/"), "容器 %s 应已删除", name)
 		}
 	}
+}
+
+// 手工运行的容器没有受管名称或标签。只按新建容器的完整 ID 清理测试资源。
+func TestDockerRealMachine_MountedImport(t *testing.T) {
+	ctx := t.Context()
+	cli, err := dockerClientFromEnv()
+	require.NoError(t, err)
+	defer cli.Close()
+	base := t.TempDir()
+	m := NewManager(base)
+	target := t.TempDir()
+	seedDockerBinding(t, m, cli)
+	require.NoError(t, ensureImage(ctx, cli, realImage))
+	created, err := cli.ContainerCreate(ctx, client.ContainerCreateOptions{
+		Config:     &ct.Config{Image: realImage, Cmd: []string{"sleep", "90"}},
+		HostConfig: &ct.HostConfig{Mounts: []mount.Mount{{Type: mount.TypeBind, Source: base, Target: "/world"}}},
+	})
+	require.NoError(t, err)
+	require.NotEmpty(t, created.ID)
+	defer func() {
+		cleanup, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		require.NoError(t, cli.ContainerRemove(cleanup, created.ID, client.ContainerRemoveOptions{Force: true}))
+	}()
+	require.NoError(t, cli.ContainerStart(ctx, created.ID, client.ContainerStartOptions{}))
+	require.Error(t, VerifyOfflineDocker(ctx, base))
+	require.False(t, EvaluateStopPreflight(m.SnapshotStop(ctx)).Allowed)
+	_, err = VerifyDockerImport(ctx, base, target, "")
+	require.Error(t, err)
+	require.Error(t, m.VerifyDockerWorkDir(ctx, "example", base))
 }

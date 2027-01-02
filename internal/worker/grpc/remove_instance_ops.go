@@ -9,7 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/wcpe/JianManager/internal/worker/process"
 	"github.com/wcpe/JianManager/internal/worker/search"
 	"github.com/wcpe/JianManager/proto/workerpb"
 )
@@ -31,31 +30,16 @@ const (
 func (s *Server) RemoveInstance(ctx context.Context, req *workerpb.RemoveInstanceRequest) (*workerpb.RemoveInstanceResponse, error) {
 	// 工作目录以注册表为准（注册时已解析为绝对路径）；未注册（Worker 重启后未重推）时
 	// 据 CP 下发的相对目录兜底解析。
-	workDir := ""
-	if inst, ok := s.manager.GetInstance(req.InstanceUuid); ok {
-		switch inst.State {
-		case process.StateRunning, process.StateStarting, process.StateStopping:
-			return &workerpb.RemoveInstanceResponse{
-				Success: false,
-				Error:   fmt.Sprintf("实例进程仍在运行（状态 %s），拒绝删除工作目录", inst.State),
-			}, nil
-		}
-		workDir = inst.WorkDir
+	workDir, err := s.manager.RemovalDirectory(req.InstanceUuid)
+	if err != nil {
+		return &workerpb.RemoveInstanceResponse{Success: false, Error: err.Error()}, nil
 	}
 	if workDir == "" && req.WorkDir != "" && s.root != nil {
 		workDir = s.root.Abs(req.WorkDir)
 	}
 
-	// 先移除注册（幂等：不存在返回 nil），实例从此不可再被启动/文件操作。
-	if err := s.manager.Remove(req.InstanceUuid); err != nil {
-		return &workerpb.RemoveInstanceResponse{Success: false, Error: fmt.Sprintf("移除实例注册失败: %v", err)}, nil
-	}
-
-	// 删除运行中 daemon 实例的竞态——manager.Remove 只杀 wrapper 组，Unix 上自成进程组的
-	// Java 子进程未死，会在下方 RemoveAll 之后继续写 world region 把工作目录重建出来（且遗留 pid/sock）。
-	// 删目录前先按 PID 记录强杀整棵进程树并确认死透，顺带清理遗留的 <uuid>.pid / <uuid>.sock。
-	s.manager.ReapDaemonForDelete(req.InstanceUuid)
-
+	// 仅将托管区内允许清理的目录交给实例生命周期操作。跳过目录时仍移除登记。
+	var cleanup func(string) error
 	resp := &workerpb.RemoveInstanceResponse{Success: true}
 	switch {
 	case req.SkipWorkDir:
@@ -73,12 +57,10 @@ func (s *Server) RemoveInstance(ctx context.Context, req *workerpb.RemoveInstanc
 		resp.WorkDirSkipped = true
 		resp.SkipReason = fmt.Sprintf("工作目录 %s 不在托管区 (%s) 内，未删除", workDir, s.root.ServersDir())
 	default:
-		if err := s.manager.VerifyDockerWorkDir(ctx, req.InstanceUuid, workDir); err != nil {
-			return &workerpb.RemoveInstanceResponse{Success: false, Error: fmt.Sprintf("无法核对 Docker 工作目录占用，已保留文件: %v", err)}, nil
-		}
-		if err := removeInstanceWorkDir(workDir); err != nil {
-			return &workerpb.RemoveInstanceResponse{Success: false, Error: fmt.Sprintf("删除工作目录失败: %v", err)}, nil
-		}
+		cleanup = removeInstanceWorkDir
+	}
+	if err := s.manager.RemoveForDelete(ctx, req.InstanceUuid, workDir, cleanup); err != nil {
+		return &workerpb.RemoveInstanceResponse{Success: false, Error: fmt.Sprintf("移除实例注册失败: %v", err)}, nil
 	}
 	if resp.WorkDirSkipped {
 		slog.Warn("实例删除：跳过工作目录清理", "instanceId", req.InstanceUuid, "reason", resp.SkipReason)
