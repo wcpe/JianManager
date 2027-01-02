@@ -43,7 +43,7 @@ func TestRuntimeUpdateValidation(t *testing.T) {
 	old := "old image"
 	next := "new image"
 	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(next)))
-	for _, name := range []string{"check", "busy", "changed", "bad digest", "oversized", "short read", "incomplete tag", "wrong build", "swapped", "rollback", "apply", "older"} {
+	for _, name := range []string{"check", "busy", "changed", "bad digest", "oversized", "short read", "incomplete tag", "wrong build", "candidate changed", "swapped", "rollback", "apply", "older"} {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
 			path := filepath.Join(dir, "mcbot")
@@ -75,11 +75,14 @@ func TestRuntimeUpdateValidation(t *testing.T) {
 						require.NoError(t, os.WriteFile(path, []byte("external image"), 0750))
 					}
 				}),
-				inspect: func(file string) (string, error) {
-					if file == path || name == "wrong build" {
-						return "v1.9.9", nil
+				inspect: func(file string) (runtimeBuild, error) {
+					if file != path && name == "candidate changed" {
+						require.NoError(t, os.WriteFile(file, []byte("changed"), 0600))
 					}
-					return tag, nil
+					if file == path || name == "wrong build" {
+						return runtimeBuild{version: "v1.9.9"}, nil
+					}
+					return runtimeBuild{version: tag}, nil
 				},
 				switchImage: func(ctx context.Context, fn func(func(), func() error) error) error {
 					return fn(func() { stops++ }, func() error {
@@ -170,4 +173,108 @@ func TestRuntimeRejectsUntrustedMetadata(t *testing.T) {
 	require.False(t, newerRuntime("v1.10.0", "v1.10.0"))
 	require.True(t, newerRuntime("v2.0.0", "v1.10.9"))
 	require.False(t, newerRuntime("v3.1.2", "local"))
+}
+
+func TestRuntimeInstalledPseudoVersion(t *testing.T) {
+	const current = "v1.2.4-0.20260102121212-abcdef123456"
+	revision := "abcdef123456" + strings.Repeat("a", 28)
+	require.True(t, validRuntimeVersion(current, revision, "false"))
+	require.True(t, validRuntimeVersion("v1.2.3", "", ""))
+	require.False(t, validRuntimeVersion(current, revision, "true"))
+	require.False(t, validRuntimeVersion(current, revision, ""))
+	require.False(t, validRuntimeVersion(current, strings.Repeat("a", 40), "false"))
+	require.False(t, validRuntimeVersion(current, revision[:12], "false"))
+	require.False(t, validRuntimeVersion("v1.2.3", revision, "true"))
+	for _, v := range []string{current + "+dirty", "v1.2.3+dirty", "v1.2.4-rc.1", "v1.2.4-0.20261302121212-abcdef123456", "v01.2.4-0.20260102121212-abcdef123456"} {
+		require.False(t, validRuntimeVersion(v, revision, "false"), v)
+		require.False(t, newerRuntime("v2.0.0", v), v)
+	}
+	require.True(t, newerRuntime("v1.2.4", current))
+	require.True(t, newerRuntime("v1.3.0", current))
+	require.False(t, newerRuntime("v1.2.3", current))
+	require.False(t, newerRuntime(current, "v1.2.3"))
+}
+
+func TestRuntimeCommitProtection(t *testing.T) {
+	revision := strings.Repeat("a", 40)
+	artifact := strings.Repeat("b", 40)
+	const tag = "v1.5.0"
+	const current = "v1.2.4-0.20260102121212-aaaaaaaaaaaa"
+	for _, tc := range []struct {
+		name, tagStatus, assetStatus string
+		wantUpdate, wantSwitch       bool
+	}{
+		{"newer tag missing current revision", "behind", "", false, false},
+		{"diverged", "diverged", "", false, false},
+		{"unrecognized", "unknown", "", false, false},
+		{"malformed", "invalid", "", false, false},
+		{"tag and asset disagree", "ahead", "behind", true, false},
+		{"no asset revision", "ahead", "", true, false},
+		{"descendant", "ahead", "ahead", true, true},
+		{"same revision", "identical", "identical", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "mcbot")
+			require.NoError(t, os.WriteFile(path, []byte("old"), 0750))
+			data := "candidate"
+			digest := fmt.Sprintf("%x", sha256.Sum256([]byte(data)))
+			downloaded, switched := 0, false
+			client := runtimeHTTP(t, tag, data, digest, len(data), func() { downloaded++ })
+			transport := client.Transport
+			client.Transport = releaseReply(func(req *http.Request) (*http.Response, error) {
+				if !strings.Contains(req.URL.Path, "/compare/") {
+					return transport.RoundTrip(req)
+				}
+				status := tc.tagStatus
+				ref := tag
+				if strings.HasSuffix(req.URL.Path, artifact) {
+					ref = artifact
+					status = tc.assetStatus
+				}
+				require.Equal(t, "https://api.github.com/repos/wcpe/mcbot/compare/"+revision+"..."+ref+"?per_page=1", req.URL.String())
+				body := fmt.Sprintf(`{"status":%q,"base_commit":{"sha":%q},"merge_base_commit":{"sha":%q}}`, status, revision, revision)
+				if status == "invalid" {
+					body = "{"
+				}
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+			})
+			r := runtimeInstaller{path: path, client: client, busy: func() bool { return false }, inspect: func(f string) (runtimeBuild, error) {
+				if f == path {
+					return runtimeBuild{version: current, revision: revision}, nil
+				}
+				rev := artifact
+				if tc.assetStatus == "" {
+					rev = ""
+				}
+				if tc.assetStatus == "identical" {
+					rev = revision
+				}
+				return runtimeBuild{version: tag, revision: rev}, nil
+			}, switchImage: func(ctx context.Context, apply func(func(), func() error) error) error {
+				switched = true
+				return apply(func() {}, func() error { return nil })
+			}}
+			info, err := r.manage(t.Context(), RuntimeRequest{})
+			if tc.tagStatus == "unknown" || tc.tagStatus == "invalid" {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+			}
+			require.Equal(t, tc.wantUpdate, info.UpdateAvailable)
+			require.Zero(t, downloaded)
+			_, err = r.manage(t.Context(), RuntimeRequest{Update: true, Version: tag, SHA256: digest})
+			require.Equal(t, tc.wantSwitch, switched)
+			if tc.wantSwitch {
+				require.NoError(t, err)
+			} else {
+				require.Error(t, err)
+				b, err := os.ReadFile(path)
+				require.NoError(t, err)
+				require.Equal(t, "old", string(b))
+			}
+			if !tc.wantUpdate {
+				require.Zero(t, downloaded)
+			}
+		})
+	}
 }

@@ -23,34 +23,42 @@ type RuntimeRequest struct {
 
 // ManageRuntime 在分片管理器内处理本地程序更新，保留管理器和现有事件订阅。
 func (s *ShardedManager) ManageRuntime(ctx context.Context, client *http.Client, req RuntimeRequest) (RuntimeInfo, error) {
-	if len(s.shards) == 0 || s.shards[0].binaryPath == "" {
-		return RuntimeInfo{}, errors.New("此节点未配置 mcbot")
-	}
 	if req.Update {
 		if !s.runtimeUpdate.TryLock() {
 			return RuntimeInfo{}, ErrRuntimeBusy
 		}
 		defer s.runtimeUpdate.Unlock()
 	}
-	path, err := exec.LookPath(s.shards[0].binaryPath)
+	path, err := s.runtimePath()
 	if err != nil {
-		return RuntimeInfo{}, errors.New("找不到已安装的 mcbot")
-	}
-	path, err = filepath.Abs(path)
-	if err != nil {
-		return RuntimeInfo{}, errors.New("无法定位本机 mcbot")
+		return RuntimeInfo{}, err
 	}
 	release := runtimeInstaller{
-		path: path, client: client, inspect: runtimeImageVersion, busy: s.runtimeBusy,
+		path: path, client: client, inspect: inspectRuntimeImage, busy: s.runtimeBusy,
 		switchImage: s.switchRuntime,
 	}
 	return release.manage(ctx, req)
 }
 
+func (s *ShardedManager) runtimePath() (string, error) {
+	if len(s.shards) == 0 || s.shards[0].binaryPath == "" {
+		return "", errors.New("此节点未配置 mcbot")
+	}
+	path, err := exec.LookPath(s.shards[0].binaryPath)
+	if err != nil {
+		return "", errors.New("找不到已安装的 mcbot")
+	}
+	path, err = filepath.Abs(path)
+	if err != nil {
+		return "", errors.New("无法定位本机 mcbot")
+	}
+	return path, nil
+}
+
 type runtimeInstaller struct {
 	path        string
 	client      *http.Client
-	inspect     func(string) (string, error)
+	inspect     func(string) (runtimeBuild, error)
 	busy        func() bool
 	switchImage func(context.Context, func(stop func(), start func() error) error) error
 }
@@ -61,7 +69,7 @@ func (r runtimeInstaller) manage(ctx context.Context, req RuntimeRequest) (Runti
 	if err != nil || !original.Mode().IsRegular() || original.Size() <= 0 || original.Size() > binaryLimit {
 		return info, errors.New("待更新的 mcbot 必须是已安装的普通文件")
 	}
-	current, err := r.inspect(r.path)
+	installed, err := r.inspect(r.path)
 	if err != nil {
 		return info, err
 	}
@@ -69,8 +77,16 @@ func (r runtimeInstaller) manage(ctx context.Context, req RuntimeRequest) (Runti
 	if err != nil {
 		return info, err
 	}
+	current := installed.version
 	info = RuntimeInfo{CurrentVersion: current, LatestVersion: tag, SHA256: asset.Digest,
 		Platform: runtime.GOOS + "/" + runtime.GOARCH, UpdateAvailable: newerRuntime(tag, current), Busy: r.busy()}
+	_, pseudo := runtimePseudoBase(current)
+	if info.UpdateAvailable && pseudo != "" {
+		info.UpdateAvailable, err = includesRuntimeCommit(ctx, r.client, installed.revision, tag)
+		if err != nil {
+			return info, err
+		}
+	}
 	if !req.Update {
 		return info, nil
 	}
@@ -95,14 +111,36 @@ func (r runtimeInstaller) manage(ctx context.Context, req RuntimeRequest) (Runti
 		return info, err
 	}
 	defer os.Remove(staged)
-	version, err := r.inspect(staged)
-	if err != nil || version != tag {
+	candidate, err := r.inspect(staged)
+	if err != nil || candidate.version != tag {
 		return info, errors.New("下载的 mcbot 与确认的发行版或平台不符")
 	}
-	if err = os.Chmod(staged, original.Mode().Perm()); err != nil {
-		return info, errors.New("无法保留 mcbot 文件权限")
+	// 再核对下载文件本身的构建提交，防止标签与制品实际内容不一致。
+	if pseudo != "" {
+		ok, err := includesRuntimeCommit(ctx, r.client, installed.revision, candidate.revision)
+		if err != nil {
+			return info, err
+		}
+		if !ok {
+			return info, errors.New("候选 mcbot 未包含当前构建提交，未切换版本")
+		}
 	}
-	err = r.switchImage(ctx, func(stop func(), start func() error) error {
+	err = r.activate(ctx, staged, original, prev, asset.Digest)
+	if err != nil {
+		return info, err
+	}
+	info.Updated = true
+	info.CurrentVersion = tag
+	info.UpdateAvailable = false
+	return info, nil
+}
+
+// 在空闲门禁内复核原文件与候选制品，校验失败时不停止现有分片。
+func (r runtimeInstaller) activate(ctx context.Context, staged string, original os.FileInfo, prev, expected string) error {
+	if err := os.Chmod(staged, original.Mode().Perm()); err != nil {
+		return errors.New("无法保留 mcbot 文件权限")
+	}
+	return r.switchImage(ctx, func(stop func(), start func() error) error {
 		now, err := os.Lstat(r.path)
 		if err != nil || !os.SameFile(original, now) || now.Mode() != original.Mode() {
 			return ErrReleaseChanged
@@ -111,18 +149,18 @@ func (r runtimeInstaller) manage(ctx context.Context, req RuntimeRequest) (Runti
 		if err != nil || digest != prev {
 			return ErrReleaseChanged
 		}
+		candidate, err := os.Lstat(staged)
+		if err != nil || !candidate.Mode().IsRegular() || candidate.Size() <= 0 || candidate.Size() > binaryLimit {
+			return ErrReleaseChanged
+		}
+		if digest, err = imageDigest(staged); err != nil || digest != expected {
+			return ErrReleaseChanged
+		}
 		if err = ctx.Err(); err != nil {
 			return err
 		}
 		return replaceRuntime(r.path, staged, stop, start)
 	})
-	if err != nil {
-		return info, err
-	}
-	info.Updated = true
-	info.CurrentVersion = tag
-	info.UpdateAvailable = false
-	return info, nil
 }
 
 // 文件替换和备份均在安装目录中完成。旧文件存在可恢复的硬链接后才停止分片。

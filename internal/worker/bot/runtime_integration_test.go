@@ -23,8 +23,9 @@ func TestRuntimeNativeUpgrade(t *testing.T) {
 	require.NoError(t, err)
 	next, err := os.ReadFile(candidate)
 	require.NoError(t, err)
-	expected, err := runtimeImageVersion(candidate)
+	candidateBuild, err := inspectRuntimeImage(candidate)
 	require.NoError(t, err)
+	expected := candidateBuild.version
 	path := filepath.Join(t.TempDir(), runtimeAssetName())
 	require.NoError(t, os.WriteFile(path, contents, 0755))
 	n := 2
@@ -34,6 +35,8 @@ func TestRuntimeNativeUpgrade(t *testing.T) {
 	defer cancel()
 	require.NoError(t, mgr.Start(ctx))
 	require.NoError(t, mgr.WaitReady(ctx))
+	events, unsubscribe := mgr.SubscribeEvents(64)
+	defer unsubscribe()
 	before := mgr.CapacitySnapshot()
 	require.True(t, before.Ready)
 	digest := fmt.Sprintf("%x", sha256.Sum256(next))
@@ -69,7 +72,32 @@ func TestRuntimeNativeUpgrade(t *testing.T) {
 	require.Equal(t, cfg.Generation, snapshot.Generation)
 	require.Equal(t, cfg.ConfigHash, snapshot.ConfigHash)
 	require.Equal(t, after.WorkerEpochGeneration, snapshot.WorkerEpochGeneration)
+	// 更新之前打开的订阅必须继续收到新进程的周期状态。到期前停止，不发起游戏连接。
+	waitForReplacementState(t, events, after, cfg.ID)
 	require.True(t, mgr.runtimeBusy())
 	_, err = mgr.StopBotBatch(ctx, "stop", []string{cfg.ID}, 2, "test complete")
 	require.NoError(t, err)
+}
+
+func waitForReplacementState(t *testing.T, events <-chan *BotWorkerEvent, after BotCapacitySnapshot, id string) {
+	t.Helper()
+	timer := time.NewTimer(25 * time.Second)
+	defer timer.Stop()
+	for {
+		select {
+		case event, open := <-events:
+			require.True(t, open, "升级不应关闭已有订阅")
+			if event.Evt != "bot-state" {
+				continue
+			}
+			for _, bot := range event.Bots {
+				if bot.ID == id && bot.Status == "connecting" {
+					require.Equal(t, after.ShardEpochs[event.ShardIndex].Generation, event.WorkerEpochGeneration)
+					return
+				}
+			}
+		case <-timer.C:
+			t.Fatal("升级后未能从已有订阅读到新分片的状态")
+		}
+	}
 }
