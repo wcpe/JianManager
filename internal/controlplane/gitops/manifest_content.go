@@ -11,6 +11,30 @@ import (
 
 // ResolveContent 只为实例配置清单解析正文。拓扑声明、控制面元数据和未接管的路径均不可下发。
 func (s *ManifestService) ResolveContent(ctx context.Context, manifestID string, targetID uint, path string) ([]byte, error) {
+	return s.resolveContent(ctx, manifestID, targetID, path, nil)
+}
+
+// JarTransition 只接受本次审批绑定的身份和一次受控停服，不把原快照改成新进程。
+type JarTransition struct {
+	Identity string
+	Revision uint64
+}
+
+// RuntimeIdentity 保留节点、目录、启动参数、平台和角色，仅去掉受控启停会改变的运行字段。
+func RuntimeIdentity(i model.Instance) string {
+	i.LifecycleRevision = 0
+	i.PID = 0
+	i.StartedAt = nil
+	i.Status = ""
+	return topologySnapshot(i)
+}
+
+// ResolveStoppedJarContent 在控制面已核准安全停服后，从同一份冻结 Git 清单复核原文。
+func (s *ManifestService) ResolveStoppedJarContent(ctx context.Context, manifestID string, targetID uint, path string, transition JarTransition) ([]byte, error) {
+	return s.resolveContent(ctx, manifestID, targetID, path, &transition)
+}
+
+func (s *ManifestService) resolveContent(ctx context.Context, manifestID string, targetID uint, path string, transition *JarTransition) ([]byte, error) {
 	if s == nil || s.db == nil || s.remote == nil {
 		return nil, ErrSourceUnavailable
 	}
@@ -76,7 +100,16 @@ func (s *ManifestService) ResolveContent(ctx context.Context, manifestID string,
 		return nil, ErrInputChanged
 	}
 	var inst model.Instance
-	if db.First(&inst, targetID).Error != nil || !TargetMatches(m.ArtifactLockID, inst, target) {
+	if db.First(&inst, targetID).Error != nil {
+		return nil, ErrInputChanged
+	}
+	if transition != nil {
+		if m.Environment != "test" || !target.Authorized || !target.Online || target.Status != string(model.InstanceStatusRunning) ||
+			target.InstanceRevision != transition.Revision || inst.Status != model.InstanceStatusStopped || inst.PID != 0 ||
+			inst.LifecycleRevision != transition.Revision+1 || RuntimeIdentity(inst) != transition.Identity {
+			return nil, ErrInputChanged
+		}
+	} else if !TargetMatches(m.ArtifactLockID, inst, target) {
 		return nil, ErrInputChanged
 	}
 	return []byte(body), nil

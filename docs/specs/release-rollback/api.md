@@ -4,13 +4,13 @@
 
 ## 联合交付
 
-首次发布在已核验的单目标 test Velocity 基础配置清单中选择现有插件，配置项仅允许 `velocity.toml`。发布使用发布清单与交付接口的原有授权。回退权限用于下文的回退单。
+首次发布在已核验的单目标 test 基础配置清单中选择现有插件。Velocity 使用 `velocity.toml`。Paper 和 Folia 使用 `server.properties`，可随附没有语义差异的 `config/paper-global.yml` 和 `config/paper-world-defaults.yml`。发布使用发布清单与交付接口的原有授权。回退权限用于下文的回退单。
 
 | 方法与路径 | 用途 |
 |---|---|
 | GET `/manifests/:id/jar-options` | 需要发布读写与目标管理权限。返回 `{items:[{jarLockId,jarLockDigest,plugin,version,sha256,targetId}]}`，仅列申请人名下同目标的单插件目录锁 |
 | POST `/deliveries` | 提交 `{manifestId:string,targetIds:number[],mode:"approval",idempotencyKey:string,jarLockId:string,jarLockDigest:string}`。绑定一个目标和一把锁，强制独立交付审批。未填写锁字段走原配置交付 |
-| GET `/deliveries/:id` | 联合批次含 `jarLockId,jarLockDigest,jarPlugin,jarVersion,jarSha256`。生效后 `jarReceipt` 为 JSON 字符串，含 `targetId,plugin,version,sha256,configDigest,generation,state,jarLockId,jarLockDigest` |
+| GET `/deliveries/:id` | 联合批次含 `jarLockId,jarLockDigest,jarPlugin,jarVersion,jarSha256`。生效后 `jarReceipt` 为 JSON 字符串，含 `targetId,plugin,version,sha256,configDigest,generation,state,jarLockId,jarLockDigest`，新批次另含 `runtime`，记录平台、实测启用版本与核验时间。后端还包括进程启动时间、实测人数上限及公告核验结果 |
 | GET `/deliveries/:id/targets` | 检查目标属于同一批次，状态为 `activated` 且 `currentStep` 为空。目标 `expectedDigest` 和 `appliedDigest` 均应等于运行回执中的 `configDigest` |
 
 关联票据的 `delivery` 摘要含字符串 `manifestId`、数字数组 `targetIds`，联合批次另含 `jarLockId,jarLockDigest,plugin,version,sha256`。审批页不读取原始冻结正文。批次成功后还需核对运行回执的锁编号、锁摘要、制品身份及新进程代次。仅磁盘读回或节点缓存就绪不构成激活证据。
@@ -32,7 +32,7 @@
 
 `targetIds` 显式指定同环境历史清单中的 1～256 个不同实例，顺序不影响幂等。幂等键长度为 8～128 字节，避免包含隐私信息。选定历史与当前 Git 受管内容的匹配规则见[回退规格](spec.md)。
 
-联合回退限定单台 test Velocity，须传候选返回的 `historyDeliveryId`。普通配置回退不附此字段。服务端按历史批次核对并绑定原锁，拒绝客户端传入另一把锁。回退单批准后，关联的联合交付批次仍会等待单独的交付审批票。审批通过才可进入停启和写入流程。
+联合回退限定 test 环境中的一台 Velocity、Paper 或 Folia，须传候选返回的 `historyDeliveryId`。普通配置回退不附此字段。服务端按历史批次核对并绑定原锁，拒绝客户端传入另一把锁。回退单批准后，关联的联合交付批次仍会等待单独的交付审批票。审批通过才可进入停启和写入流程。
 
 ## 返回字段与重试
 

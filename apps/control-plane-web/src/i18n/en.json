@@ -9384,6 +9384,7 @@
       "superseded": "Later delivery",
       "runtime_verified": "Live observation",
       "approval_reconciled": "Approval cancellation reconciled",
+      "backend_delta": "Backend configuration change checked",
       "velocity_delta": "Display limit change verified",
       "activation_recorded": "Original activation event recorded",
       "serving_confirmed": "New process and route verified",
@@ -9393,6 +9394,11 @@
     }
   },
   "gitOpsDeliveries": {
+    "backendMax": "{{platform}} reported a limit of {{value}} players",
+    "motdVerified": "Server message verified",
+    "enabledPlugin": "Probe confirmed an enabled plugin",
+    "diskJar": "On-disk JAR SHA-256",
+    "runtimeScope": "Only the listed values and plugin version were verified.",
     "observedMax": "Proxy reported a display limit of {{value}} players",
     "processStart": "Process started",
     "proofTime": "Status checked",

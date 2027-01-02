@@ -2006,19 +2006,25 @@ Velocity 代理使用 `PUT` 和请求体 `{"versionId":12,"managedVelocity":true
 
 ### 交付结果与运行证据
 
+交付列表在分页前按所有目标的访问权限过滤。条目、步骤和事件使用同一范围，越界按未找到处理。后端更新 `server.properties` 基准时，允许旧文件在同一进程代次的两次采样中原始摘要稳定、语义与原 Git 基准相同。实际交付仍逐项核对原始字节。
+
 交付批次的只读可选字段 `verification` 包含 `kind`、`checkedAt`、`manifestDigest`、`targetCount`、`fileCount`。历史核对 `historical_readback` 和被替代 `superseded` 附带 `evidenceBatches`。运行值核验 `runtime_verified` 附带进程代次摘要 `generation`、启动时间 `processStartedAt` 及状态查询值 `observedMax`。收件箱和管线沿用这些状态，实测状态附带 `observedMax`。原始批次的 `succeeded` 只表明交付执行结束，目标和步骤保留原执行事实。禁止据此推断运行状态。
+
+单实例运行回执可附带 `platform`（`velocity`、`paper`、`folia`）。旧回执缺省时沿用代理展示上限语义。后端的 `observedMax` 为实际状态查询人数上限，`motdVerified: true` 表示纯文本公告实测一致。服务端不会在回执中返回公告原文。未覆盖字段的实际变更会阻止整批自动确认。
+
+联合交付的 `jarReceipt` 仍是 JSON 字符串。新回执的 `runtime` 对象含 `platform`、`plugin`、`version`、`enabled`、`checkedAt`。Paper 和 Folia 还返回 `processStartedAt`、`observedMax` 和可选的 `motdVerified`。校验时须与原批次的目标、目录锁、版本、文件摘要及进程代次关联。完整管线可见 `runtimePlatform`、`runtimePlugin`、`runtimeVersion` 和对应实测字段，页眉摘要不携带这些详情。
 
 待审且未执行的票据撤回、驳回或过期后批次为 `cancelled`、任务为 `canceled`、目标和步骤为 `skipped`。历史错误通知在原行纠正，保留已读时间。
 
 ### GitOps 历史清单回退（FR-605，P7）
 
-在 test 环境为单台 Velocity 交付受管 `velocity.toml` 时，可同时替换一个已安装的插件。使用 `GET /api/v1/gitops/manifests/:id/jar-options` 查询当前申请人的可选单插件锁。申请人调用 `POST /api/v1/gitops/deliveries`，在原有 `manifestId,targetIds,idempotencyKey` 之外提交 `mode="approval"`、`jarLockId` 和 `jarLockDigest`。服务端复核目录、制品、当前进程和原始文件摘要，冻结审批依据。交付票据的 `delivery` 摘要只展示清单、目标和必要制品信息，省略内部基线、原始冻结正文和存储位置。
+在 test 环境为单台 Velocity 交付 `velocity.toml` 或为 Paper、Folia 交付 `server.properties` 时，可同时替换一个已安装的插件。使用 `GET /api/v1/gitops/manifests/:id/jar-options` 查询当前申请人的可选单插件锁。申请人调用 `POST /api/v1/gitops/deliveries`，在原有 `manifestId,targetIds,idempotencyKey` 之外提交 `mode="approval"`、`jarLockId` 和 `jarLockDigest`。服务端复核目录、制品、当前进程和原始文件摘要，冻结审批依据。停服前先确认后端观测和当前插件探针可用，再按整批目标权限复核。交付票据的 `delivery` 摘要只展示清单、目标和必要制品信息，省略内部基线、原始冻结正文和存储位置。
 
 `GET /api/v1/gitops/rollback-candidates` 查询同一环境的历史清单。先在 Git 中提交并评审要恢复的配置，等来源同步、受管文件重新接管，再以 `POST /api/v1/gitops/rollbacks` 提交环境、历史清单编号、实例集合和幂等键。服务端按当前提交生成并核验重放清单。申请阶段不写实例文件。
 
 另一位复核人调用 `POST /api/v1/gitops/rollbacks/:id/approve` 后自动尝试交付。标准交付的审批要求仍然有效。中断后先查询原单及 `GET /api/v1/gitops/rollbacks/:id/targets`，按原单核对 `deliveryId`，必要时通过 `POST /api/v1/gitops/rollbacks/:id/execute` 继续。仅交付配置时不自动重启，批次成功后仍要区分磁盘读回和运行生效。
 
-联合回退请求还须携带候选返回的 `historyDeliveryId`。服务端从同一历史批次取得配置摘要和 JAR 锁。回退单通过复核后仍须单独批准交付票。执行会停启选定实例，完成两个文件的读回后再校验进程代次、插件运行版本和摘要。核对交付批次的 `jarReceipt` 与目标 `activated` 回执后，才能确认已生效。
+联合回退请求还须携带候选返回的 `historyDeliveryId`。服务端从同一历史批次取得配置摘要和 JAR 锁。回退单通过复核后仍须单独批准交付票。执行会停启选定实例，完成清单内全部配置和 JAR 的逐项读回后再校验进程代次、插件运行版本和摘要。核对交付批次的 `jarReceipt` 与目标 `activated` 回执后，才能确认已生效。
 
 普通回退限 `test`、`dev` 的受管实例基础配置或插件配置。联合回退仅支持上述单目标范围。核心 JAR、拓扑、世界及玩家数据不在写入范围。完整权限、请求、状态和错误码见[回退接口契约](specs/release-rollback/api.md)。
 

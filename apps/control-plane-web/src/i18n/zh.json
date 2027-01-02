@@ -9420,6 +9420,7 @@
       "superseded": "后续交付",
       "runtime_verified": "运行值实测",
       "approval_reconciled": "审批取消状态已核对",
+      "backend_delta": "后端配置变更已核对",
       "velocity_delta": "已确认展示上限差异",
       "activation_recorded": "已记录原始激活事件",
       "serving_confirmed": "已核验新进程及服务路由",
@@ -9429,6 +9430,11 @@
     }
   },
   "gitOpsDeliveries": {
+    "backendMax": "{{platform}} 实测人数上限 {{value}} 人",
+    "motdVerified": "服务器公告已核对",
+    "enabledPlugin": "探针确认插件已启用",
+    "diskJar": "磁盘 JAR SHA-256",
+    "runtimeScope": "核验范围仅限列出的运行值和插件版本。",
     "observedMax": "代理实测展示上限 {{value}} 人",
     "processStart": "业务进程启动",
     "proofTime": "状态查询",

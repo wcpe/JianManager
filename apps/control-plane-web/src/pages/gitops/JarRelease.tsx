@@ -1,3 +1,4 @@
+import { RuntimeValues } from '@/components/views/notifications/RuntimeValues'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Package, ShieldCheck } from 'lucide-react'
@@ -32,15 +33,15 @@ export function HistoryScope({ row, showImpact = true }: { row: JarHistory; show
   </div>
 }
 
-export function DeliveryRequest({ row, targets, close, complete, busy, velocity }: {
-  row: Manifest; targets: number[]; close: () => void; complete: (id: number) => void; busy: boolean; velocity: boolean
+export function DeliveryRequest({ row, targets, close, complete, busy, supportsJar }: {
+  row: Manifest; targets: number[]; close: () => void; complete: (id: number) => void; busy: boolean; supportsJar: boolean
 }) {
   const { t } = useTranslation()
   const submit = useCreateGitOpsDelivery()
   const [selected, setSelected] = useState<JarOption>()
   const [consent, setConsent] = useState(false)
   const [key, setKey] = useState(newUUID)
-  const eligible = velocity && row.environment === 'test' && targets.length === 1 && !row.artifactLockId.startsWith('instance-config-plugins-')
+  const eligible = supportsJar && row.environment === 'test' && targets.length === 1 && !row.artifactLockId.startsWith('instance-config-plugins-')
   const query = useReleaseQuery<{ items: JarOption[] }>(`manifests/${row.id}/jar-options`, undefined, eligible)
   const options = (Array.isArray(query.data?.items) ? query.data.items : []).filter(o =>
     o?.targetId === targets[0] && validLock(o) && validIdentity(o))
@@ -109,8 +110,16 @@ export function JarRuntime({ batch, receipt }: { batch: GitOpsDeliveryBatch; rec
     {validLock(batch) && <ImportHash label={t('gitJar.digest')} value={batch.jarLockDigest} />}
     {receipt && <>
       <p className="break-all font-medium">{receipt.plugin} · {receipt.version} · {t('gitOpsImport.instance')} #{receipt.targetId}</p>
+      {receipt.runtime && <div data-testid="plugin-runtime" className="space-y-1 break-words text-sm">
+        <p className="text-success-ink">{t('gitOpsDeliveries.enabledPlugin')} · {receipt.runtime.plugin} · {receipt.runtime.version}</p>
+        {receipt.runtime.observedMax && <p><RuntimeValues {...receipt.runtime} /></p>}
+        <p className="text-xs text-muted-foreground">
+          {receipt.runtime.processStartedAt && <>{t('gitOpsDeliveries.processStart')} {new Date(receipt.runtime.processStartedAt).toLocaleString()} · </>}
+          {t('gitOpsDeliveries.proofTime')} {new Date(receipt.runtime.checkedAt).toLocaleString()}</p>
+        <p className="text-xs text-muted-foreground">{t('gitOpsDeliveries.runtimeScope')}</p>
+      </div>}
       <div className="grid min-w-0 gap-2 sm:grid-cols-3">
-        <ImportHash label="JAR SHA-256" value={receipt.sha256} />
+        <ImportHash label={t('gitOpsDeliveries.diskJar')} value={receipt.sha256} />
         <ImportHash label={t('gitJar.configDigest')} value={receipt.configDigest} />
         <ImportHash label={t('gitJar.generation')} value={receipt.generation} />
       </div>

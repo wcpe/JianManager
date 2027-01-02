@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -39,16 +41,16 @@ type jarStopProof struct {
 	revision                                uint64
 }
 
-func jarTestProxy(i *model.Instance, p JarPlan) bool {
+func jarTestInstance(i *model.Instance, p JarPlan) bool {
 	if i == nil || p.TargetID == 0 || p.NodeID == 0 || p.AssetID == 0 || p.VersionID == 0 || i.ID != p.TargetID || i.NodeID != p.NodeID ||
-		i.WorkDir == "" || i.UUID == "" || i.Type != model.InstanceTypeMinecraftJava || i.Role != model.InstanceRoleProxy ||
+		(p.Transition.Identity != "" && gitops.RuntimeIdentity(*i) != p.Transition.Identity) || i.WorkDir == "" || i.UUID == "" || i.Type != model.InstanceTypeMinecraftJava || runtimePlatform(i) == "" || (p.Platform != "" && p.Platform != runtimePlatform(i)) ||
 		i.ProcessType != model.ProcessTypeDaemon || i.RuntimeDriftPID != 0 || i.ImportState != "" || i.ServerPort <= 0 || i.ServerPort > 65535 ||
 		!safeRuntimePluginField(p.Plugin) || !safeRuntimePluginField(p.Version) || !validSum(p.SHA256) ||
 		p.Filename != p.Plugin+".jar" || validatePluginFileName("plugins", p.Filename) != nil {
 		return false
 	}
 	tags := model.ParseTags(i.Tags)
-	for _, wanted := range []string{"environment:test", "namespace:test", "platform:velocity"} {
+	for _, wanted := range []string{"environment:test", "namespace:test", "platform:" + runtimePlatform(i)} {
 		prefix, _, _ := strings.Cut(wanted, ":")
 		found := false
 		for _, tag := range tags {
@@ -74,7 +76,7 @@ func (d *workerJarDriver) target(ctx context.Context, p JarPlan) (*model.Instanc
 		return nil, nil, ErrDeliveryExecutionMissing
 	}
 	i, n, err := d.files.getInstanceAndNode(p.TargetID)
-	if err != nil || !jarTestProxy(i, p) || n.UUID == "" {
+	if err != nil || !jarTestInstance(i, p) || n.UUID == "" {
 		return nil, nil, ErrDeliveryManifestChanged
 	}
 	c, ok := d.inst.pool.Get(n.UUID)
@@ -166,12 +168,21 @@ func (d *workerJarDriver) Stop(ctx context.Context, p JarPlan, expected JarObser
 	if err != nil || i.Status != model.InstanceStatusRunning || expected.Stopped || !validSum(expected.Generation) || !validSum(expected.SHA256) {
 		return ErrSafeReleaseBlocked
 	}
-	if longOpInFlightGate(d.inst.db, p.TargetID) != nil || d.inst.preflightStartContext(ctx, i) != nil {
+	if opHold(d.inst.db, p.TargetID) || longOpInFlightGate(d.inst.db, p.TargetID) != nil || d.inst.preflightStartContext(ctx, i) != nil {
 		return ErrSafeReleaseBlocked
 	}
 	current, i, c, r, err := d.inspect(ctx, p)
 	if err != nil || current != expected {
 		return ErrDeliveryManifestChanged
+	}
+	if runtimePlatform(i) != "velocity" {
+		if !d.beforeBackendStop(ctx, i, c, p, expected) {
+			return ErrSafeReleaseBlocked
+		}
+		current, i, c, r, err = d.inspect(ctx, p)
+		if err != nil || current != expected {
+			return ErrDeliveryManifestChanged
+		}
 	}
 	metricsCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	m, err := c.Worker.GetInstanceMetrics(metricsCtx, &workerpb.GetInstanceMetricsRequest{InstanceUuid: i.UUID, ServerPort: int32(i.ServerPort)})
@@ -181,6 +192,9 @@ func (d *workerJarDriver) Stop(ctx context.Context, p JarPlan, expected JarObser
 	}
 	// 节点在自己的操作锁内再次核对代次和在线人数，超时或回执不完整均不重发。
 	budget := delegateRPCTimeout("stop", d.inst.gracefulStopTimeoutSeconds())
+	if opHold(d.inst.db, p.TargetID) {
+		return ErrSafeReleaseBlocked
+	}
 	if err = beginLifecycle(d.inst.db.WithContext(ctx), i, model.InstanceStatusStopping, budget); err != nil {
 		return ErrSafeReleaseBlocked
 	}
@@ -221,7 +235,7 @@ func (d *workerJarDriver) Install(ctx context.Context, p JarPlan, expected strin
 	}
 	defer d.inst.acquireInstanceOperation(p.TargetID)()
 	now, i, c, _, err := d.inspect(ctx, p)
-	if err != nil || !now.Stopped || now.SHA256 != expected || ctx.Err() != nil {
+	if err != nil || !now.Stopped || now.SHA256 != expected || ctx.Err() != nil || opHold(d.inst.db, p.TargetID) {
 		return ErrPluginCASConflict
 	}
 	if expected == p.SHA256 {
@@ -249,7 +263,7 @@ func (d *workerJarDriver) Start(ctx context.Context, p JarPlan) error {
 	}
 	err = d.inst.startWithGuard(p.TargetID, p.NodeID, func(i *model.Instance) error {
 		stopped, current, _, _, err := d.inspect(ctx, p)
-		if err != nil || before != stopped || i.LifecycleRevision != current.LifecycleRevision || i.UUID != current.UUID || i.WorkDir != current.WorkDir || ctx.Err() != nil {
+		if err != nil || before != stopped || opHold(d.inst.db, p.TargetID) || i.LifecycleRevision != current.LifecycleRevision || i.UUID != current.UUID || i.WorkDir != current.WorkDir || ctx.Err() != nil {
 			return ErrSafeReleaseBlocked
 		}
 		return beginLifecycle(d.inst.db.WithContext(ctx), i, model.InstanceStatusStarting, delegateRPCTimeout("start", d.inst.gracefulStopTimeoutSeconds()))
@@ -270,8 +284,9 @@ func (d *workerJarDriver) Confirm(ctx context.Context, p JarPlan, previous strin
 	defer cancel()
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
+waitReady:
 	for {
-		i, _, err := d.target(ctx, p)
+		i, client, err := d.target(ctx, p)
 		if err != nil {
 			return empty, err
 		}
@@ -302,10 +317,26 @@ func (d *workerJarDriver) Confirm(ctx context.Context, p JarPlan, previous strin
 				if !entry.Enabled || entry.Version != p.Version {
 					return empty, ErrDeliveryManifestChanged
 				}
+				evidence := &model.JarRuntimeEvidence{Platform: runtimePlatform(i), Plugin: entry.Name, Version: entry.Version, Enabled: entry.Enabled, CheckedAt: time.Now().UTC()}
+				if evidence.Platform != "velocity" {
+					live, e := client.SafeLifecycle.Inspect(ctx, &workerpb.SafeLifecycleTarget{InstanceUuid: i.UUID, ServerPort: uint32(i.ServerPort), ObserveBackend: true, BackendCompanions: slices.Sorted(maps.Keys(p.companions()))})
+					if e != nil || live.GetBackend() == nil {
+						select {
+						case <-ctx.Done():
+							return empty, ctx.Err()
+						case <-ticker.C:
+							continue waitReady
+						}
+					}
+					if !verifyJarBackend(i, p, obs.Generation, live, evidence) {
+						return empty, ErrSafeReleaseBlocked
+					}
+				}
 				after, err := d.Inspect(ctx, p)
 				if err != nil || after != obs {
 					return empty, ErrDeliveryManifestChanged
 				}
+				after.Runtime = evidence
 				return after, nil
 			}
 			return empty, ErrSafeReleaseBlocked
@@ -318,4 +349,60 @@ func (d *workerJarDriver) Confirm(ctx context.Context, p JarPlan, previous strin
 		case <-ticker.C:
 		}
 	}
+}
+
+// 探针、状态查询和文件采样必须属于同一次业务启动。
+func verifyJarBackend(i *model.Instance, p JarPlan, generation string, r *workerpb.SafeLifecycleReceipt, evidence *model.JarRuntimeEvidence) bool {
+	if r == nil || jarGeneration(i, r.ProcessId) != generation || !validSum(generation) || p.Platform != runtimePlatform(i) {
+		return false
+	}
+	c := runtimeCandidate{inst: *i, platform: p.Platform, max: int64(p.Settings.Max), motd: p.Settings.MOTD, semantic: p.Settings.Semantic, companions: p.companions()}
+	proof := c.proof(r)
+	if proof == nil || proof.ProcessStartedAt == nil || r.Backend == nil {
+		return false
+	}
+	evidence.ObservedMax = r.Backend.ObservedMax
+	evidence.MOTDVerified = proof.MOTDVerified
+	evidence.CheckedAt = proof.CheckedAt
+	evidence.ProcessStartedAt = proof.ProcessStartedAt
+	return evidence.Matches(p.Plugin, p.Version)
+}
+
+// 运维入口使用同一实例操作门。仅锁定目标停服凭据和最多三个配置文件的写入与读回。
+// 不持有全局锁，Git 解析和制品分发在门外完成，单次文件 RPC 沿用十秒上限。
+func (d *workerJarDriver) WriteStopped(ctx context.Context, p JarPlan, sum string, write func() error) error {
+	if d.inst == nil || write == nil || !validSum(sum) {
+		return ErrSafeReleaseBlocked
+	}
+	defer d.inst.acquireInstanceOperation(p.TargetID)()
+	now, i, _, _, err := d.inspect(ctx, p)
+	if err != nil || !now.Stopped || now.SHA256 != sum || ctx.Err() != nil || opHold(d.inst.db, p.TargetID) || i.LifecycleRevision != p.Transition.Revision+1 {
+		return ErrSafeReleaseBlocked
+	}
+	return write()
+}
+
+// 旧 Worker 可能支持安全启停，却不认识后端回执字段。必须在原进程上先验证观测能力。
+func (d *workerJarDriver) beforeBackendStop(ctx context.Context, i *model.Instance, c *cpgrpc.Client, p JarPlan, expected JarObservation) bool {
+	limited, cancel := context.WithTimeout(ctx, 6*time.Second)
+	defer cancel()
+	live, e := c.SafeLifecycle.Inspect(limited, &workerpb.SafeLifecycleTarget{InstanceUuid: i.UUID, ServerPort: uint32(i.ServerPort), ObserveBackend: true, BackendCompanions: slices.Sorted(maps.Keys(p.companions()))})
+	if e != nil || !receiptCurrent(live, SafeReleasePlan{InstanceUUID: i.UUID}) || live.State != "RUNNING" || live.StoppedOperationId != "" ||
+		jarGeneration(i, live.ProcessId) != expected.Generation || live.Velocity != nil || live.Backend == nil {
+		return false
+	}
+	b := live.Backend
+	if !validSum(b.ConfigDigest) || !validSum(b.SemanticDigest) || b.ObservedMax <= 0 || b.ServerPort != uint32(i.ServerPort) || b.ProcessStartedMs <= 0 || b.ProcessStartedMs >= live.CheckedAtMs || !maps.Equal(b.CompanionSemantics, p.companions()) {
+		return false
+	}
+	plugins, e := d.business.RuntimePlugins(ctx, i.ID)
+	if e != nil || !plugins.Available || plugins.InstanceID != i.ID || plugins.PID != i.PID {
+		return false
+	}
+	for _, entry := range plugins.Plugins {
+		if entry.Name == p.Plugin {
+			return entry.Enabled && entry.Version != ""
+		}
+	}
+	return false
 }

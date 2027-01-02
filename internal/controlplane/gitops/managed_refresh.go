@@ -8,6 +8,7 @@ import (
 	"gorm.io/gorm/clause"
 
 	"github.com/wcpe/JianManager/internal/controlplane/model"
+	"github.com/wcpe/JianManager/internal/platform/gitopsconfig"
 	"github.com/wcpe/JianManager/proto/workerpb"
 )
 
@@ -35,11 +36,11 @@ func (s *ImportDriftService) RefreshManagedFile(ctx context.Context, ownerID, in
 }
 
 type baselineProof struct {
-	previous ManagedFileBaseline
-	target   string
-	revision uint64
-	hash     string
-	sampled  time.Time
+	previous       ManagedFileBaseline
+	target         string
+	revision       uint64
+	hash, semantic string
+	sampled        time.Time
 }
 
 // 远程调用在事务外完成，不让慢节点长时间占用数据库写锁。
@@ -61,15 +62,21 @@ func (s *ImportDriftService) readBaseline(ctx context.Context, row model.GitOpsM
 	if e != nil {
 		return nil, e
 	}
-	if len(out.Files) != 1 || out.Files[0].Sha256 != old.Hash {
+	if len(out.Files) != 1 {
 		return nil, ErrSourceChanged
 	}
 	proof := &baselineProof{previous: old, target: target.generation(""), revision: inst.LifecycleRevision, hash: out.Files[0].Sha256, sampled: time.Now()}
+	if proof.hash != old.Hash {
+		proof.semantic = out.Files[0].SemanticSha256
+		if !proof.matchesSemantic(db, row) {
+			return nil, ErrSourceChanged
+		}
+	}
 	verified, e := s.sampleWorker(ctx, row.InstanceID, &workerpb.SampleGitOpsConfigRequest{Paths: []string{row.Path}})
 	if e != nil {
 		return nil, e
 	}
-	if verified.Generation != out.Generation || len(verified.Files) != 1 || verified.Files[0].Sha256 != proof.hash {
+	if verified.Generation != out.Generation || len(verified.Files) != 1 || verified.Files[0].Sha256 != proof.hash || verified.Files[0].SemanticSha256 != out.Files[0].SemanticSha256 {
 		return nil, ErrSourceChanged
 	}
 	return proof, nil
@@ -120,8 +127,20 @@ func verifyRefreshEntry(tx *gorm.DB, proof *baselineProof, batch *model.GitOpsIm
 		entry.Environment != b.Environment || entry.SourceHash != row.ExpectedHash {
 		return ErrSourceChanged
 	}
-	if time.Since(proof.sampled) > 10*time.Second || proof.hash != proof.previous.Hash {
+	if time.Since(proof.sampled) > 10*time.Second || proof.hash != proof.previous.Hash && !proof.matchesSemantic(tx, row) {
 		return ErrSourceChanged
 	}
 	return nil
+}
+
+// 后端启动会改写注释和键序。只承认与旧 Git 基准绑定的语义摘要，不能拿新提交或上次采样代替本次读回。
+func (p *baselineProof) matchesSemantic(db *gorm.DB, row model.GitOpsManagedFile) bool {
+	if row.Path != gitopsconfig.Properties || !sampleDigest.MatchString(p.semantic) {
+		return false
+	}
+	var drift model.GitOpsDrift
+	if db.Where("owner_id=0 AND instance_id=? AND path=? AND environment=? AND source_type=? AND source_revision=? AND expected_hash=?", row.InstanceID, row.Path, row.Environment, managedGitSourceType, p.previous.Commit, p.previous.Hash).Take(&drift).Error != nil {
+		return false
+	}
+	return drift.ExpectedSemanticHash == p.semantic
 }

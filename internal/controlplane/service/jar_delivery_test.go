@@ -10,8 +10,10 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -22,6 +24,7 @@ import (
 
 // 代理写入只发生在临时目录，停稳前禁止改文件。版本、审批、交付和回退由真实服务处理。
 type jarDeliveryDriverFixture struct {
+	transition func(bool)
 	*rollbackDisk
 	t       *testing.T
 	target  uint
@@ -33,7 +36,7 @@ type jarDeliveryDriverFixture struct {
 func (d *jarDeliveryDriverFixture) WriteFile(ctx context.Context, id uint, path string, body []byte) error {
 	require.True(d.t, d.current.Stopped)
 	require.Equal(d.t, d.target, id)
-	require.Equal(d.t, "velocity.toml", path)
+	require.Contains(d.t, []string{"velocity.toml", "server.properties", "config/paper-global.yml"}, path)
 	d.calls = append(d.calls, "config")
 	return d.rollbackDisk.WriteFile(ctx, id, path, body)
 }
@@ -57,10 +60,20 @@ func (d *jarDeliveryDriverFixture) Stop(_ context.Context, p JarPlan, before Jar
 		require.NoError(d.t, d.root.WriteFile("velocity.toml", []byte("show-max-players = 7"), 0600))
 	}
 	if d.fault != "still_running" {
+		d.transition(false)
 		d.current.Stopped = true
 		d.current.Generation = ""
 	}
 	return nil
+}
+func (d *jarDeliveryDriverFixture) WriteStopped(ctx context.Context, p JarPlan, sum string, write func() error) error {
+	if d.fault == "start_race" {
+		d.current.Stopped = false
+	}
+	if !d.current.Stopped || d.current.SHA256 != sum {
+		return ErrSafeReleaseBlocked
+	}
+	return write()
 }
 func (d *jarDeliveryDriverFixture) Install(_ context.Context, p JarPlan, before string) error {
 	require.True(d.t, d.current.Stopped)
@@ -78,6 +91,7 @@ func (d *jarDeliveryDriverFixture) Start(_ context.Context, p JarPlan) error {
 	require.True(d.t, d.current.Stopped)
 	require.Equal(d.t, p.SHA256, d.current.SHA256)
 	d.calls = append(d.calls, "start")
+	d.transition(true)
 	d.current.Stopped = false
 	d.current.Generation = gitops.ManifestDigest([]byte(fmt.Sprint(len(d.calls))))
 	return nil
@@ -89,6 +103,14 @@ func (d *jarDeliveryDriverFixture) Confirm(_ context.Context, p JarPlan, before 
 		d.current.Generation = before
 	}
 	result := d.current
+	result.Runtime = &model.JarRuntimeEvidence{Platform: p.Platform, Plugin: p.Plugin, Version: p.Version, Enabled: true, CheckedAt: time.Now().UTC()}
+	if p.Platform != "velocity" {
+		started := time.Now().UTC()
+		result.Runtime.ProcessStartedAt = &started
+		result.Runtime.CheckedAt = started.Add(time.Millisecond)
+		result.Runtime.ObservedMax = p.Settings.Max
+		result.Runtime.MOTDVerified = true
+	}
 	if d.fault == "switch_after_probe" {
 		d.current.Generation = gitops.ManifestDigest([]byte("replaced"))
 	}
@@ -99,15 +121,17 @@ func (d *jarDeliveryDriverFixture) Confirm(_ context.Context, p JarPlan, before 
 }
 
 func TestJarDeliveryAndHistoricalRollback(t *testing.T) {
-	testJarDelivery(t, "")
-}
-func TestJarDeliveryRejectsIncompleteEvidence(t *testing.T) {
-	for _, fault := range []string{"drift", "jar_drift", "cfg_drift", "catalog", "concurrent", "revoked", "config_during_stop", "cache", "still_running", "config_readback", "jar_readback", "ack_lost", "same_run", "switch_after_probe", "no_probe", "ticket", "jar_revoked", "jar_revoked_after_cache", "jar_revoked_after_stop", "missing_authorizer"} {
-		t.Run(fault, func(t *testing.T) { testJarDelivery(t, fault) })
+	for _, platform := range []string{"velocity", "paper", "folia"} {
+		t.Run(platform, func(t *testing.T) { testJarDelivery(t, "", platform) })
 	}
 }
-func testJarDelivery(t *testing.T, fault string) {
-	const (
+func TestJarDeliveryRejectsIncompleteEvidence(t *testing.T) {
+	for _, fault := range []string{"drift", "jar_drift", "cfg_drift", "catalog", "concurrent", "revoked", "start_race", "config_during_stop", "identity_during_stop", "revision_during_stop", "cache", "still_running", "config_readback", "jar_readback", "ack_lost", "same_run", "switch_after_probe", "no_probe", "ticket", "jar_revoked", "jar_revoked_after_cache", "jar_revoked_after_stop", "missing_authorizer"} {
+		t.Run(fault, func(t *testing.T) { testJarDelivery(t, fault, "velocity") })
+	}
+}
+func testJarDelivery(t *testing.T, fault, platform string) {
+	var (
 		root        = "environments/test/instances/server/"
 		path        = "velocity.toml"
 		a           = "show-max-players = 20\n"
@@ -123,6 +147,19 @@ spec:
   sync: {filesRoot: files, allowedPaths: [velocity.toml]}
 `
 	)
+	const companion = "config/paper-global.yml"
+	const yaml = "flags: true\n"
+	backend := platform != "velocity"
+	initial := "show-max-players = 19\n"
+	extraWrites := 0
+	if backend {
+		extraWrites = 1
+		path = "server.properties"
+		initial = "max-players=19\nmotd=Initial\n"
+		a = "max-players=20\nmotd=Example\n"
+		b = "max-players=21\nmotd=Changed\n"
+		declaration = strings.NewReplacer("role: proxy", "role: backend", "  type: proxy-velocity\n", "", "[velocity.toml]", "[server.properties, 'config/**']").Replace(declaration)
+	}
 	// 恢复提交与历史提交具有相同树，提交本身不同。
 	type revision struct{ commit, tree, body string }
 	first := revision{strings.Repeat("a", 40), strings.Repeat("d", 40), a}
@@ -135,7 +172,11 @@ spec:
 			"parents": parents, "committer": map[string]string{"date": "2026-01-01T12:00:00Z"}}
 		parents = []map[string]string{{"sha": r.commit}}
 		var tree []map[string]any
-		for name, body := range map[string]string{root + "instance.yaml": declaration, root + "files/" + path: r.body} {
+		objectsAt := map[string]string{root + "instance.yaml": declaration, root + "files/" + path: r.body}
+		if backend {
+			objectsAt[root+"files/"+companion] = yaml
+		}
+		for name, body := range objectsAt {
 			oid := fmt.Sprintf("%x", sha1.Sum([]byte(fmt.Sprintf("blob %d\x00%s", len(body), body))))
 			tree = append(tree, map[string]any{"path": name, "mode": "100644", "type": "blob", "size": len(body), "sha": oid})
 			objects["blobs/"+oid] = map[string]any{"sha": oid, "size": len(body), "encoding": "base64", "content": base64.StdEncoding.EncodeToString([]byte(body))}
@@ -166,9 +207,16 @@ spec:
 	require.NoError(t, db.Create(&node).Error)
 	server := model.Instance{UUID: "sample-server", NodeID: node.ID, Name: "server", Type: model.InstanceTypeMinecraftJava, ProcessType: model.ProcessTypeDirect,
 		Status: model.InstanceStatusRunning, Role: model.InstanceRoleProxy, ServerPort: 25561, WorkDir: "runtime/server", Tags: `["environment:test","namespace:test","platform:velocity"]`}
+	if backend {
+		server.Role = model.InstanceRoleBackend
+		server.ProcessType = model.ProcessTypeDaemon
+		server.Tags = `["environment:test","namespace:test","role:lobby","platform:` + platform + `"]`
+	}
 	require.NoError(t, db.Create(&server).Error)
 	source := model.GitOpsSource{ID: 1, GitOpsBinding: model.GitOpsBinding{Owner: "team", Repo: "config", Branch: "main", Enabled: true, Revision: 7, PollSeconds: 300}, State: "ready"}
 	managed := model.GitOpsManagedFile{InstanceID: server.ID, Path: path, Environment: "test", RepoPath: root + "files/" + path, SourceID: source.ID, BindingRevision: source.Revision}
+	second := managed
+	second.Path, second.RepoPath, second.ExpectedHash = companion, root+"files/"+companion, gitops.ManifestDigest([]byte(yaml))
 	adopt := func(r revision, entry uint) {
 		t.Helper()
 		source.Commit, source.Tree = r.commit, r.tree
@@ -176,6 +224,10 @@ spec:
 		managed.BatchID, managed.EntryID = entry, entry
 		require.NoError(t, db.Save(&source).Error)
 		require.NoError(t, db.Save(&managed).Error)
+		if backend {
+			second.SourceCommit, second.SourceTree, second.BatchID, second.EntryID = r.commit, r.tree, entry, entry+3
+			require.NoError(t, db.Save(&second).Error)
+		}
 	}
 	allowed := func(id uint) bool { return id == server.ID }
 	authorized := func(owner, reviewer uint, ids []uint) bool {
@@ -186,8 +238,28 @@ spec:
 	dir, err := os.OpenRoot(t.TempDir())
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, dir.Close()) })
-	require.NoError(t, dir.WriteFile(path, []byte("show-max-players = 19\n"), 0600))
+	require.NoError(t, dir.WriteFile(path, []byte(initial), 0600))
+	if backend {
+		require.NoError(t, dir.Mkdir("config", 0700))
+		require.NoError(t, dir.WriteFile(companion, []byte("# before\n"+yaml), 0600))
+	}
 	disk := &jarDeliveryDriverFixture{rollbackDisk: &rollbackDisk{root: dir}, current: JarObservation{SHA256: gitops.ManifestDigest([]byte("original")), Generation: gitops.ManifestDigest([]byte("initial"))}, t: t, target: server.ID}
+	disk.transition = func(start bool) {
+		var live model.Instance
+		require.NoError(t, db.First(&live, server.ID).Error)
+		live.LifecycleRevision++
+		live.Status, live.PID = model.InstanceStatusStopped, 0
+		if start {
+			live.Status, live.PID = model.InstanceStatusRunning, 123
+		}
+		if disk.fault == "identity_during_stop" {
+			live.ServerPort++
+		}
+		if disk.fault == "revision_during_stop" {
+			live.LifecycleRevision++
+		}
+		require.NoError(t, db.Save(&live).Error)
+	}
 	delivery := NewDeliveryService(db, nil, NewApprovalService(db))
 	delivery.SetDevMode(true)
 	delivery.SetFileAdapter(disk)
@@ -294,7 +366,38 @@ spec:
 		require.Equal(t, disk.current.Generation, receipt.Generation)
 		require.Equal(t, version, receipt.Version)
 		require.Equal(t, gitops.ManifestDigest([]byte(version)), receipt.SHA256)
-		require.Equal(t, gitops.ManifestDigest([]byte(content)), receipt.ConfigDigest)
+		expected := []model.ReleaseManifestItem{{Path: path, Digest: gitops.ManifestDigest([]byte(content))}}
+		if backend {
+			expected = append(expected, model.ReleaseManifestItem{Path: companion, Digest: second.ExpectedHash})
+			raw, e := dir.ReadFile(companion)
+			require.NoError(t, e)
+			require.Equal(t, yaml, string(raw))
+			require.True(t, receipt.Runtime.MOTDVerified)
+			for _, fault := range []string{"missing", "changed-platform", "wrong-limit", "old-generation", "stale"} {
+				var changed model.JarReceipt
+				require.NoError(t, json.Unmarshal([]byte(got.JarReceipt), &changed))
+				switch fault {
+				case "missing":
+					changed.Runtime = nil
+				case "changed-platform":
+					changed.Runtime.Platform = "velocity"
+				case "wrong-limit":
+					changed.Runtime.ObservedMax++
+				case "old-generation":
+					var base jarBaseline
+					require.NoError(t, json.Unmarshal([]byte(got.JarBaseline), &base))
+					changed.Generation = base.Process.Generation
+				case "stale":
+					changed.Runtime.CheckedAt = got.CreatedAt.Add(-time.Minute)
+				}
+				body, e := json.Marshal(changed)
+				require.NoError(t, e)
+				stale := *got
+				stale.JarReceipt = string(body)
+				require.False(t, gitops.VerifiedJarReceipt(stale, server.ID), fault)
+			}
+		}
+		require.Equal(t, deliveryFilesDigest(expected), receipt.ConfigDigest)
 		raw, err := dir.ReadFile(path)
 		require.NoError(t, err)
 		require.Equal(t, content, string(raw))
@@ -337,7 +440,7 @@ spec:
 		case "jar_revoked_after_stop":
 			require.Equal(t, []string{"cache", "stop"}, disk.calls)
 			require.Empty(t, disk.writes)
-		case "config_during_stop", "still_running":
+		case "start_race", "config_during_stop", "identity_during_stop", "revision_during_stop", "still_running":
 			require.Empty(t, disk.writes)
 		case "config_readback":
 			require.NotContains(t, disk.calls, "install")
@@ -371,13 +474,13 @@ spec:
 	delivery.SetJarAuthorizer(func(uint, uint) bool { return false })
 	_, err = rollback.Execute(ctx, 8, order.ID, allowed)
 	require.ErrorIs(t, err, ErrDeliveryApprovalRequired)
-	require.Len(t, disk.writes, 2)
+	require.Len(t, disk.writes, 2+extraWrites)
 	delivery.SetJarAuthorizer(accountCanPublish)
 	pending, err := rollback.Execute(ctx, 8, order.ID, allowed)
 	require.NoError(t, err)
 	require.Equal(t, model.RollbackStatusPaused, pending.State)
 	require.Equal(t, "DELIVERY_APPROVAL_REQUIRED", pending.FailureCode)
-	require.Len(t, disk.writes, 2)
+	require.Len(t, disk.writes, 2+extraWrites)
 	restore, err := delivery.Get(pending.DeliveryID)
 	require.NoError(t, err)
 	require.Equal(t, lockA.ID, restore.JarLockID)
@@ -392,6 +495,10 @@ spec:
 	require.NoError(t, err)
 	require.Equal(t, restore.ID, again.DeliveryID)
 	calls := []string{"cache", "stop", "config", "install", "start", "probe"}
-	require.Equal(t, append(append(calls, calls...), calls...), disk.calls)
-	require.Len(t, disk.writes, 3)
+	firstCalls := slices.Clone(calls)
+	if backend {
+		firstCalls = slices.Insert(firstCalls, 2, "config")
+	}
+	require.Equal(t, append(append(firstCalls, calls...), calls...), disk.calls)
+	require.Len(t, disk.writes, 3+extraWrites)
 }

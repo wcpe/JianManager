@@ -22,6 +22,7 @@ import (
 
 // 保留真实制品读取、隧道缓存和控制面生命周期。测试 Worker 仅在内存里保留原包摘要。
 type jarWorkerStub struct {
+	backend bool
 	workerpb.WorkerServiceClient
 	workerpb.SafeLifecycleServiceClient
 	instance, process, operation, disk, version string
@@ -36,6 +37,9 @@ func (w *jarWorkerStub) Inspect(_ context.Context, req *workerpb.SafeLifecycleTa
 		return nil, errors.New("wrong target")
 	}
 	r := &workerpb.SafeLifecycleReceipt{InstanceUuid: w.instance, ProcessId: w.process, StoppedOperationId: w.operation, State: "RUNNING", CheckedAtMs: time.Now().UnixMilli()}
+	if req.ObserveBackend && w.backend {
+		r.Backend = &workerpb.BackendObservation{ServerPort: req.ServerPort, ObservedMax: 20, ConfigDigest: gitops.ManifestDigest([]byte("properties")), SemanticDigest: gitops.ManifestDigest([]byte("settings")), ProcessStartedMs: time.Now().Add(-time.Minute).UnixMilli()}
+	}
 	if w.operation != "" {
 		r.State = "STOPPED"
 	}
@@ -226,6 +230,34 @@ func TestWorkerJarDriverRejectsStaleConfirmation(t *testing.T) {
 			}
 			_, err := d.Confirm(t.Context(), p, gitops.ManifestDigest([]byte("previous")))
 			require.Error(t, err)
+		})
+	}
+}
+
+func TestBackendRefusesMaintenanceBeforeWrites(t *testing.T) {
+	for _, test := range []string{"old-worker", "no-plugin", "held", "available"} {
+		t.Run(test, func(t *testing.T) {
+			d, w, p := jarWorkerFixture(t)
+			db := d.inst.db
+			require.NoError(t, db.AutoMigrate(&model.OperationHold{}))
+			p.Platform = "paper"
+			require.NoError(t, db.Model(&model.Instance{}).Where("id=?", p.TargetID).Updates(map[string]any{"role": model.InstanceRoleBackend, "tags": `["platform:paper","environment:test","namespace:test","role:game"]`}).Error)
+			w.backend = test != "old-worker"
+			w.enabled = test != "no-plugin"
+			if test == "held" {
+				require.NoError(t, db.Create(&model.OperationHold{InstanceID: p.TargetID, OperationID: 1}).Error)
+			}
+			before, e := d.Inspect(t.Context(), p)
+			require.NoError(t, e)
+			e = d.Stop(t.Context(), p, before)
+			if test == "available" {
+				require.NoError(t, e)
+				require.Equal(t, 1, w.stops)
+				return
+			}
+			require.Error(t, e)
+			require.Zero(t, w.stops)
+			require.Zero(t, w.writes)
 		})
 	}
 }

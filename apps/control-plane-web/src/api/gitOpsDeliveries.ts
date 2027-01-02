@@ -1,7 +1,7 @@
 import { useAuthStore } from '@/stores/auth'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import api from '@/api/client'
-import type { JarLock } from './gitOpsJars'
+import type { JarLock, RuntimeFacts } from './gitOpsJars'
 import { newUUID } from '@/lib/shared/uuid'
 
 export type GitOpsDeliveryState =
@@ -24,7 +24,7 @@ export type GitOpsDeliveryTargetState =
   | 'skipped'
 export type GitOpsDeliveryStepState = 'pending' | 'running' | 'succeeded' | 'failed' | 'skipped'
 
-export interface DeliveryVerification {
+export interface DeliveryVerification extends RuntimeFacts {
   kind: 'historical_readback' | 'superseded' | 'runtime_verified'
   checkedAt: string
   manifestDigest: string
@@ -34,7 +34,6 @@ export interface DeliveryVerification {
   evidenceRestricted?: boolean
   generation?: string
   processStartedAt?: string
-  observedMax?: number
 }
 
 export interface GitOpsDeliveryBatch extends JarLock {

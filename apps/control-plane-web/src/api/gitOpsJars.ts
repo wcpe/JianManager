@@ -20,10 +20,42 @@ export interface DeliveryScope extends JarLock, Partial<JarIdentity> {
   targetIds: number[]
 }
 
+export interface RuntimeFacts {
+  platform?: 'velocity' | 'paper' | 'folia'
+  observedMax?: number
+  motdVerified?: boolean
+}
+
+interface PluginObservation extends RuntimeFacts {
+  platform: NonNullable<RuntimeFacts['platform']>
+  plugin: string
+  enabled: boolean
+  version: string
+  checkedAt: string
+  processStartedAt?: string
+}
+
+export function validRuntimeFacts(row: RuntimeFacts) {
+  const backend = row.platform === 'paper' || row.platform === 'folia'
+  return (backend || row.platform === 'velocity' || row.platform === undefined) &&
+    (row.motdVerified === undefined || (backend && typeof row.motdVerified === 'boolean')) &&
+    Number.isSafeInteger(row.observedMax) && Number(row.observedMax) > 0 && Number(row.observedMax) <= 2147483647
+}
+
+function validPluginRuntime(receipt: JarReceipt) {
+  const info = receipt.runtime
+  if (info === undefined) return true
+  if (!info || info.enabled !== true || info.plugin !== receipt.plugin || info.version !== receipt.version ||
+      !Number.isFinite(Date.parse(info.checkedAt))) return false
+  if (info.platform === 'velocity') return !info.observedMax && !info.processStartedAt && !info.motdVerified
+  return !!info.platform && validRuntimeFacts(info) && Date.parse(info.processStartedAt ?? '') < Date.parse(info.checkedAt)
+}
+
 export interface JarReceipt extends JarIdentity, Required<JarLock> {
   targetId: number
   generation: string
   state: 'activated'
+  runtime?: PluginObservation
   configDigest: string
 }
 
@@ -42,7 +74,7 @@ export function validLock(lock: JarLock): lock is Required<JarLock> {
 
 export function validIdentity(data: Partial<JarIdentity>): data is JarIdentity {
   return typeof data.plugin === 'string' && /^[A-Za-z0-9][A-Za-z0-9_.-]{0,126}$/u.test(data.plugin) &&
-    typeof data.version === 'string' && /^[A-Za-z0-9_.+()~-]{1,128}$/u.test(data.version) && digest(data.sha256)
+    typeof data.version === 'string' && /^[\p{L}\p{N}_.+()#~-]{1,128}$/u.test(data.version) && digest(data.sha256)
 }
 
 export function validHistory(row: JarHistory & { environment: string; targetIds?: number[] }) {
@@ -69,7 +101,7 @@ export function readJarReceipt(batch: GitOpsDeliveryBatch, targets?: GitOpsDeliv
     if (receipt?.state !== 'activated' || receipt.targetId !== target.targetId ||
       receipt.configDigest !== target.expectedDigest || !validIdentity(receipt) ||
       receipt.plugin !== batch.jarPlugin || receipt.version !== batch.jarVersion || receipt.sha256 !== batch.jarSha256 ||
-      receipt.jarLockId !== batch.jarLockId || receipt.jarLockDigest !== batch.jarLockDigest || !digest(receipt.generation)) return
+      receipt.jarLockId !== batch.jarLockId || receipt.jarLockDigest !== batch.jarLockDigest || !digest(receipt.generation) || !validPluginRuntime(receipt)) return
     return receipt
   } catch {
     return

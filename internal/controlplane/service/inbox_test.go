@@ -203,6 +203,9 @@ func TestInboxDeliveryOneActionAcrossApprovalAndSteps(t *testing.T) {
 	digest := strings.Repeat("a", 64)
 	batch.JarLockID, batch.JarLockDigest, batch.JarSHA256 = digest, digest, digest
 	batch.JarPlugin, batch.JarVersion = "Sample", "1.0"
+	baseline, err := json.Marshal(jarBaseline{Plan: JarPlan{Plugin: batch.JarPlugin, Version: batch.JarVersion, TargetID: target.ID, SHA256: digest}, Process: JarObservation{Generation: strings.Repeat("b", 64)}})
+	require.NoError(t, err)
+	batch.JarBaseline = string(baseline)
 	require.NoError(t, db.Save(&batch).Error)
 	require.Equal(t, "unconfirmed", load("pipelines").Items[0].State)
 	require.Equal(t, 1, load("summary").Pending)

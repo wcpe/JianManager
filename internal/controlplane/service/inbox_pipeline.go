@@ -321,19 +321,24 @@ func (v *inboxView) releases() error {
 			}
 		}
 		// 没有任务读取权限时只看核验结论。校验关联任务的终态不会授予任务详情、跳转或通知访问权。
-		if !found && b.Verification != nil && a.Can("release.read") {
+		if !found && (b.Verification != nil || b.JarLockID != "") && a.Can("release.read") {
 			var linked model.Task
-			if err := v.db.Select("state").Where("task_id=? AND kind=? AND created_by=?", b.TaskID, TaskKindGitOpsDelivery, b.CreatedBy).Take(&linked).Error; err == nil {
+			if err := v.db.Select("state").Where("task_id=? AND kind=? AND created_by=? AND detail=?", b.TaskID, TaskKindGitOpsDelivery, b.CreatedBy, b.ManifestID).Take(&linked).Error; err == nil {
 				found = true
 				job.State = linked.State
 			}
 		}
-		if v.acceptVerification(b, targets[b.ID], job, found, it.State) {
+		if it.State == "activated" && b.JarLockID != "" && (!a.Can("release.read") || !found || job.State != model.TaskStateSucceeded) {
+			it.State, it.Priority = "unconfirmed", 1
+		}
+		if a.Can("release.read") && v.acceptVerification(b, targets[b.ID], job, found, it.State) {
 			receipt := b.Verification
 			it.State = receipt.Kind
 			it.Priority = 3
 			if v.full {
 				it.MaxPlayers = receipt.ObservedMax
+				it.RuntimePlatform = receipt.Platform
+				it.MOTDVerified = receipt.MOTDVerified
 				it.Steps = append(it.Steps, InboxStep{receipt.Kind, "succeeded", receipt.CheckedAt, it.Href, 0})
 			}
 			if receipt.CheckedAt.After(it.At) {
@@ -401,7 +406,18 @@ func (v *inboxView) releases() error {
 				}
 			}
 		}
+		if v.full && a.Can("release.read") && it.State == "activated" && b.JarLockID != "" && inboxJarActivated(b, targets[b.ID]) {
+			var jar model.JarReceipt
+			if json.Unmarshal([]byte(b.JarReceipt), &jar) == nil && jar.Runtime != nil && safeRuntimePluginField(jar.Plugin) && safeRuntimePluginField(jar.Version) {
+				it.RuntimePlatform = jar.Runtime.Platform
+				it.RuntimePlugin = jar.Runtime.Plugin
+				it.RuntimeVersion = jar.Runtime.Version
+				it.MaxPlayers = int(jar.Runtime.ObservedMax)
+				it.MOTDVerified = jar.Runtime.MOTDVerified
+			}
+		}
 		if it.State == "unconfirmed" {
+			it.MaxPlayers, it.RuntimePlatform, it.MOTDVerified = 0, "", false
 			for i := range it.Steps {
 				if it.Steps[i].Label == "activate" && it.Steps[i].State == "succeeded" {
 					it.Steps[i].State = "unconfirmed"
@@ -578,11 +594,14 @@ func (v *inboxView) acceptVerification(b model.DeliveryBatch, targets []model.De
 		}
 		return state == "unconfirmed"
 	case runtimeVerified, deliverySuperseded:
-		if state != "pending_restart" || len(targets) != 1 || targets[0].State != model.DeliveryTargetStateReadbackOK || targets[0].CurrentStep != "" || proof.FileCount != 1 || !found || job.State != model.TaskStateSucceeded {
+		if state != "pending_restart" || len(targets) != 1 || targets[0].State != model.DeliveryTargetStateReadbackOK || targets[0].CurrentStep != "" || (proof.FileCount != 1 && (proof.FileCount > 3 || proof.Kind != runtimeVerified || (proof.Platform != "paper" && proof.Platform != "folia"))) || !found || job.State != model.TaskStateSucceeded {
 			return false
 		}
 		if proof.Kind == deliverySuperseded {
 			return validSum(proof.Generation) && len(proof.EvidenceBatches) <= 1
+		}
+		if proof.Platform != "paper" && proof.Platform != "folia" && (proof.MOTDVerified || proof.Platform != "" && proof.Platform != "velocity") {
+			return false
 		}
 		return validSum(proof.Generation) && proof.ProcessStartedAt != nil && proof.ProcessStartedAt.After(b.UpdatedAt) && proof.ProcessStartedAt.Before(proof.CheckedAt) && proof.ObservedMax > 0
 	}

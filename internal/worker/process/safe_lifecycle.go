@@ -94,7 +94,7 @@ func (d *daemonStrategy) confirmRunning(runID string, readAt int64) bool {
 
 // StopSafelyContext 复用单实例操作门，探测只发往该实例在 Worker 登记的端口。
 // 不持有全局锁。探测限时，停止等待由现有生命周期预算和 RPC 截止时间共同限制。
-func (m *Manager) StopSafelyContext(ctx context.Context, req *workerpb.SafeStopRequest, checkEmpty func(int) bool) (*workerpb.SafeLifecycleReceipt, error) {
+func (m *Manager) StopSafelyContext(ctx context.Context, req *workerpb.SafeStopRequest, checkEmpty func(int, int) bool) (*workerpb.SafeLifecycleReceipt, error) {
 	if req == nil || checkEmpty == nil || !daemon.ValidSafeStop(req.ExpectedProcessId, req.OperationId, req.ValidUntilMs) {
 		return nil, ErrSafeStopBlocked
 	}
@@ -111,7 +111,9 @@ func (m *Manager) StopSafelyContext(ctx context.Context, req *workerpb.SafeStopR
 	if before.State == string(StateStopped) && before.StoppedOperationId == req.OperationId {
 		return before, nil
 	}
-	if before.State != string(StateRunning) || ctx.Err() != nil || !checkEmpty(int(req.Target.ServerPort)) {
+	record, err := daemon.NewPIDFile(daemon.PIDFileName(m.pidDir, id)).ReadRecord()
+	if err != nil || record.InstanceUUID != id || record.JavaRunID != before.ProcessId || record.JavaPID <= 0 ||
+		before.State != string(StateRunning) || ctx.Err() != nil || !checkEmpty(record.JavaPID, int(req.Target.ServerPort)) {
 		return nil, ErrSafeStopBlocked
 	}
 	checked, err := m.safeReceipt(inst, req.Target)
@@ -183,9 +185,9 @@ func (d *daemonStrategy) issueSafeStop(ctx context.Context, req *workerpb.SafeSt
 	return nil
 }
 
-// InspectVelocity 在同一实例操作锁内核对守护进程的两份凭据。节点重连或 Java 重启时不能复用旧观测。
-func (m *Manager) InspectVelocity(ctx context.Context, target *workerpb.SafeLifecycleTarget,
-	observe func(context.Context, int, string, int) (*workerpb.VelocityObservation, error)) (*workerpb.SafeLifecycleReceipt, error) {
+// InspectRuntime 在同一实例操作锁内核对守护进程的两份凭据。节点重连或 Java 重启时不能复用旧观测。
+func (m *Manager) InspectRuntime(ctx context.Context, target *workerpb.SafeLifecycleTarget,
+	observe func(context.Context, int, string, int, *workerpb.SafeLifecycleReceipt) error) (*workerpb.SafeLifecycleReceipt, error) {
 	inst, e := m.lockInstanceOperationContext(ctx, target.GetInstanceUuid())
 	if e != nil {
 		return nil, e
@@ -200,8 +202,8 @@ func (m *Manager) InspectVelocity(ctx context.Context, target *workerpb.SafeLife
 	if e != nil || rec.JavaPID <= 0 || rec.JavaRunID != before.ProcessId || rec.InstanceUUID != target.InstanceUuid {
 		return nil, ErrSafeStopBlocked
 	}
-	observation, e := observe(ctx, rec.JavaPID, rec.WorkDir, int(target.ServerPort))
-	if e != nil || observation == nil {
+	var evidence workerpb.SafeLifecycleReceipt
+	if e := observe(ctx, rec.JavaPID, rec.WorkDir, int(target.ServerPort), &evidence); e != nil || (evidence.Velocity == nil) == (evidence.Backend == nil) {
 		return nil, ErrSafeStopBlocked
 	}
 	current, e := file.ReadRecord()
@@ -212,6 +214,6 @@ func (m *Manager) InspectVelocity(ctx context.Context, target *workerpb.SafeLife
 	if e != nil || after.ProcessId != before.ProcessId || after.State != before.State || ctx.Err() != nil {
 		return nil, ErrSafeStopBlocked
 	}
-	after.Velocity = observation
+	after.Velocity, after.Backend = evidence.Velocity, evidence.Backend
 	return after, nil
 }

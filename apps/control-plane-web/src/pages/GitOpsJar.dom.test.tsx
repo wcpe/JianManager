@@ -68,7 +68,20 @@ describe('配置与 JAR 联动', () => {
     await waitFor(() => expect(body).toEqual({ ...lock, manifestId: '3', targetIds: [7], mode: 'approval', idempotencyKey: expect.any(String) }))
   })
 
-  it('普通配置不请求制品锁', async () => {
+  it('后端配置清单可选择插件，默认不勾选重启', async () => {
+    server.use(http.get(API('/gitops/manifests/3/jar-options'), () => HttpResponse.json({ items: [jar] })))
+    const user = render('/gitops/manifests/3')
+    await user.click(await screen.findByRole('button', { name: '申请交付' }))
+    const dialog = within(await screen.findByRole('dialog'))
+    await user.click(await dialog.findByTestId('delivery-jar-select'))
+    await user.click(await screen.findByRole('option', { name: /2\.1/ }))
+    expect(dialog.getByRole('button', { name: '提交申请' })).toBeDisabled()
+  })
+
+  it('不支持的配置不请求制品锁', async () => {
+    server.use(http.get(API('/gitops/manifests/3/items'), () => HttpResponse.json({
+      items: [{ id: 1, kind: 'config', targetId: 7, path: 'config/other.yml', digest: target.expectedDigest }], total: 1,
+    })))
     const load = vi.fn(() => HttpResponse.json({ items: [jar] }))
     server.use(http.get(API('/gitops/manifests/3/jar-options'), load))
     const user = render('/gitops/manifests/3')
@@ -106,6 +119,28 @@ describe('配置与 JAR 联动', () => {
     render('/gitops/rollback?environment=test')
     expect(await screen.findByText(/历史批次 #6/)).toBeVisible()
     expect(screen.queryByRole('button', { name: '申请回退' })).not.toBeInTheDocument()
+  })
+
+  it.each(['paper', 'folia', 'disabled', 'wrong-version', 'missing-start'])('后端运行回执 %s', async scenario => {
+    const valid = scenario === 'paper' || scenario === 'folia'
+    const runtime = { platform: valid ? scenario : 'paper', enabled: scenario !== 'disabled', plugin: 'Example',
+      version: scenario === 'wrong-version' ? '2.0' : '2.1', observedMax: 24, motdVerified: true,
+      processStartedAt: scenario === 'missing-start' ? undefined : '2030-01-01T01:00:00Z', checkedAt: '2030-01-01T01:01:00Z' }
+    server.use(
+      http.get(API('/gitops/deliveries/6'), () => HttpResponse.json({ ...batch, jarReceipt: JSON.stringify({ ...receipt, runtime }) })),
+      http.get(API('/gitops/deliveries/6/targets'), () => HttpResponse.json({ items: [target], total: 1 })),
+      http.get(API('/gitops/deliveries/6/steps'), () => HttpResponse.json({
+        items: [{ id: 1, name: 'activate', state: 'succeeded', receipt: 'activated:2', targetId: 11, attempt: 1 }],
+      })),
+    )
+    render('/gitops/deliveries/6')
+    expect(await screen.findByText('已确认生效 ' + (valid ? 1 : 0))).toBeVisible()
+    if (valid) {
+      const proof = await screen.findByTestId('plugin-runtime')
+      expect(proof).toHaveTextContent('探针确认插件已启用 · Example · 2.1')
+      expect(proof).toHaveTextContent(scenario === 'paper' ? 'Paper 实测人数上限 24 人' : 'Folia 实测人数上限 24 人')
+      expect(proof).toHaveTextContent('服务器公告已核对')
+    } else expect(screen.queryByTestId('jar-activated')).not.toBeInTheDocument()
   })
 
   it.each([true, false])('生效要求独立配置读回和完整运行回执 %s', async valid => {

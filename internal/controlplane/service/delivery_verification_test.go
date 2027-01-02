@@ -111,7 +111,7 @@ func TestHistoryNeedsEveryReadback(t *testing.T) {
 
 func TestRuntimeRequiresFreshLiveValue(t *testing.T) {
 	now := time.Now().UTC()
-	c := velocityCandidate{inst: model.Instance{UUID: "sample", ServerPort: 25565}, target: model.DeliveryTarget{AppliedDigest: strings.Repeat("a", 64)}, max: 32, batch: model.DeliveryBatch{UpdatedAt: now.Add(-time.Minute)}}
+	c := runtimeCandidate{platform: "velocity", inst: model.Instance{UUID: "sample", ServerPort: 25565}, target: model.DeliveryTarget{AppliedDigest: strings.Repeat("a", 64)}, max: 32, batch: model.DeliveryBatch{UpdatedAt: now.Add(-time.Minute)}}
 	r := &workerpb.SafeLifecycleReceipt{ProcessId: uuid.NewString(), InstanceUuid: "sample", CheckedAtMs: now.UnixMilli(), State: "RUNNING"}
 	require.Nil(t, c.proof(r))
 	obs := workerpb.VelocityObservation{ServerPort: 25565, ObservedMax: 32, ConfiguredMax: 32, ProcessStartedMs: now.Add(-time.Second).UnixMilli(), FileModifiedMs: now.Add(-30 * time.Second).UnixMilli(), ConfigDigest: c.target.AppliedDigest}
@@ -166,8 +166,8 @@ func TestCancellationRetainsSubmittedOrder(t *testing.T) {
 func TestMissingPreimageCannotProveRuntime(t *testing.T) {
 	row := model.DeliveryTarget{ID: 7}
 	r := deliveryRecord{steps: map[uint]map[string]model.DeliveryStep{row.ID: {"apply": {Receipt: "written:1,unchanged:0"}}}}
-	require.Nil(t, r.velocityChange(row))
-	require.False(t, r.singleVelocity(row))
+	require.Nil(t, r.configChange(row, "velocity.toml"))
+	require.False(t, r.singleConfig(row, "velocity.toml"))
 	db := testdb.New(t)
 	b := model.DeliveryBatch{UUID: uuid.NewString(), State: model.DeliveryBatchSucceeded, TaskID: "job", CreatedBy: 13}
 	require.NoError(t, db.Create(&b).Error)
@@ -228,4 +228,71 @@ func TestPausedActivationRequiresEvidence(t *testing.T) {
 		require.Equal(t, want, r.Items[0].Steps[0].State)
 		require.NoError(t, db.Model(&step).Update("state", model.DeliveryStepFailed).Error)
 	}
+}
+
+func TestBackendProofBindsPlatformGenerationAndObservedSettings(t *testing.T) {
+	for _, platform := range []string{"paper", "folia"} {
+		t.Run(platform, func(t *testing.T) {
+			cfg := runtimeDelta("server.properties", []byte("max-players=19\nmotd=A\n"), []byte("motd=B\nmax-players=20\n"))
+			require.NotNil(t, cfg)
+			now := time.Now()
+			inst := model.Instance{UUID: uuid.NewString(), Role: model.InstanceRoleBackend, ServerPort: 25565, Tags: fmt.Sprintf(`["environment:test","namespace:test","platform:%s"]`, platform)}
+			c := runtimeCandidate{inst: inst, platform: runtimePlatform(&inst), semantic: cfg.Semantic, max: 20, motd: cfg.MOTD, batch: model.DeliveryBatch{UpdatedAt: now.Add(-time.Minute)}}
+			live := &workerpb.BackendObservation{ServerPort: 25565, ObservedMax: 20, ConfigDigest: strings.Repeat("f", 64), SemanticDigest: cfg.Semantic, MotdDigest: cfg.MOTD, ProcessStartedMs: now.Add(-time.Second).UnixMilli()}
+			r := &workerpb.SafeLifecycleReceipt{ProcessId: uuid.NewString(), CheckedAtMs: now.UnixMilli(), State: "RUNNING", InstanceUuid: inst.UUID, Backend: live}
+			proof := c.proof(r)
+			require.NotNil(t, proof)
+			require.True(t, proof.MOTDVerified)
+			require.Equal(t, platform, proof.Platform)
+			require.Equal(t, 20, proof.ObservedMax)
+			p := JarPlan{Plugin: "Sample", Version: "1.0", Platform: platform}
+			p.Settings.Semantic, p.Settings.Max, p.Settings.MOTD = c.semantic, 20, c.motd
+			entry := &model.JarRuntimeEvidence{Plugin: "Sample", Version: "1.0", Enabled: true, Platform: platform}
+			require.True(t, verifyJarBackend(&inst, p, proof.Generation, r, entry))
+			require.False(t, verifyJarBackend(&inst, p, strings.Repeat("d", 64), r, entry))
+			entry.Enabled = false
+			require.False(t, verifyJarBackend(&inst, p, proof.Generation, r, entry))
+			r.Backend = nil
+			require.Nil(t, c.proof(r))
+			r.Backend = live
+			live.ObservedMax = 21
+			require.Nil(t, c.proof(r))
+			live.ObservedMax = 20
+			live.MotdDigest = ""
+			require.Nil(t, c.proof(r))
+			live.MotdDigest = cfg.MOTD
+			live.SemanticDigest = cfg.After
+			require.Nil(t, c.proof(r))
+			live.SemanticDigest = cfg.Semantic
+			live.ProcessStartedMs = c.batch.UpdatedAt.UnixMilli()
+			require.Nil(t, c.proof(r))
+			inst.Tags = `["platform:paper","platform:folia"]`
+			require.Empty(t, runtimePlatform(&inst))
+			inst.Tags = `["platform:velocity"]`
+			require.Empty(t, runtimePlatform(&inst))
+		})
+	}
+}
+
+func TestDeliveryVisibilityRequiresAllTargetsBeforePaging(t *testing.T) {
+	db := testdb.New(t)
+	s := NewDeliveryService(db, nil, nil)
+	var visible uint
+	for n, ids := range [][]uint{{3}, {3, 5}, {5}, {}} {
+		b := model.DeliveryBatch{UUID: uuid.NewString(), IdempotencyKey: uuid.NewString(), State: model.DeliveryBatchSucceeded}
+		require.NoError(t, db.Create(&b).Error)
+		for _, id := range ids {
+			require.NoError(t, db.Create(&model.DeliveryTarget{BatchID: b.ID, TargetID: id}).Error)
+		}
+		if n == 0 {
+			visible = b.ID
+		}
+		require.Equal(t, n == 0, s.BatchVisible(b.ID, []uint{3}, true))
+		require.False(t, s.BatchVisible(b.ID, nil, true))
+	}
+	rows, total, e := s.ListVisible("", "", 1, 1, []uint{3}, true)
+	require.NoError(t, e)
+	require.EqualValues(t, 1, total)
+	require.Len(t, rows, 1)
+	require.Equal(t, visible, rows[0].ID)
 }

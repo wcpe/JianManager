@@ -153,19 +153,22 @@ func (DeliveryReclaimRun) TableName() string { return "delivery_reclaim_runs" }
 
 // JarReceipt binds the activated process and configuration to the approved artifact.
 type JarReceipt struct {
-	TargetID      uint   `json:"targetId"`
-	Plugin        string `json:"plugin"`
-	Version       string `json:"version"`
-	SHA256        string `json:"sha256"`
-	ConfigDigest  string `json:"configDigest"`
-	Generation    string `json:"generation"`
-	State         string `json:"state"`
-	JarLockID     string `json:"jarLockId"`
-	JarLockDigest string `json:"jarLockDigest"`
+	Runtime       *JarRuntimeEvidence `json:"runtime,omitempty"`
+	TargetID      uint                `json:"targetId"`
+	Plugin        string              `json:"plugin"`
+	Version       string              `json:"version"`
+	SHA256        string              `json:"sha256"`
+	ConfigDigest  string              `json:"configDigest"`
+	Generation    string              `json:"generation"`
+	State         string              `json:"state"`
+	JarLockID     string              `json:"jarLockId"`
+	JarLockDigest string              `json:"jarLockDigest"`
 }
 
 // DeliveryVerification 区分历史同内容读回、运行观测和被新版替代。只保存核对事实，不保存配置正文或节点路径。
 type DeliveryVerification struct {
+	Platform           string     `json:"platform,omitempty"`
+	MOTDVerified       bool       `json:"motdVerified,omitempty"`
 	EvidenceRestricted bool       `json:"evidenceRestricted,omitempty"`
 	Kind               string     `json:"kind"`
 	CheckedAt          time.Time  `json:"checkedAt"`
@@ -176,4 +179,26 @@ type DeliveryVerification struct {
 	Generation         string     `json:"generation,omitempty"`
 	ProcessStartedAt   *time.Time `json:"processStartedAt,omitempty"`
 	ObservedMax        int        `json:"observedMax,omitempty"`
+}
+
+// JarRuntimeEvidence 只保存本次探针实测的启用版本。磁盘 SHA 不代表类加载器内存摘要。
+type JarRuntimeEvidence struct {
+	Platform         string     `json:"platform"`
+	Plugin           string     `json:"plugin"`
+	Version          string     `json:"version"`
+	Enabled          bool       `json:"enabled"`
+	CheckedAt        time.Time  `json:"checkedAt"`
+	ProcessStartedAt *time.Time `json:"processStartedAt,omitempty"`
+	ObservedMax      int32      `json:"observedMax,omitempty"`
+	MOTDVerified     bool       `json:"motdVerified,omitempty"`
+}
+
+func (e *JarRuntimeEvidence) Matches(plugin, version string) bool {
+	if e == nil || !e.Enabled || e.Plugin != plugin || e.Version != version || e.CheckedAt.IsZero() {
+		return false
+	}
+	if e.Platform == "velocity" {
+		return e.ProcessStartedAt == nil && e.ObservedMax == 0 && !e.MOTDVerified
+	}
+	return (e.Platform == "paper" || e.Platform == "folia") && e.ObservedMax > 0 && e.ProcessStartedAt != nil && !e.ProcessStartedAt.IsZero() && e.ProcessStartedAt.Before(e.CheckedAt)
 }

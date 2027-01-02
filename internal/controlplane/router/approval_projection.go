@@ -49,7 +49,7 @@ func approvalPublicList(items []model.ApprovalTicket) []map[string]any {
 
 var approvalDigest = regexp.MustCompile("^[0-9a-f]{64}$")
 var approvalManifestNumber = regexp.MustCompile("^[1-9][0-9]{0,18}$")
-var approvalVersionText = regexp.MustCompile("^[a-zA-Z0-9_().+~-]{1,128}$")
+var approvalVersionText = regexp.MustCompile(`^[\pL\pN_().+#~-]{1,128}$`)
 
 // Project only typed identifiers and catalog display metadata. Never expose the frozen body.
 func projectDelivery(frozen string) (map[string]any, bool) {
