@@ -419,6 +419,8 @@ type BotWorkerConfig struct {
 	Shards int `mapstructure:"shards"`
 	// Binary Go mcbot 二进制路径，经本机 gRPC Unix socket 与 Worker 通信。
 	Binary string `mapstructure:"binary"`
+	// 仅允许安装由节点管理员独立指定的单个摘要，留空关闭。
+	ApprovedSHA256 string `mapstructure:"approved_sha256"`
 }
 
 // Normalize 归一化分片配置：Shards<=0 视为 1（单进程），MaxBots<=0 用默认 50。
@@ -2018,7 +2020,7 @@ func loadWithLogger(path string, logger *slog.Logger) (*Config, error) {
 		}
 	}
 
-	for _, key := range []string{"bot_worker.binary", "bot_worker.shards", "bot_worker.max_bots"} {
+	for _, key := range []string{"bot_worker.binary", "bot_worker.shards", "bot_worker.max_bots", "bot_worker.approved_sha256"} {
 		if err := v.BindEnv(key); err != nil {
 			return nil, fmt.Errorf("绑定 Bot Worker 配置 %s 失败: %w", key, err)
 		}

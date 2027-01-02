@@ -65,6 +65,9 @@ func TestNodeMcbotVersionAndReservations(t *testing.T) {
 		return &workerpb.ManageMcbotResponse{CurrentVersion: "v1.2.3", LatestVersion: "v1.2.3", Sha256: target.SHA256, Updated: req.Update}, nil
 	}
 	require.NoError(t, reserve(1))
+	svc.SetMcbotImportDir(t.TempDir())
+	_, err = svc.ImportMcbot(ctx, node.ID, target.Version, target.SHA256)
+	require.ErrorIs(t, err, ErrMcbotBusy)
 	check, err := svc.ManageMcbot(ctx, node.ID, nil)
 	require.NoError(t, err)
 	require.True(t, check.Busy)
@@ -72,6 +75,8 @@ func TestNodeMcbotVersionAndReservations(t *testing.T) {
 	require.ErrorIs(t, err, ErrMcbotBusy)
 	require.Equal(t, 1, fake.calls)
 	reservations.Release(1)
+	_, err = svc.ImportMcbot(ctx, node.ID, target.Version, target.SHA256)
+	require.ErrorIs(t, err, ErrMcbotArtifact)
 	res, err := svc.ManageMcbot(ctx, node.ID, target)
 	require.NoError(t, err)
 	require.True(t, res.Updated)
@@ -86,5 +91,7 @@ func TestNodeMcbotVersionAndReservations(t *testing.T) {
 	reservations.Release(3)
 	require.NoError(t, db.Create(&model.BotLoadBatch{ExecutorNodeID: node.ID, State: model.BotLoadBatchRunning, PlannedCount: 1, AcceptedCount: 1}).Error)
 	_, err = svc.ManageMcbot(ctx, node.ID, target)
+	require.ErrorIs(t, err, ErrMcbotBusy)
+	_, err = svc.ImportMcbot(ctx, node.ID, target.Version, target.SHA256)
 	require.ErrorIs(t, err, ErrMcbotBusy)
 }

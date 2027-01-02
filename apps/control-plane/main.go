@@ -475,6 +475,7 @@ func runControlPlane(ctx context.Context, shutdown context.CancelFunc) error {
 	nodeSvc.SetInstanceService(instanceSvc)
 	nodeSvc.SetClientPool(pool)
 	nodeSvc.SetBotReservations(botLoadSvcs.reservations)
+	nodeSvc.SetMcbotImportDir(cfg.McbotImportDir)
 	jdkSvc := service.NewJDKService(db, pool)
 	// 节点运行时管理：制品缓存 + JDK 版本目录（foojay）+ 目录浏览，经 gRPC 委托 Worker。
 	nodeRuntimeSvc := service.NewNodeRuntimeService(db, pool)

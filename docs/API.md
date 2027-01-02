@@ -356,6 +356,14 @@ MCP 工具 node_mcbot_check 与 node_mcbot_update 要求 node.operate 及目标�
 
 已安装版本也可为带匹配 Git 提交信息的干净 Go 主干伪版本（如 `v1.2.4-0.20260102121212-abcdef123456`），版本号满足条件后还需验证正式标签和候选程序的提交均包含当前修订。标签更旧、历史分叉或无法确认时不执行更新。检查与更新仍只选择官方稳定版，不接受伪版本作为下载目标。
 
+#### MCP 安装已批准的 mcbot
+
+`node_mcbot_upload` 仅对持有 `node.mcbot.install` 且覆盖目标节点的 V2 Agent 令牌开放。控制面未启用导入时隐藏该工具。原有 `node.operate` 不额外获得安装能力。
+
+参数仅有节点 `id`、制品构建版本 `version`、小写 SHA-256 `sha256`。不接受 URL、路径和启动参数。制品必须预置在控制面管理的目录中，文件名为 `<sha256>.bin`，大小上限 96 MiB。每个数据帧最多 64 KiB。
+
+成功回执包含 `currentVersion`、`installedSha256`、`bytesWritten` 和 `changed`。重复提交相同制品会复核内容并返回 `changed=false`，不会再次切换。节点未批准、节点忙、旧 Worker、版本不符和回执不一致均不报告成功。配置及升级顺序见[节点手册](wiki/nodes.md)。
+
 ### POST /api/v1/nodes/:id/drain
 - 排空以请求开始时的运行实例为准，逐台复核归属和状态。等待 Worker 确认停止及平台状态落库，跳过仍在启动的实例。排空不会改变维护开关或迁移文件。
 - **关联 FR**: FR-048

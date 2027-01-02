@@ -407,6 +407,8 @@ service WorkerService {
   rpc DeployVelocityProbe(DeployServerProbeRequest) returns (DeployServerProbeResponse);
   // ManageMcbot 核对节点原生 Bot 程序；更新时只接受上次检查确认的官方稳定版。
   rpc ManageMcbot(ManageMcbotRequest) returns (ManageMcbotResponse);
+  // 专用的受管制品流。首帧声明版本、大小和摘要，后续帧只传程序内容。
+  rpc InstallMcbot(stream InstallMcbotRequest) returns (InstallMcbotResponse);
   // 仅处理控制面解析后的明确插件目标。预览和采样不写盘，应用必须带回本代次逐文件凭据。
   rpc ProcessGitOpsPlugins(PluginConfigRequest) returns (PluginConfigResponse);
   // 仅检查或写入已安装探针的代理身份，旧节点不回退到通用写文件。
@@ -3449,6 +3451,24 @@ message ManageMcbotResponse {
   bool update_available = 5;
   bool busy = 6;
   bool updated = 7;
+}
+
+message McbotArtifact {
+  string version = 1;
+  string sha256 = 2;
+  int64 size = 3;
+}
+
+message InstallMcbotRequest {
+  oneof payload {
+    McbotArtifact artifact = 1;
+    bytes data = 2;
+  }
+}
+
+message InstallMcbotResponse {
+  McbotArtifact installed = 1;
+  bool changed = 2;
 }
 
 // 插件配置的正文只从控制面下行。节点仅返回受管字段差异和摘要。

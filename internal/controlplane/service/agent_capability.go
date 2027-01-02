@@ -13,6 +13,7 @@ const (
 
 	AgentCapabilityNodeRead            = "node.read"
 	AgentCapabilityNodeOperate         = "node.operate"
+	AgentCapabilityMcbotInstall        = "node.mcbot.install"
 	AgentCapabilityNodeDestructive     = "node.destructive"
 	AgentCapabilityInstanceRead        = "instance.read"
 	AgentCapabilityFileRead            = "file.read"
@@ -181,6 +182,7 @@ type AgentTrustedTarget struct {
 var agentKnownCapabilities = map[string]struct{}{
 	AgentCapabilityNodeRead:            {},
 	AgentCapabilityNodeOperate:         {},
+	AgentCapabilityMcbotInstall:        {},
 	AgentCapabilityNodeDestructive:     {},
 	AgentCapabilityInstanceRead:        {},
 	AgentCapabilityFileRead:            {},
@@ -343,6 +345,8 @@ var capabilityDomainActions = []AgentActionDescriptor{
 		Summary: "检查节点的 mcbot 稳定版"},
 	{Action: AgentActionNodeMcbotUpdate, V2Capability: AgentCapabilityNodeOperate, ResourceType: AgentResourceNode, Operation: AgentOperationWrite,
 		Summary: "校验并更新节点空闲的 mcbot"},
+	{Action: AgentActionNodeMcbotUpload, V2Capability: AgentCapabilityMcbotInstall, ResourceType: AgentResourceNode, Operation: AgentOperationWrite,
+		AgentSubjectOnly: true, RiskLevel: "high", Summary: "安装节点管理员已批准的机器人制品"},
 	{Action: AgentActionNodeCheckDocker, V2Capability: AgentCapabilityNodeOperate, ResourceType: AgentResourceNode, Operation: AgentOperationRead,
 		Summary: "检查节点 Docker 环境"},
 	{Action: AgentActionNodeDrain, V2Capability: AgentCapabilityNodeOperate, ResourceType: AgentResourceNode, Operation: AgentOperationWrite,

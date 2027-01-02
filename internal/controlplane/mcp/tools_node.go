@@ -13,6 +13,10 @@ func init() {
 		toolSpec{Def: ToolDef{Name: "node_mcbot_update", Description: "仅在空闲时安装已确认的官方 mcbot 版本。先调用 node_mcbot_check，原样传回 latestVersion 和 sha256（须 node.operate）",
 			InputSchema: map[string]any{"type": "object", "additionalProperties": false, "required": []string{"id", "version", "sha256"}, "properties": map[string]any{"id": resourceIDProp("节点 ID"), "version": stringProp("检查时的 latestVersion"), "sha256": stringProp("检查时的 sha256")}}},
 			Action: service.AgentActionNodeMcbotUpdate, Exec: execNodeMcbot},
+
+		toolSpec{Def: ToolDef{Name: "node_mcbot_upload", Description: "将控制面预置且经节点独立批准的 mcbot 制品安装到空闲节点，须 node.mcbot.install。重复安装相同制品不重启分片。",
+			InputSchema: objectSchema(map[string]any{"id": resourceIDProp("节点 ID"), "version": stringProp("确认的构建版本"), "sha256": stringProp("确认的制品摘要，小写 SHA-256")}, []string{"id", "version", "sha256"})},
+			Action: service.AgentActionNodeMcbotUpload, Exec: execNodeMcbot},
 		toolSpec{
 			Def: ToolDef{
 				Name:        "node_get",
@@ -227,7 +231,7 @@ func execNodeMcbot(ctx context.Context, deps ToolDeps, p *service.AgentPrincipal
 	var request *service.McbotUpdate
 	switch action {
 	case service.AgentActionNodeMcbotCheck:
-	case service.AgentActionNodeMcbotUpdate:
+	case service.AgentActionNodeMcbotUpdate, service.AgentActionNodeMcbotUpload:
 		version, e := requireStringArg(args, "version")
 		if e != nil {
 			return toolErr(e.Error())
@@ -235,6 +239,16 @@ func execNodeMcbot(ctx context.Context, deps ToolDeps, p *service.AgentPrincipal
 		digest, e := requireStringArg(args, "sha256")
 		if e != nil {
 			return toolErr(e.Error())
+		}
+		if action == service.AgentActionNodeMcbotUpload {
+			if len(args) != 3 || p.TokenID == 0 || p.PolicyVersion != service.AgentPolicyVersionV2 {
+				return toolErr("需要明确的节点、版本与摘要以及专用的 Agent 授权")
+			}
+			receipt, e := deps.Node.ImportMcbot(ctx, id, version, digest)
+			if e != nil {
+				return toolErr(e.Error())
+			}
+			return toolOK(receipt)
 		}
 		request = &service.McbotUpdate{Version: version, SHA256: digest}
 	default:

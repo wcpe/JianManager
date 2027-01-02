@@ -73,6 +73,7 @@ func AgentCapabilityCatalog() []AgentCapabilityGroup {
 				{Key: AgentCapabilityPluginWrite, Label: "插件写入", Description: "从制品部署插件及切换启用状态", Operation: AgentOperationWrite, Resource: AgentResourceInstance},
 				{Key: AgentCapabilitySecretReveal, Label: "密钥揭示", Description: "申请并一次性消费受审批保护的密钥明文", Operation: AgentOperationWrite, Resource: AgentResourceInstance},
 				{Key: AgentCapabilityNodeOperate, Label: "节点运维", Description: "节点维护、下线", Operation: AgentOperationWrite, Resource: AgentResourceNode},
+				{Key: AgentCapabilityMcbotInstall, Label: "安装机器人制品", Description: "向指定空闲节点安装管理员预先批准的 mcbot", Operation: AgentOperationWrite, Resource: AgentResourceNode},
 				{Key: AgentCapabilityBotManage, Label: "Bot 管理", Description: "创建/改行为/发命令", Operation: AgentOperationWrite, Resource: AgentResourceBot},
 				{Key: AgentCapabilityBotLoad, Label: "压测管理", Description: "压测模板与任务", Operation: AgentOperationWrite, Resource: AgentResourceBot},
 			},

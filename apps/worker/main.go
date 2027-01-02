@@ -1122,8 +1122,9 @@ func runWorker(ctx context.Context, shutdown context.CancelFunc) error {
 	// 每个分片独立启动 mcbot，子进程使用分片容量而非节点总容量。
 	shardCfg := cfg.BotWorker.Normalize()
 	botMgr := bot.NewShardedManager(bot.ShardedManagerConfig{
-		Shards:  shardCfg.Shards,
-		MaxBots: shardCfg.MaxBots,
+		ApprovedSHA256: shardCfg.ApprovedSHA256,
+		Shards:         shardCfg.Shards,
+		MaxBots:        shardCfg.MaxBots,
 		NewShard: func(index, perShardMax int) *bot.Manager {
 			return bot.NewManager(bot.ManagerConfig{
 				ShardIndex: index,
