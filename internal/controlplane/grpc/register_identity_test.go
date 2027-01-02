@@ -89,6 +89,7 @@ func TestRegister_UUIDProof_Reregisters(t *testing.T) {
 	h, db, _ := newIdentityRegisterHandler(t)
 	uuid := seedNode(t, db, "edge-a", "10.0.0.1", "secret-a")
 
+	require.NoError(t, db.Model(&model.Node{}).Where("uuid = ?", uuid).Update("log_ingest_healthy", true).Error)
 	// 同一身份从新 host 上报（如机器换了 IP）：UUID/secret 命中即放行并更新 host。
 	resp, err := h.Register(ctxWithIdentity(uuid, "secret-a"), regReqHost("edge-a", "10.0.0.99"))
 	require.NoError(t, err)
@@ -97,6 +98,7 @@ func TestRegister_UUIDProof_Reregisters(t *testing.T) {
 
 	var node model.Node
 	require.NoError(t, db.Where("uuid = ?", uuid).First(&node).Error)
+	require.False(t, node.LogIngestHealthy)
 	require.Equal(t, "10.0.0.99", node.Host, "UUID 命中重注册应更新 host")
 }
 
