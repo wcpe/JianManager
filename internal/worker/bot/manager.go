@@ -235,15 +235,15 @@ type pendingRequestResult struct {
 const eventSubscriberQueueLimit = 4096
 
 type eventSubscriber struct {
-	mu              sync.Mutex
-	out             chan *BotWorkerEvent
-	wake            chan struct{}
-	done            chan struct{}
-	stopped         chan struct{}
-	stopOnce        sync.Once
-	queue           []*BotWorkerEvent
-	limit           int
-	dropNonReliable bool // worker-exit 后丢弃尚未送出的 runtime 事件
+	mu             sync.Mutex
+	out            chan *BotWorkerEvent
+	wake           chan struct{}
+	done           chan struct{}
+	stopped        chan struct{}
+	stopOnce       sync.Once
+	queue          []*BotWorkerEvent
+	limit          int
+	retiredThrough int64 // 退出代次及更早的运行时消息失效，跨代复用的订阅仍接收新进程事件
 }
 
 func newEventSubscriber(buffer int) *eventSubscriber {
@@ -253,7 +253,7 @@ func newEventSubscriber(buffer int) *eventSubscriber {
 	}
 	subscriber := &eventSubscriber{
 		out: make(chan *BotWorkerEvent, buffer), wake: make(chan struct{}, 1),
-		done: make(chan struct{}), stopped: make(chan struct{}), limit: limit,
+		done: make(chan struct{}), stopped: make(chan struct{}), limit: limit, retiredThrough: -1,
 	}
 	go subscriber.run()
 	return subscriber
@@ -290,7 +290,7 @@ func (s *eventSubscriber) shouldDropInFlight(event *BotWorkerEvent) bool {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.dropNonReliable
+	return event != nil && event.WorkerEpochGeneration <= s.retiredThrough
 }
 
 func (s *eventSubscriber) next() *BotWorkerEvent {
@@ -311,13 +311,13 @@ func (s *eventSubscriber) enqueue(event *BotWorkerEvent) bool {
 		return false
 	default:
 	}
-	bufferedReliable := s.drainBufferedForExit(event)
+	retained := s.drainBufferedForExit(event)
 	s.mu.Lock()
-	if len(bufferedReliable) > 0 {
-		s.queue = append(bufferedReliable, s.queue...)
+	if len(retained) > 0 {
+		s.queue = append(retained, s.queue...)
 	}
 	if event != nil && event.Evt == "worker-exit" {
-		s.dropNonReliable = true
+		s.retiredThrough = max(s.retiredThrough, event.WorkerEpochGeneration)
 		s.dropQueuedRuntimeLocked()
 	}
 	accepted := s.enqueueLocked(event)
@@ -342,7 +342,7 @@ func (s *eventSubscriber) drainBufferedForExit(event *BotWorkerEvent) []*BotWork
 			if !ok {
 				return retained
 			}
-			if buffered != nil && buffered.Evt == "action-event" {
+			if buffered != nil && (buffered.Evt == "action-event" || buffered.WorkerEpochGeneration > event.WorkerEpochGeneration) {
 				retained = append(retained, buffered)
 			}
 		default:
@@ -354,7 +354,7 @@ func (s *eventSubscriber) drainBufferedForExit(event *BotWorkerEvent) []*BotWork
 func (s *eventSubscriber) dropQueuedRuntimeLocked() {
 	retained := s.queue[:0]
 	for _, queued := range s.queue {
-		if isReliableBotEvent(queued) {
+		if isReliableBotEvent(queued) || (queued != nil && queued.WorkerEpochGeneration > s.retiredThrough) {
 			retained = append(retained, queued)
 		}
 	}
@@ -365,6 +365,10 @@ func (s *eventSubscriber) dropQueuedRuntimeLocked() {
 }
 
 func (s *eventSubscriber) enqueueLocked(event *BotWorkerEvent) bool {
+	// 先过滤迟到的状态，避免合并队列时旧消息替换新进程的最新状态。
+	if event != nil && !isReliableBotEvent(event) && event.WorkerEpochGeneration <= s.retiredThrough {
+		return true
+	}
 	if !isReliableBotEvent(event) && s.mergeRuntimeLocked(event) {
 		return true
 	}
