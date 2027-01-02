@@ -178,3 +178,56 @@ func TestSQLiteLocationLegacyDriverOptions(t *testing.T) {
 	require.Error(t, err)
 	require.NoFileExists(t, "missing.db")
 }
+
+func TestAnonymousSQLiteMemoryURI(t *testing.T) {
+	for _, dsn := range []string{"file:?mode=memory", "file:?mode=memory&cache=shared"} {
+		t.Run(dsn, func(t *testing.T) {
+			cfg := config.DatabaseConfig{Driver: "sqlite", DSN: dsn}
+			db, err := New(cfg)
+			require.NoError(t, err)
+			pool, err := db.DB()
+			require.NoError(t, err)
+			defer pool.Close()
+			require.NoError(t, db.Exec("CREATE TABLE sample (value TEXT)").Error)
+			var mode string
+			require.NoError(t, db.Raw("PRAGMA journal_mode").Scan(&mode).Error)
+			require.Equal(t, "memory", mode)
+			_, err = ResolveMigrationTarget(cfg, "")
+			require.Error(t, err)
+		})
+	}
+}
+
+func TestMigrationReservesSQLiteWriterWithTimeFormat(t *testing.T) {
+	t.Chdir(t.TempDir())
+	cfg := config.DatabaseConfig{Driver: "sqlite", DSN: "store.db"}
+	db, err := New(cfg)
+	require.NoError(t, err)
+	pool, err := db.DB()
+	require.NoError(t, err)
+	defer pool.Close()
+	require.NoError(t, db.Exec("CREATE TABLE example (id INTEGER)").Error)
+	cfg.DSN += "?_time_format=sqlite"
+	dir, err := os.Getwd()
+	require.NoError(t, err)
+	target, err := ResolveMigrationTarget(cfg, dir)
+	require.NoError(t, err)
+	migration, err := target.Open(true)
+	require.NoError(t, err)
+	single, err := migration.DB()
+	require.NoError(t, err)
+	defer single.Close()
+	tx := migration.Begin()
+	require.NoError(t, tx.Error)
+	defer tx.Rollback()
+	conn, err := pool.Conn(t.Context())
+	require.NoError(t, err)
+	defer conn.Close()
+	_, err = conn.ExecContext(t.Context(), "PRAGMA busy_timeout=0")
+	require.NoError(t, err)
+	_, err = conn.ExecContext(t.Context(), "BEGIN IMMEDIATE")
+	if err == nil {
+		_, _ = conn.ExecContext(t.Context(), "ROLLBACK")
+	}
+	require.ErrorContains(t, err, "SQLITE_BUSY")
+}

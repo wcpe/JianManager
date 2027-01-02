@@ -207,6 +207,31 @@ func prepareMigrationKeys(secret string) (migrationKeys, error) {
 	return migrationKeys{target, legacy, confirm}, nil
 }
 
+// 老库可能仍使用 MyISAM。即使事务能正常开始，非事务表也无法回滚已经写入的行。
+// 预检和实际写入都在读取凭据后核对，确保本事务已持有这些表的元数据锁。
+func requireTransactionalCredentials(tx *gorm.DB, columns []credentialColumn) error {
+	checked := make(map[string]bool)
+	for _, col := range columns {
+		stmt := &gorm.Statement{DB: tx}
+		if err := stmt.Parse(col.model); err != nil {
+			return err
+		}
+		table := stmt.Schema.Table
+		if checked[table] {
+			continue
+		}
+		var support []string
+		err := tx.Raw(`SELECT e.TRANSACTIONS FROM information_schema.TABLES t
+   JOIN information_schema.ENGINES e ON e.ENGINE = t.ENGINE
+   WHERE t.TABLE_SCHEMA = DATABASE() AND t.TABLE_NAME = ?`, table).Scan(&support).Error
+		if err != nil || len(support) != 1 || support[0] != "YES" {
+			return fmt.Errorf("无法确认 MySQL 凭据表 %s 支持事务，未执行迁移", table)
+		}
+		checked[table] = true
+	}
+	return nil
+}
+
 func (keys migrationKeys) migrate(db *gorm.DB, dbTarget database.MigrationTarget, apply bool, expected string) (int, string, error) {
 	var count int
 	var token string
@@ -229,6 +254,11 @@ func (keys migrationKeys) migrate(db *gorm.DB, dbTarget database.MigrationTarget
 		n, err := checkCredentialColumns(tx, keys.target, keys.legacy, false, cols, mac)
 		if err != nil {
 			return err
+		}
+		if dbTarget.Config.Driver == "mysql" {
+			if err := requireTransactionalCredentials(tx, cols); err != nil {
+				return err
+			}
 		}
 		token = fmt.Sprintf("%s-%x", tx.Dialector.Name(), mac.Sum(nil))
 		if (apply || expected != "") && !hmac.Equal([]byte(token), []byte(expected)) {

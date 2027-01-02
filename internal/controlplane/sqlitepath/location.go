@@ -59,7 +59,7 @@ func Parse(dsn string) (Location, error) {
 			}
 		}
 	}
-	if path == "" {
+	if path == "" && !(uri && params.Get("mode") == "memory") {
 		return loc, invalid
 	}
 	loc.Memory = path == ":memory:" || params.Get("mode") == "memory"

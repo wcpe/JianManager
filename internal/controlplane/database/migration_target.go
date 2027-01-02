@@ -77,6 +77,8 @@ func (target MigrationTarget) Open(apply bool) (*gorm.DB, error) {
 	}
 	params.Del("_pragma")
 	params.Del("_txlock")
+	// 驱动识别 _time_format 后会直接返回，导致后面的即时写锁设置失效。迁移只处理密文列。
+	params.Del("_time_format")
 	params.Del("immutable")
 	params.Del("nolock")
 	params.Set("_pragma", "busy_timeout(5000)")

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/glebarez/sqlite"
+	mysqlDriver "github.com/go-sql-driver/mysql"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 
@@ -224,4 +225,47 @@ func TestMigrationVerifiesOpenedDatabase(t *testing.T) {
 		_, err = database.ResolveMigrationTarget(cfg, dir)
 		require.Error(t, err)
 	}
+}
+
+// 仅在显式分配的本机测试库上执行。要求新建空表，绝不复用已有的凭据表。
+func TestCredentialMigrationMySQLStorage(t *testing.T) {
+	dsn := os.Getenv("JIANMANAGER_TEST_MYSQL_CREDENTIAL_DSN")
+	if dsn == "" {
+		t.Skip("需要隔离 MySQL 测试库")
+	}
+	cfg, err := mysqlDriver.ParseDSN(dsn)
+	require.NoError(t, err)
+	require.Equal(t, "unix", cfg.Net)
+	require.True(t, filepath.IsAbs(cfg.Addr) && strings.Contains(dsn, "unix("+cfg.Addr+")/"))
+	require.True(t, strings.HasPrefix(cfg.DBName, "jm_migration_test_"))
+	target, err := database.ResolveMigrationTarget(config.DatabaseConfig{Driver: "mysql", DSN: dsn}, "")
+	require.NoError(t, err)
+	db, err := target.Open(true)
+	require.NoError(t, err)
+	pool, err := db.DB()
+	require.NoError(t, err)
+	defer pool.Close()
+	require.NoError(t, db.Exec("CREATE TABLE client_pull_keys (id BIGINT UNSIGNED PRIMARY KEY, key_enc TEXT) ENGINE=MyISAM").Error)
+	key, _ := testProductionKey(t)
+	keys, err := prepareMigrationKeys(key)
+	require.NoError(t, err)
+	cipher, err := keys.legacy.Encrypt("example")
+	require.NoError(t, err)
+	require.NoError(t, db.Exec("INSERT INTO client_pull_keys VALUES (1,?)", cipher).Error)
+	_, _, err = keys.migrate(db, target, false, "")
+	require.ErrorContains(t, err, "事务")
+	require.NoError(t, db.Exec("ALTER TABLE client_pull_keys ENGINE=InnoDB").Error)
+	n, token, err := keys.migrate(db, target, false, "")
+	require.NoError(t, err)
+	require.Equal(t, 1, n)
+	require.NoError(t, db.Exec("ALTER TABLE client_pull_keys ENGINE=MyISAM").Error)
+	_, _, err = keys.migrate(db, target, true, token)
+	require.ErrorContains(t, err, "事务")
+	require.NoError(t, db.Exec("ALTER TABLE client_pull_keys ENGINE=InnoDB").Error)
+	n, _, err = keys.migrate(db, target, true, token)
+	require.NoError(t, err)
+	require.Equal(t, 1, n)
+	n, _, err = keys.migrate(db, target, false, "")
+	require.NoError(t, err)
+	require.Zero(t, n)
 }
