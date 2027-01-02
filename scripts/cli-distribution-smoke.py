@@ -104,7 +104,7 @@ def prepare(src, version, name, tools, provided):
             check(binary.is_file() and not binary.is_symlink(), "missing build artifact or link")
             shutil.copyfile(binary, asset)
         else:
-            flags = "-s -w -X github.com/wcpe/JianManager/internal/version.Version=" + version
+            flags = "-s -w -X github.com/wcpe/JianManager/internal/version.Version=jm-cli[" + version + "]"
             build = run(["go", "build", "-p", "2", "-trimpath", "-ldflags", flags,
                          "-o", asset, "./apps/" + tool], ROOT,
                         dict(os.environ, GOPROXY="off", GOTOOLCHAIN="local", CGO_ENABLED="0"), 600)

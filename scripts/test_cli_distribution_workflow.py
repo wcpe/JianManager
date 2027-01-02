@@ -41,6 +41,17 @@ class DistributionContract(unittest.TestCase):
         self.assertEqual(self.ci["jobs"]["images"]["uses"], "./.github/workflows/container-images.yml")
         self.assertNotIn("reuse_release", self.ci["jobs"]["images"].get("with", {}))
 
+    def test_smoke_and_web_use_distribution_version(self):
+        import shutil
+        import subprocess
+        windows = str(self.ci["jobs"]["jmctl-lifecycle-windows"])
+        self.assertIn('jm-cli[$version]', windows)
+        if not shutil.which("make"):
+            self.skipTest("需要 GNU Make")
+        cmd = ["make", "-n", "build-web", "VERSION=1.2.3"]
+        web = subprocess.check_output(cmd, text=True)
+        self.assertIn('APP_VERSION="1.2.3"', web)
+
     def test_each_jm_asset_is_built_once(self):
         steps = self.jobs["build"]["steps"]
         jm, = [s for s in steps if "JM_TARGETS" in s.get("env", {})]

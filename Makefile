@@ -41,7 +41,7 @@ build-jmagent: build-jm
 
 # 构建前端（FR-283：pnpm workspace，主应用在 apps/control-plane-web）
 build-web:
-	pnpm --filter control-plane-web build
+	APP_VERSION="$(VERSION)" pnpm --filter control-plane-web build
 
 # 扫描三源依赖与许可证，生成 apps/control-plane-web/public/licenses.json（FR-135，开源许可页 /licenses 数据源）。
 # 需 pnpm install 已完成；Go 侧需 go-licenses（go install github.com/google/go-licenses@latest），

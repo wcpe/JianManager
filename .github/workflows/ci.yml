@@ -135,7 +135,8 @@ jobs:
             $dest = Join-Path $env:RUNNER_TEMP "jmctl-$version"
             New-Item -ItemType Directory -Path $dest | Out-Null
             foreach ($component in 'worker', 'control-plane', 'jmctl', 'jm') {
-              go build -trimpath -ldflags "-s -w -X github.com/wcpe/JianManager/internal/version.Version=$version" -o (Join-Path $dest "$component.exe") "./apps/$component"
+              $stamp = if ($component -in 'jm', 'jmctl') { "jm-cli[$version]" } else { $version }
+              go build -trimpath -ldflags "-s -w -X github.com/wcpe/JianManager/internal/version.Version=$stamp" -o (Join-Path $dest "$component.exe") "./apps/$component"
               if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             }
           }
