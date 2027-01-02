@@ -46,6 +46,7 @@ type dockerStrategy struct {
 	cli         dockerAPI
 	containerID string
 	engineProof string
+	snapshotPID int // 仅供当前容器的只读清单使用，由 mu 保护。
 	// newClient 构造 Docker 客户端；默认 dockerClientFromEnv，测试可注入 fake。
 	newClient func() (dockerAPI, error)
 	// attach 是与容器 stdin/stdout/stderr 的劫持连接（tty=false 时为多路复用流）。
@@ -233,6 +234,7 @@ func (d *dockerStrategy) Start(ctx context.Context) error {
 		d.attach = nil
 	}
 	d.containerID = created.ID
+	d.snapshotPID = 0
 	d.engineProof = proof
 
 	// attach 必须在 start 前建立，否则会丢失容器启动初期的输出。
@@ -261,7 +263,14 @@ func (d *dockerStrategy) Start(ctx context.Context) error {
 	if current, err := d.mgr.dockerStartProof(ctx, d.cli); err != nil || current != proof || ctx.Err() != nil {
 		d.mgr.forgetDockerRun(d.containerID)
 		d.closeAttachLocked()
+		if canceled := ctx.Err(); canceled != nil {
+			d.state = StateStopped
+			return canceled
+		}
 		d.state = StateCrashed
+		if err != nil {
+			return err
+		}
 		return errDockerBinding
 	}
 	if err := d.cli.ContainerStart(ctx, d.containerID, client.ContainerStartOptions{}); err != nil {
@@ -617,10 +626,19 @@ func (d *dockerStrategy) GetPID() int {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	info, err := cli.ContainerInspect(ctx, containerID)
-	if err != nil || info.State == nil {
+	// 引擎返回时容器可能已经换代，不把旧 PID 写入新代快照。
+	if !d.mu.TryLock() {
 		return 0
 	}
-	return info.State.Pid
+	defer d.mu.Unlock()
+	if d.closed || d.containerID != containerID {
+		return 0
+	}
+	d.snapshotPID = 0
+	if err == nil && info.State != nil && (d.state == StateRunning || d.state == StateStopping) {
+		d.snapshotPID = info.State.Pid
+	}
+	return d.snapshotPID
 }
 
 // containerOOMKilled 读取容器是否被 cgroup OOM killer 终止（归因）。

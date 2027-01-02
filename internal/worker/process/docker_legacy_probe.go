@@ -97,7 +97,7 @@ func CheckUpgradeBinding(ctx context.Context, dir string, check UpgradeEngineChe
 
 // legacyEngineUnrelated 只在本机旧引擎拒绝版本协商，且节点没有 Docker 记录时调用。
 // 新 SDK 不管理旧 API 的容器。只允许 GET 一份有界清单，不能重试写操作、跟随重定向或访问其他端点。
-func (m *Manager) legacyEngineUnrelated(ctx context.Context, engine engineClient) bool {
+func (m *Manager) legacyEngineUnrelated(ctx context.Context, engine engineClient, dirs dockerWorkDirs) bool {
 	ping, err := engine.Ping(ctx, client.PingOptions{})
 	if err != nil || !strings.HasPrefix(ping.APIVersion, "1.") {
 		return false
@@ -132,7 +132,7 @@ func (m *Manager) legacyEngineUnrelated(ctx context.Context, engine engineClient
 		return false
 	}
 	for _, c := range list {
-		if c.ID == "" || len(c.Names) == 0 || c.Mounts == nil || c.Labels == nil || dockerMountOverlap(c, m.pidDir) {
+		if c.ID == "" || len(c.Names) == 0 || c.Mounts == nil || c.Labels == nil || dirs.overlaps(c) {
 			return false
 		}
 		for _, label := range []string{containerManagedLabelKey, containerInstanceLabelKey, containerWorkerLabelKey} {

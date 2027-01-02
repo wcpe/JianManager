@@ -69,3 +69,37 @@ func TestDockerEvidenceRejectsNameReuse(t *testing.T) {
 		})
 	}
 }
+
+func TestUnknownDockerEvidenceWithIncompleteInventory(t *testing.T) {
+	for _, mode := range []string{"empty", "null", "unavailable"} {
+		t.Run(mode, func(t *testing.T) {
+			m := NewManager(t.TempDir())
+			fakePreflightDocker(t, func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case strings.HasSuffix(r.URL.Path, "/info"):
+					w.Write([]byte(`{"ID":"test-engine"}`))
+				case strings.HasSuffix(r.URL.Path, "/version"):
+					w.Write([]byte(`{"ApiVersion":"1.47"}`))
+				case strings.HasSuffix(r.URL.Path, "/containers/json"):
+					switch mode {
+					case "empty":
+						w.Write([]byte("[]"))
+					case "null":
+						w.Write([]byte("null"))
+					default:
+						http.Error(w, "unavailable", 500)
+					}
+				default:
+					http.NotFound(w, r)
+				}
+			})
+			result := m.ProbeInstanceEvidence([]string{"demo"})
+			if mode == "empty" {
+				require.Len(t, result, 1)
+				require.False(t, result[0].Running)
+			} else {
+				require.Empty(t, result)
+			}
+		})
+	}
+}

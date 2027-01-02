@@ -18,7 +18,7 @@ import (
 
 // 旧版本没有容器启动记录。清单只提示可能漏掉了哪些实例，不能证明实例已退出。
 // 即使清单丢失，也按节点标签和实际挂载查找未接管的容器。
-func (m *Manager) legacyDockerHints(known map[string]bool, legacyImport bool) error {
+func (m *Manager) legacyDockerHints(known map[string]bool, workDirs *[]string, legacyImport bool) error {
 	f, err := os.Open(filepath.Join(m.pidDir, InstanceIndexFilename))
 	if err != nil {
 		return err
@@ -33,6 +33,9 @@ func (m *Manager) legacyDockerHints(known map[string]bool, legacyImport bool) er
 		return err
 	}
 	for _, inst := range idx.Instances {
+		if workDirs != nil && inst.WorkDir != "" {
+			*workDirs = append(*workDirs, inst.WorkDir)
+		}
 		if inst.ProcessType == string(ProcessTypeDocker) && !inst.DockerNeverStarted {
 			known[inst.UUID] = true
 		}
@@ -129,7 +132,17 @@ func (m *Manager) scanDockerStop(ctx context.Context, e *StopPreflightEvidence, 
 		e.blockDocker("")
 		return entries
 	}
-	m.checkDockerStop(ctx, disk, len(entries) > 0, e, check)
+	if check == nil {
+		// 只在读锁内复制目录名。链接解析与引擎调用在锁外进行。
+		m.mu.RLock()
+		for _, inst := range m.instances {
+			if inst.WorkDir != "" {
+				disk.workDirs = append(disk.workDirs, inst.WorkDir)
+			}
+		}
+		m.mu.RUnlock()
+	}
+	m.checkDockerStop(ctx, disk, len(entries) > 0 || len(disk.workDirs) > 0, e, check)
 	return entries
 }
 
@@ -216,11 +229,16 @@ func (m *Manager) checkDockerStop(ctx context.Context, disk dockerEvidence, hasF
 			check.binding = dockerProof(newOwner, id)
 		}
 	}
+	dirs := dockerWorkDirs{}
+	dirs.add(m.pidDir)
+	for _, work := range disk.workDirs {
+		dirs.add(work)
+	}
 	list, err := dockerInventory(ctx, cli)
 	if err != nil {
 		// 该节点从未登记过 Docker，且宿主未安装或当前账户无权使用引擎。
 		if !evidence && localDockerEndpoint(host) && errdefs.IsInvalidArgument(err) {
-			if engine, ok := cli.(engineClient); ok && m.legacyEngineUnrelated(ctx, engine) {
+			if engine, ok := cli.(engineClient); ok && m.legacyEngineUnrelated(ctx, engine, dirs) {
 				return
 			}
 		}
@@ -245,7 +263,7 @@ func (m *Manager) checkDockerStop(ctx context.Context, disk dockerEvidence, hasF
 			}
 		}
 		run, recorded := runs[c.ID]
-		if !recorded && worker != owner && !dockerMountOverlap(c, m.pidDir) && !known[name] && !known[instance] {
+		if !recorded && worker != owner && !dirs.overlaps(c) && !known[name] && !known[instance] {
 			continue
 		}
 		if importing {

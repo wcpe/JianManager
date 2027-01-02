@@ -945,14 +945,16 @@ func procInWorkDir(proc ScannedProcess, workDir string) bool {
 // 活进程时，其进程属受管，交由各自生命周期操作（stop/start/kill）负责，扫描不插手。
 func (m *Manager) managedInstanceRuntime() (pids map[int]struct{}, workDirs map[string]struct{}) {
 	m.mu.RLock()
-	defer m.mu.RUnlock()
+	var containers []*dockerStrategy
 	pids = make(map[int]struct{}, len(m.instances))
 	workDirs = make(map[string]struct{}, len(m.instances))
 	for _, inst := range m.instances {
 		if inst.WorkDir != "" && mayOwnLiveProcess(inst.State) {
 			workDirs[filepath.Clean(inst.WorkDir)] = struct{}{}
 		}
-		if inst.strategy != nil {
+		if d, ok := inst.strategy.(*dockerStrategy); ok {
+			containers = append(containers, d)
+		} else if inst.strategy != nil {
 			if pid := inst.strategy.GetPID(); pid > 0 {
 				pids[pid] = struct{}{}
 			}
@@ -967,6 +969,13 @@ func (m *Manager) managedInstanceRuntime() (pids map[int]struct{}, workDirs map[
 		}
 		if peer.javaPID > 0 {
 			pids[peer.javaPID] = struct{}{}
+		}
+	}
+	m.mu.RUnlock()
+	// 实时 PID 仍参与孤儿保护，但不能在管理器锁内访问引擎。
+	for _, d := range containers {
+		if pid := d.GetPID(); pid > 0 {
+			pids[pid] = struct{}{}
 		}
 	}
 	return

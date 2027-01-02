@@ -343,6 +343,11 @@ func (s *Server) CreateInstance(ctx context.Context, req *workerpb.CreateInstanc
 // 返回 created：true=本次新登记，false=实例已存在（已刷新随启动定型的超时与 docker 配置）。
 // CreateInstance（CP 建实例/启动前幂等重注册）与 ResyncInstances（重连重推）共用此逻辑。
 func (s *Server) registerInstanceFromProto(req *workerpb.CreateInstanceRequest) (created bool, err error) {
+	done, err := s.manager.BeginRegistration(req.InstanceUuid)
+	if err != nil {
+		return false, err
+	}
+	defer done()
 	workDir := req.WorkDir
 	if s.root != nil && workDir != "" {
 		workDir = s.root.Abs(workDir)
@@ -371,7 +376,7 @@ func (s *Server) registerInstanceFromProto(req *workerpb.CreateInstanceRequest) 
 		// 实例已存在（CP 在每次启动前幂等重注册，或重连重推命中已恢复的 RUNNING 实例）：
 		// 刷新随启动定型的优雅停止超时与 docker 配置，使设置/镜像/端口变更对下一次启动生效
 		// 该错误对幂等路径是良性的（按已注册处理）。
-		if strings.Contains(cerr.Error(), "已存在") {
+		if errors.Is(cerr, process.ErrInstanceExists) {
 			s.manager.SetGracefulStopTimeout(req.InstanceUuid, int(req.GracefulStopTimeoutSeconds))
 			// 补口：同步刷新探针端口。导入/历史实例起初 probe_port=0，CP 在部署探针前
 			// 补分配端口并重注册本 RPC——不及时刷新的话，心跳采集器仍按旧值 0 过滤，

@@ -58,6 +58,9 @@ func (m *Manager) dockerBinding(ctx context.Context, cli dockerAPI, confirmedID 
 
 func verifiedDockerID(ctx context.Context, cli dockerAPI, confirmedID string) (string, error) {
 	id, err := cli.DockerDaemon(ctx)
+	if err != nil && missingLocalDocker(err) {
+		return "", errNoLocalDocker
+	}
 	if err != nil || strings.TrimSpace(id) == "" {
 		return "", errors.New("无法读取 Docker 守护进程身份，请检查引擎和访问权限")
 	}
@@ -115,7 +118,7 @@ func (m *Manager) checkUnboundIndex() error {
 		return nil
 	}
 	known := make(map[string]bool)
-	if err := m.legacyDockerHints(known, false); err != nil {
+	if err := m.legacyDockerHints(known, nil, false); err != nil {
 		return errDockerBinding
 	}
 	if len(known) > 0 {
@@ -128,6 +131,7 @@ func (m *Manager) checkUnboundIndex() error {
 type dockerEvidence struct {
 	owner, saved string
 	known        map[string]bool
+	workDirs     []string
 	runs         map[string]dockerRun
 }
 
@@ -153,7 +157,7 @@ func (m *Manager) dockerEvidence(entries []os.DirEntry, legacyImport bool) (dock
 			}
 			e.runs[run.Container] = run
 		case entry.Name() == InstanceIndexFilename:
-			if !entry.Type().IsRegular() || m.legacyDockerHints(e.known, legacyImport) != nil {
+			if !entry.Type().IsRegular() || m.legacyDockerHints(e.known, &e.workDirs, legacyImport) != nil {
 				return e, errors.New("无法核对节点 Docker 实例清单")
 			}
 		}

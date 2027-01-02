@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	ct "github.com/moby/moby/api/types/container"
 	"github.com/stretchr/testify/require"
 )
 
@@ -68,4 +69,59 @@ func TestDockerFirstFailureSnapshotTiming(t *testing.T) {
 			require.NoError(t, attempt.Close())
 		})
 	}
+}
+
+type cancelBeforeStartClient struct {
+	*fakeDockerClient
+	record string
+	cancel context.CancelFunc
+}
+
+func (c *cancelBeforeStartClient) DockerDaemon(ctx context.Context) (string, error) {
+	if _, err := os.Stat(c.record); err == nil {
+		c.cancel()
+	}
+	return c.fakeDockerClient.DockerDaemon(ctx)
+}
+
+func TestDockerCancelAfterRecordingBeforeStart(t *testing.T) {
+	m, d, _ := prepareReceiptDocker(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	cli := &cancelBeforeStartClient{newFakeDockerClient(), filepath.Join(m.pidDir, dockerRunName("fakecontainerid0001")), cancel}
+	d.newClient = func() (dockerAPI, error) { return cli, nil }
+	err := m.StartContext(ctx, d.spec.UUID)
+	require.ErrorIs(t, err, context.Canceled)
+	require.NoFileExists(t, cli.record)
+	require.Equal(t, StateStopped, m.instances[d.spec.UUID].State)
+}
+
+type snapshotInspectClient struct {
+	*fakeDockerClient
+	calls int
+}
+
+func (c *snapshotInspectClient) ContainerInspect(ctx context.Context, id string) (ct.InspectResponse, error) {
+	c.calls++
+	return c.fakeDockerClient.ContainerInspect(ctx, id)
+}
+
+func TestDockerSnapshotPID(t *testing.T) {
+	m, d, _ := prepareReceiptDocker(t)
+	cli := &snapshotInspectClient{fakeDockerClient: newFakeDockerClient()}
+	d.cli = cli
+	d.containerID = "sample"
+	d.state = StateRunning
+	m.instances[d.spec.UUID].State = StateRunning
+	states := m.GetAllInstanceStates()
+	require.Equal(t, 4242, states[0].PID)
+	before := cli.calls
+	dir := t.TempDir()
+	require.NoError(t, m.WriteInstanceIndex(dir))
+	require.Equal(t, before, cli.calls, "写清单不得在管理器读锁内访问引擎")
+	raw, err := os.ReadFile(filepath.Join(dir, InstanceIndexFilename))
+	require.NoError(t, err)
+	index, err := DecodeInstanceIndex(raw, false)
+	require.NoError(t, err)
+	require.Equal(t, 4242, index.Instances[0].PID)
 }

@@ -2,12 +2,22 @@ package process
 
 import (
 	"context"
+	"errors"
+	"os"
 	"strings"
 	"time"
 
 	"github.com/containerd/errdefs"
 	ct "github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/client"
 )
+
+var errNoLocalDocker = errors.New("本机没有可连接的 Docker 引擎")
+
+func missingLocalDocker(err error) bool {
+	host := os.Getenv(client.EnvOverrideHost)
+	return (host == "" || host == client.DefaultDockerHost || strings.HasPrefix(host, "unix://") || strings.HasPrefix(host, "npipe://")) && (client.IsErrConnectionFailed(err) || errors.Is(err, os.ErrNotExist))
+}
 
 // 本批证据先按实例聚合，名称只用于发现冲突。完整 ID 或同节点受管标签才能证明归属。
 type dockerObservation struct {
@@ -73,7 +83,7 @@ func (m *Manager) resolveDockerEvidence(parent context.Context, out []InstanceEv
 	}
 	if err != nil {
 		// 从未使用 Docker 且没有实例登记或 PID 记录时，保留旧的空实例应答。
-		if !disk.present() && ctx.Err() == nil {
+		if !disk.present() && ctx.Err() == nil && errors.Is(err, errNoLocalDocker) {
 			for _, i := range pending {
 				if out[i].Detail == "" {
 					out[i].inconclusive = false

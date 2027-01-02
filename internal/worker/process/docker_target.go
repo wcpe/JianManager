@@ -14,21 +14,57 @@ import (
 	"github.com/moby/moby/client"
 )
 
-// 工作目录可能只挂载了子目录，或者上级目录整体挂载到了容器中。
-// 此处宁可保留一个无法辨认的容器，也不能把正在使用的目录判为空闲。
-func dockerMountOverlap(c ct.Summary, work string) bool {
-	if !filepath.IsAbs(work) {
-		return false
+// 路径可能尚未完整创建。解析最长的现有父目录，仍保留原路径用于比较。
+func resolvedMountPath(path string) string {
+	var suffix string
+	for {
+		physical, err := filepath.EvalSymlinks(path)
+		if err == nil {
+			return filepath.Join(physical, suffix)
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return ""
+		}
+		parent, name := filepath.Split(path)
+		parent = filepath.Clean(parent)
+		if parent == path || name == "" {
+			return ""
+		}
+		suffix = filepath.Join(name, suffix)
+		path = parent
 	}
+}
+
+// 每次清单核验只解析一次工作目录和目录别名。宿主挂载源本身、父目录及子目录都可能占用存档。
+type dockerWorkDirs map[string]bool
+
+func (dirs dockerWorkDirs) add(work string) {
+	if !filepath.IsAbs(work) || dirs[work] {
+		return
+	}
+	dirs[work] = true
+	if resolved := resolvedMountPath(work); resolved != "" {
+		dirs[resolved] = true
+	}
+}
+
+func (dirs dockerWorkDirs) overlaps(c ct.Summary) bool {
 	for _, point := range c.Mounts {
 		if point.Type != mount.TypeBind || !filepath.IsAbs(point.Source) {
 			continue
 		}
-		if rel, err := filepath.Rel(work, point.Source); err == nil && filepath.IsLocal(rel) {
-			return true
-		}
-		if rel, err := filepath.Rel(point.Source, work); err == nil && filepath.IsLocal(rel) {
-			return true
+		for _, src := range []string{point.Source, resolvedMountPath(point.Source)} {
+			if src == "" {
+				continue
+			}
+			for work := range dirs {
+				if rel, err := filepath.Rel(work, src); err == nil && filepath.IsLocal(rel) {
+					return true
+				}
+				if rel, err := filepath.Rel(src, work); err == nil && filepath.IsLocal(rel) {
+					return true
+				}
+			}
 		}
 	}
 	return false
@@ -50,6 +86,8 @@ func (m *Manager) checkDockerTarget(ctx context.Context, cli dockerAPI, uuid, wo
 	if err != nil {
 		return err
 	}
+	dirs := dockerWorkDirs{}
+	dirs.add(work)
 	runs := make(map[string]dockerRun)
 	for key, run := range disk.runs {
 		if run.Instance == uuid {
@@ -59,7 +97,7 @@ func (m *Manager) checkDockerTarget(ctx context.Context, cli dockerAPI, uuid, wo
 	for _, c := range list {
 		_, recorded := runs[c.ID]
 		named := dockerTargetName(c, uuid)
-		if !recorded && !named && c.Labels[containerInstanceLabelKey] != uuid && !dockerMountOverlap(c, work) {
+		if !recorded && !named && c.Labels[containerInstanceLabelKey] != uuid && !dirs.overlaps(c) {
 			continue
 		}
 		owner := c.Labels[containerWorkerLabelKey]
@@ -118,6 +156,8 @@ func (m *Manager) VerifyDockerWorkDir(ctx context.Context, uuid, work string) er
 	}
 	defer cli.Close()
 	if !disk.present() {
+		dirs := dockerWorkDirs{}
+		dirs.add(work)
 		// 从未使用 Docker 的本机允许没有引擎，若可连接仍检查实际挂载和遗留标签。
 		list, err := dockerInventory(ctx, cli)
 		if err != nil {
@@ -125,14 +165,14 @@ func (m *Manager) VerifyDockerWorkDir(ctx context.Context, uuid, work string) er
 				if client.IsErrConnectionFailed(err) || errors.Is(err, os.ErrNotExist) {
 					return nil
 				}
-				if engine, ok := cli.(engineClient); ok && errdefs.IsInvalidArgument(err) && m.legacyEngineUnrelated(ctx, engine) {
+				if engine, ok := cli.(engineClient); ok && errdefs.IsInvalidArgument(err) && m.legacyEngineUnrelated(ctx, engine, dirs) {
 					return nil
 				}
 			}
 			return err
 		}
 		for _, c := range list {
-			if dockerTargetName(c, uuid) || c.Labels[containerInstanceLabelKey] == uuid || dockerMountOverlap(c, work) {
+			if dockerTargetName(c, uuid) || c.Labels[containerInstanceLabelKey] == uuid || dirs.overlaps(c) {
 				return errDockerUnbound
 			}
 		}

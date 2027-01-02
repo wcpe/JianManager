@@ -87,3 +87,59 @@ func TestRemovePreservesRegistrationOnRefusal(t *testing.T) {
 		})
 	}
 }
+
+func TestRegisterDuringRemoveDoesNotRecreateDirectory(t *testing.T) {
+	srv, root, work := newRemoveTestServer(t)
+	const id = "22222222-2222-2222-2222-222222222222"
+	srv.manager = process.NewManager(root.ServersDir())
+	engine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/_ping" {
+			w.Header().Set("API-Version", "1.47")
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, "/containers/json") {
+			_, _ = w.Write([]byte("[]"))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer engine.Close()
+	t.Setenv("DOCKER_HOST", "tcp://"+engine.Listener.Addr().String())
+	for _, key := range []string{"DOCKER_API_VERSION", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH"} {
+		t.Setenv(key, "")
+	}
+	req := &workerpb.CreateInstanceRequest{InstanceUuid: id, WorkDir: "var/servers/" + filepath.Base(work)}
+	err := srv.manager.RemoveForDelete(t.Context(), id, work, func(dir string) error {
+		require.NoError(t, os.RemoveAll(dir))
+		resp, err := srv.CreateInstance(t.Context(), req)
+		require.NoError(t, err)
+		require.False(t, resp.Success)
+		require.NoDirExists(t, dir)
+		return nil
+	})
+	require.NoError(t, err)
+	for range 2 {
+		resp, err := srv.CreateInstance(t.Context(), req)
+		require.NoError(t, err)
+		require.True(t, resp.Success)
+	}
+	require.DirExists(t, work)
+}
+
+// 多次幂等登记可以重叠。最后一个登记释放前，删除不得撤销任何一方正在设置的内容。
+func TestRemoveWhileRegistrationsInFlight(t *testing.T) {
+	srv, _, work := newRemoveTestServer(t)
+	const id = "22222222-2222-2222-2222-222222222222"
+	registerRemoveInstance(t, srv, id, work)
+	a, err := srv.manager.BeginRegistration(id)
+	require.NoError(t, err)
+	b, err := srv.manager.BeginRegistration(id)
+	require.NoError(t, err)
+	a()
+	a()
+	require.Error(t, srv.manager.RemoveForDelete(t.Context(), id, work, nil))
+	_, exists := srv.manager.GetInstance(id)
+	require.True(t, exists)
+	b()
+	require.NoError(t, srv.manager.RemoveForDelete(t.Context(), id, work, nil))
+}

@@ -118,6 +118,10 @@ func (m *Manager) CheckWorldBackupStopped(ctx context.Context, uuid string) erro
 			return ErrWorldBackupNotStopped
 		}
 	}
+	// 普通进程已停也不能排除有人把存档挂载到手工启动的容器。
+	if err := m.VerifyDockerWorkDir(ctx, uuid, dir); err != nil {
+		return ErrWorldBackupNotStopped
+	}
 	// 现场复查仅取进程目录和运行时名称，不读取参数和环境，也不依赖上轮漂移扫描。
 	inspect := m.inspectBackupDir
 	if inspect == nil {
