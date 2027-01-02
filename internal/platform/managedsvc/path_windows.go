@@ -179,3 +179,50 @@ func botPathChecker() func(string, os.FileInfo, bool) bool {
 		return ok && attrs.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT == 0 && (!high || reject(path, ancestor) == "")
 	}
 }
+
+// PrivateInput also rejects read access by untrusted principals. POSIX mode
+// bits cannot establish confidentiality on Windows.
+func PrivateInput(path string, info os.FileInfo) bool {
+	if !info.Mode().IsRegular() {
+		return false
+	}
+	attr, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return false
+	}
+	flags, err := windows.GetFileAttributes(attr)
+	if err != nil || flags&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+		return false
+	}
+	sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
+	if err != nil {
+		return false
+	}
+	trust := currentSCMTrust()
+	user, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		return false
+	}
+	allowed := func(sid *windows.SID) bool { return sid != nil && (sid.Equals(user.User.Sid) || trust.trusted(sid)) }
+	owner, _, err := sd.Owner()
+	if err != nil || !allowed(owner) {
+		return false
+	}
+	acl, _, err := sd.DACL()
+	if err != nil || acl == nil || acl.AceCount == 0 {
+		return false
+	}
+	for i := uint32(0); i < uint32(acl.AceCount); i++ {
+		var ace *windows.ACCESS_ALLOWED_ACE
+		if windows.GetAce(acl, i, &ace) != nil || ace == nil {
+			return false
+		}
+		if ace.Header.AceType == windows.ACCESS_DENIED_ACE_TYPE {
+			continue
+		}
+		if ace.Header.AceType != windows.ACCESS_ALLOWED_ACE_TYPE || !allowed((*windows.SID)(unsafe.Pointer(&ace.SidStart))) {
+			return false
+		}
+	}
+	return true
+}

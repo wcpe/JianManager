@@ -49,11 +49,11 @@ func (m *Manager) Policy() DataPolicy {
 	if m == nil {
 		return DataPolicy{}
 	}
-	v := m.live.Load()
-	if v == nil || v.active == nil {
+	v := m.activeRoute()
+	if v == nil {
 		return DataPolicy{}
 	}
-	return v.active.profile.Policy.clone()
+	return v.profile.Policy.clone()
 }
 
 func (p DataPolicy) clone() DataPolicy {

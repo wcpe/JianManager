@@ -180,3 +180,14 @@ func (m *localMirror) read(ctx context.Context, source model.GitOpsSource, endpo
 	}
 	return nil
 }
+
+// SetupMirror exposes only the configured logical repository and verified local head.
+func (s *Service) SetupMirror(ctx context.Context) (string, string, error) {
+	if !s.Mirror() {
+		return "", "", ErrForbidden
+	}
+	m := s.github.mirror
+	owner, repo, _ := strings.Cut(m.repo, "/")
+	rev, _, err := m.head(ctx, model.GitOpsBinding{Owner: owner, Repo: repo, Branch: "main"})
+	return m.repo, rev.commit, err
+}

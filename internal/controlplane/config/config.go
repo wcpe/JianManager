@@ -54,7 +54,16 @@ func ValidLogLevel(level string) bool {
 }
 
 // Config 是 Control Plane 的完整配置。
+type FirstRunConfig struct {
+	Worker     string `mapstructure:"worker"`
+	Networks   string `mapstructure:"networks"`
+	Alias      string `mapstructure:"alias"`
+	Device     string `mapstructure:"device"`
+	MirrorDir  string `mapstructure:"mirror_dir"`
+	MirrorRepo string `mapstructure:"mirror_repo"`
+}
 type Config struct {
+	FirstRun    FirstRunConfig    `mapstructure:"first_run"`
 	Server      ServerConfig      `mapstructure:"server"`
 	GRPC        GRPCConfig        `mapstructure:"grpc"`
 	Database    DatabaseConfig    `mapstructure:"database"`

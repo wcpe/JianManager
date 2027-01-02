@@ -25,7 +25,7 @@ const auditBodyCaptureMaxBytes = 8 << 20 // 8 MiB
 func Audit(cfg AuditConfig) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		// 配置源路由单独记录固定字段。在输入校验前禁止捕获任何原始绑定数据。
-		if strings.HasPrefix(c.FullPath(), "/api/v1/gitops/") {
+		if strings.HasPrefix(c.FullPath(), "/api/v1/gitops/") || c.FullPath() == "/api/v1/setup/pull" {
 			c.Next()
 			return
 		}
