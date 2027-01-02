@@ -2,6 +2,7 @@ package metrics
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -66,6 +67,11 @@ var queryPlayerMarker = []byte("\x01player_\x00\x00")
 // QueryServer 面向 query.port 做一次 Query Full Stat 探测并解析结果。
 // UDP 无响应/超时/协议不符 → 返回 error，调用方据此降级（不 panic、不阻塞其它来源）。
 func QueryServer(host string, port int, timeout time.Duration) (*QuerySnapshot, error) {
+	return QueryServerContext(context.Background(), host, port, timeout)
+}
+
+// QueryServerContext 在压测取消时中断 UDP 等待，两种回环地址共用剩余预算。
+func QueryServerContext(ctx context.Context, host string, port int, timeout time.Duration) (*QuerySnapshot, error) {
 	if port <= 0 {
 		return nil, fmt.Errorf("Query 端口未配置")
 	}
@@ -74,31 +80,39 @@ func QueryServer(host string, port int, timeout time.Duration) (*QuerySnapshot, 
 	}
 	start := time.Now()
 	deadline := start.Add(timeout)
+	if end, ok := ctx.Deadline(); ok && end.Before(deadline) {
+		deadline = end
+		timeout = end.Sub(start)
+	}
 	if strings.EqualFold(strings.TrimSuffix(host, "."), "localhost") {
 		// UDP Dial 成功并不说明对端在监听，localhost 只取第一个解析地址会漏掉
 		// 单栈监听的服务端。握手分用一次预算，收到有效响应后可用余下时间读完整名单。
-		snapshot, err := queryAddress("127.0.0.1", port, start.Add(timeout/2), deadline)
+		snapshot, err := queryAddress(ctx, "127.0.0.1", port, start.Add(timeout/2), deadline)
 		var networkError net.Error
 		if err == nil || !errors.As(err, &networkError) || !time.Now().Before(deadline) {
 			return snapshot, err
 		}
-		snapshot, fallbackErr := queryAddress("::1", port, deadline, deadline)
+		snapshot, fallbackErr := queryAddress(ctx, "::1", port, deadline, deadline)
 		if fallbackErr != nil {
 			return nil, errors.Join(err, fallbackErr)
 		}
 		return snapshot, nil
 	}
-	return queryAddress(host, port, deadline, deadline)
+	return queryAddress(ctx, host, port, deadline, deadline)
 }
 
-func queryAddress(host string, port int, handshakeDeadline, deadline time.Time) (*QuerySnapshot, error) {
+func queryAddress(ctx context.Context, host string, port int, handshakeDeadline, deadline time.Time) (*QuerySnapshot, error) {
 	addr := net.JoinHostPort(host, strconv.Itoa(port))
 	dialer := net.Dialer{Deadline: handshakeDeadline}
-	conn, err := dialer.Dial("udp", addr)
+	conn, err := dialer.DialContext(ctx, "udp", addr)
 	if err != nil {
 		return nil, fmt.Errorf("Query 连接 %s 失败: %w", addr, err)
 	}
 	defer conn.Close()
+	if ctx.Done() != nil {
+		stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+		defer stop()
+	}
 	_ = conn.SetDeadline(handshakeDeadline)
 
 	// 1) 握手取 challenge token（响应为 type(0x09) + sessionID(4) + ASCII 十进制 token + NUL）。

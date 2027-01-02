@@ -90,6 +90,7 @@ type InstanceTelemetry struct {
 
 	// 可用性位（false = 不可用/缺测；前端据此渲染「不可用」而非伪值）。
 	PlayersOnlineAvailable bool
+	DirectOnlinePlayers    *int32 // 实时直探值独立保留，默认仍使用探针优先口径。
 	PlayersMaxAvailable    bool
 	MotdAvailable          bool
 	VersionAvailable       bool
@@ -170,6 +171,9 @@ func orchestrateAt(probe *ProbeSnapshot, slp *SLPSnapshot, query *QuerySnapshot,
 	if slp != nil {
 		t.SLPAvailable = true
 		t.Sources |= SourceSLP
+		if slp.PlayersOnline >= 0 {
+			t.DirectOnlinePlayers = new(slp.PlayersOnline)
+		}
 		if !t.PlayersOnlineAvailable && slp.PlayersOnline >= 0 {
 			t.PlayersOnline = slp.PlayersOnline
 			t.PlayersOnlineAvailable = true
@@ -208,6 +212,9 @@ func orchestrateAt(probe *ProbeSnapshot, slp *SLPSnapshot, query *QuerySnapshot,
 			t.PlayerNamesPartial = false
 		}
 		// 在线人数：仅在 numplayers 真的存在且可解析时才认（不伪造 0）。
+		if t.DirectOnlinePlayers == nil && query.PlayersOnlineAvailable && query.PlayersOnline >= 0 {
+			t.DirectOnlinePlayers = new(query.PlayersOnline)
+		}
 		if !t.PlayersOnlineAvailable && query.PlayersOnlineAvailable {
 			t.PlayersOnline = query.PlayersOnline
 			t.PlayersOnlineAvailable = true

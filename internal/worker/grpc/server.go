@@ -740,6 +740,7 @@ func (s *Server) GetInstanceMetrics(ctx context.Context, req *workerpb.GetInstan
 	}
 
 	// 基础信息（探针 / SLP / Query）：显式可用性位，缺测即「不可用」，不留 -1/-- 伪值。
+	resp.DirectOnlinePlayers = tel.DirectOnlinePlayers
 	resp.PlayersAvailable = tel.PlayersOnlineAvailable
 	if tel.PlayersOnlineAvailable {
 		resp.OnlinePlayers = tel.PlayersOnline

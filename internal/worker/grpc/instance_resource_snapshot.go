@@ -9,6 +9,7 @@ import (
 
 	psproc "github.com/shirou/gopsutil/v4/process"
 
+	"github.com/wcpe/JianManager/internal/worker/metrics"
 	"github.com/wcpe/JianManager/internal/worker/process"
 	"github.com/wcpe/JianManager/proto/workerpb"
 )
@@ -33,11 +34,26 @@ func (s *Server) GetInstanceResourceSnapshot(ctx context.Context, req *workerpb.
 		return nil, instanceNotFound(req.InstanceUuid)
 	}
 	if state != process.StateRunning {
-		return unavailableInstanceResourceSnapshot("实例未运行"), nil
+		resp := unavailableInstanceResourceSnapshot("实例未运行")
+		resp.ProxyPlayersSupported = req.IncludeProxyPlayers
+		return resp, nil
 	}
+	var proxy process.ConfigSampleState
+	if req.IncludeProxyPlayers {
+		proxy, _ = s.manager.ConfigSampleSnapshot(req.InstanceUuid)
+	}
+	resp := s.sampleProcessResource(ctx, req)
+	resp.ProxyPlayersSupported = req.IncludeProxyPlayers
+	if req.IncludeProxyPlayers && proxy.State == process.StateRunning {
+		s.addProxyPlayers(ctx, req.InstanceUuid, proxy, resp)
+	}
+	return resp, nil
+}
+
+func (s *Server) sampleProcessResource(ctx context.Context, req *workerpb.GetInstanceResourceSnapshotRequest) *workerpb.GetInstanceResourceSnapshotResponse {
 	pid := s.manager.GetInstancePID(req.InstanceUuid)
 	if pid <= 0 {
-		return unavailableInstanceResourceSnapshot("实例根进程不存在"), nil
+		return unavailableInstanceResourceSnapshot("实例根进程不存在")
 	}
 	snapshotCtx, workDirCtx, cancel := resourceSnapshotContexts(ctx)
 	defer cancel()
@@ -48,7 +64,48 @@ func (s *Server) GetInstanceResourceSnapshot(ctx context.Context, req *workerpb.
 	if !req.OmitWorkDir {
 		disk = func(_ context.Context) (int64, bool) { return s.instanceWorkDirBytes(workDirCtx, req.InstanceUuid) }
 	}
-	return snapshotInstanceProcessTree(snapshotCtx, int32(pid), disk), nil
+	return snapshotInstanceProcessTree(snapshotCtx, int32(pid), disk)
+}
+
+// 压测按登记端口读取代理公布的人数，不把后端人数或旧心跳当成本次读数。
+// 网络等待在管理器锁外。采集期间目标被重启或改端口时丢弃读数。
+func (s *Server) addProxyPlayers(ctx context.Context, id string, target process.ConfigSampleState, resp *workerpb.GetInstanceResourceSnapshotResponse) {
+	if ctx.Err() != nil {
+		return
+	}
+	slpTimeout, queryTimeout := metrics.DirectProbeTimeouts()
+	// 高负载下代理可能在 150 毫秒后才返回状态。拨号、状态读取和 Query 共用一秒，
+	// 不延长用户配置的协议超时，也不重试 TCP 连接占用代理节流名额。
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	deadline, _ := ctx.Deadline()
+	var count int32
+	available := false
+	if left := time.Until(deadline); target.ServerPort > 0 && target.ServerPort <= 65535 && left >= 2*time.Millisecond {
+		if target.QueryPort > 0 && slpTimeout > left*3/4 {
+			slpTimeout = left * 3 / 4
+		}
+		if snap, err := metrics.PingSLPContext(ctx, "localhost", target.ServerPort, slpTimeout); err == nil && snap.PlayersOnline >= 0 {
+			count, available = snap.PlayersOnline, true
+		}
+	}
+	if left := time.Until(deadline); !available && target.QueryPort > 0 && target.QueryPort <= 65535 && ctx.Err() == nil && left >= time.Millisecond {
+		if queryTimeout > left {
+			queryTimeout = left
+		}
+		if snap, err := metrics.QueryServerContext(ctx, "localhost", target.QueryPort, queryTimeout); err == nil && snap.PlayersOnlineAvailable && snap.PlayersOnline >= 0 {
+			count, available = snap.PlayersOnline, true
+		}
+	}
+	if !available || ctx.Err() != nil || time.Now().After(deadline) {
+		return
+	}
+	current, ok := s.manager.ConfigSampleSnapshot(id)
+	if !ok || current != target {
+		return
+	}
+	resp.OnlinePlayers = &count
+	resp.OnlinePlayersObservedAtUnixMs = time.Now().UnixMilli()
 }
 
 // resourceSnapshotContexts 派生进程快照与磁盘统计两个**互不截断**的 ctx（N-5）。
