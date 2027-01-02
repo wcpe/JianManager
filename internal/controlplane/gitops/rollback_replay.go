@@ -288,7 +288,7 @@ func (s *RollbackService) Execute(ctx context.Context, actor, id uint, allowed f
 			return nil, ErrForbidden
 		}
 	}
-	if order.ApprovalState != model.RollbackApprovalApproved || order.ApprovedBy == 0 || order.ApprovedBy == order.CreatedBy || order.ReplayManifestID == 0 {
+	if order.ApprovalState != model.RollbackApprovalApproved || order.ApprovedBy == 0 || (order.ApprovedBy == order.CreatedBy && ((order.Environment != "test" && order.Environment != "dev") || !rollbackAuthorized(ctx, order.CreatedBy, order.ApprovedBy, ids))) || order.ReplayManifestID == 0 {
 		return nil, ErrRollbackConflict
 	}
 	if order.FailureCode == "RECEIPT_UNCONFIRMED" || order.FailureCode == "DELIVERY_INTERRUPTED" {

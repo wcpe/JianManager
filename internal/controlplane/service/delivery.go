@@ -17,6 +17,7 @@ import (
 
 	"github.com/wcpe/JianManager/internal/controlplane/gitops"
 	"github.com/wcpe/JianManager/internal/controlplane/model"
+	"github.com/wcpe/JianManager/internal/platform/gitopsconfig"
 	"github.com/wcpe/JianManager/internal/platform/pluginconfig"
 )
 
@@ -466,7 +467,7 @@ func (s *DeliveryService) validateDeliveryTicket(b *model.DeliveryBatch, actor u
 	case claimed != nil || b.State == model.DeliveryBatchApproved || b.State == model.DeliveryBatchApplying ||
 		b.State == model.DeliveryBatchPaused || b.State == model.DeliveryBatchPreparing:
 		if ticket.Status != model.ApprovalStatusExecuting || ticket.DecidedByUserID == nil || ticket.DecidedAt == nil ||
-			*ticket.DecidedByUserID == 0 || *ticket.DecidedByUserID == b.CreatedBy {
+			*ticket.DecidedByUserID == 0 {
 			return ErrDeliveryApprovalStale
 		}
 		actor = *ticket.DecidedByUserID
@@ -479,7 +480,10 @@ func (s *DeliveryService) validateDeliveryTicket(b *model.DeliveryBatch, actor u
 	case b.State == model.DeliveryBatchPending:
 		return ErrDeliveryApprovalStale
 	}
-	if actor != 0 && s.deliveryAuthorizer != nil && !s.deliveryAuthorizer(b.CreatedBy, actor, ids) {
+	if actor == b.CreatedBy && actor != 0 && (!s.canReviewOwn(actor, ids) || s.deliveryAuthorizer == nil) {
+		return ErrApprovalSelfDecision
+	}
+	if actor != 0 && (s.deliveryAuthorizer == nil || !s.deliveryAuthorizer(b.CreatedBy, actor, ids)) {
 		return ErrDeliveryApprovalRequired
 	}
 	if actor != 0 {
@@ -499,6 +503,7 @@ func (s *DeliveryService) RegisterApproval(exec *ApprovalExecutor, authorized fu
 	s.deliveryAuthorizer = authorized
 	if s.approvals != nil {
 		s.approvals.reconcileDelivery = s.ReconcileDeliveryTickets
+		s.approvals.reviewDelivery = s.mayReviewTicket
 	}
 	if exec == nil {
 		return
@@ -520,13 +525,35 @@ func (s *DeliveryService) RegisterApproval(exec *ApprovalExecutor, authorized fu
 }
 
 func (s *DeliveryService) List(state, manifestID string, page, pageSize int) ([]model.DeliveryBatch, int64, error) {
+	return s.ListVisible(state, manifestID, page, pageSize, nil, false)
+}
+
+// 完整目标集必须都可见，先过滤再统计，不能从总数推断其它实例的交付。
+func (s *DeliveryService) visibleBatches(ids []uint, restricted bool) *gorm.DB {
+	q := s.db.Model(&model.DeliveryBatch{})
+	if !restricted {
+		return q
+	}
+	if len(ids) == 0 {
+		return q.Where("1=0")
+	}
+	return q.Where("EXISTS (SELECT 1 FROM delivery_targets t WHERE t.batch_id=delivery_batches.id)").
+		Where("NOT EXISTS (SELECT 1 FROM delivery_targets t WHERE t.batch_id=delivery_batches.id AND (t.target_id IS NULL OR t.target_id NOT IN ?))", ids)
+}
+
+func (s *DeliveryService) BatchVisible(id uint, ids []uint, restricted bool) bool {
+	var n int64
+	return s.visibleBatches(ids, restricted).Where("id=?", id).Count(&n).Error == nil && n == 1
+}
+
+func (s *DeliveryService) ListVisible(state, manifestID string, page, pageSize int, ids []uint, restricted bool) ([]model.DeliveryBatch, int64, error) {
 	if page < 1 {
 		page = 1
 	}
 	if pageSize < 1 || pageSize > 100 {
 		pageSize = 20
 	}
-	q := s.db.Model(&model.DeliveryBatch{})
+	q := s.visibleBatches(ids, restricted)
 	if strings.TrimSpace(state) != "" {
 		q = q.Where("state = ?", strings.TrimSpace(state))
 	}
@@ -683,8 +710,11 @@ func (s *DeliveryService) Approve(id uint, revision uint64, comment string, acto
 		return nil, ErrDeliveryApprovalRequired
 	}
 	err = s.db.Transaction(func(tx *gorm.DB) error {
-		center := &ApprovalService{db: tx, now: s.approvals.now}
-		ticket, err := center.Decide(context.Background(), DecideApprovalParams{TicketID: *batch.ApprovalID, ActorUserID: actor, Approve: true, Note: comment})
+		// 直达入口已在事务前校验当前身份，事务中只接受同一张冻结票。
+		center := &ApprovalService{db: tx, now: s.approvals.now, reviewDelivery: func(t *model.ApprovalTicket, uid uint) bool {
+			return uid == actor && t.ApplicantUserID == batch.CreatedBy && t.ApplicantKind == model.ApprovalApplicantHuman && t.ID == *batch.ApprovalID && t.TargetID == fmt.Sprint(batch.ID) && t.TargetType == "delivery_batch"
+		}}
+		ticket, err := center.Decide(context.Background(), DecideApprovalParams{TicketID: *batch.ApprovalID, ActorUserID: actor, ActorCanSelfDecide: actor == batch.CreatedBy, Approve: true, Note: comment})
 		if err != nil {
 			return err
 		}
@@ -704,7 +734,7 @@ func (s *DeliveryService) Approve(id uint, revision uint64, comment string, acto
 		return nil, err
 	}
 	batch.State = model.DeliveryBatchApproved
-	s.event(id, nil, "delivery.approved", map[string]any{"revision": revision, "comment": comment}, actor)
+	s.event(id, nil, "delivery.approved", map[string]any{"revision": revision, "comment": comment, "selfReview": actor == batch.CreatedBy}, actor)
 	return batch, nil
 }
 
@@ -794,6 +824,9 @@ func (s *DeliveryService) executeDelivery(ctx context.Context, id uint, claimed 
 				return err
 			}
 			for k := range locked {
+				if batch.JarLockID != "" && opHold(tx, locked[k].ID) {
+					return ErrDeskBlocked
+				}
 				if s.deployment.protects(&locked[k]) {
 					return ErrProductionConfirmation
 				}
@@ -860,7 +893,7 @@ func (s *DeliveryService) executeDelivery(ctx context.Context, id uint, claimed 
 		defer func() { _ = s.rollbackObserver(context.Background(), id) }()
 	}
 	if claimed != nil {
-		s.event(id, nil, "delivery.approved", map[string]any{"ticketId": claimed.ID}, *claimed.DecidedByUserID)
+		s.event(id, nil, "delivery.approved", map[string]any{"ticketId": claimed.ID, "selfReview": *claimed.DecidedByUserID == batch.CreatedBy}, *claimed.DecidedByUserID)
 	}
 	batch.State = model.DeliveryBatchPreparing
 	err = s.applyDelivery(ctx, batch)
@@ -968,7 +1001,17 @@ func (s *DeliveryService) applyDelivery(ctx context.Context, batch *model.Delive
 		_ = s.db.Model(&model.DeliveryBatch{}).Where("id = ?", id).Update("state", batch.State).Error
 		applyFailed := false
 		writes := make(map[string][]byte)
-		var delta *velocityChange
+		var delta *configChange
+		var origin model.Instance
+		if len(items) > 0 && (items[0].Path == "server.properties" || gitopsconfig.BackendCompanion(items[0].Path)) {
+			if err := s.db.First(&origin, target.TargetID).Error; err != nil {
+				origin = model.Instance{}
+			}
+		}
+		companionSemantics := map[string]string{}
+		companionSums := map[string]string{}
+		backendEligible := true
+		changePath := ""
 		s.markStep(target.ID, "apply", model.DeliveryStepRunning, "", "", "")
 		for _, item := range items {
 			body, err := s.resolve(ctx, batch.ManifestID, target.TargetID, item.Path)
@@ -980,6 +1023,7 @@ func (s *DeliveryService) applyDelivery(ctx context.Context, batch *model.Delive
 			}
 			// 已是期望版本则只做读回，避免重复改写运行文件。
 			if !exists[item.Path] {
+				backendEligible = false
 				writes[item.Path] = body
 				continue
 			}
@@ -990,10 +1034,26 @@ func (s *DeliveryService) applyDelivery(ctx context.Context, batch *model.Delive
 				applyFailed = true
 				break
 			}
+			if len(items) > 1 && item.Path != "server.properties" {
+				if gitopsconfig.BackendCompanion(item.Path) {
+					companionSemantics[item.Path] = gitopsconfig.SemanticDigest(item.Path, string(body))
+				}
+				if companionSemantics[item.Path] == "" {
+					backendEligible = false
+				} else if actual != item.Digest {
+					live, e := s.files.ReadFile(ctx, target.TargetID, item.Path)
+					if e != nil || gitops.ManifestDigest(live) != actual || !sameConfig(item.Path, live, body) {
+						backendEligible = false
+					} else {
+						companionSums[item.Path] = actual
+					}
+				}
+			}
 			if actual != item.Digest {
-				if len(items) == 1 && item.Path == "velocity.toml" {
+				if (len(items) == 1 && item.Path == "velocity.toml") || item.Path == "server.properties" {
 					if previous, e := s.files.ReadFile(ctx, target.TargetID, item.Path); e == nil && gitops.ManifestDigest(previous) == actual {
-						delta = velocityDelta(previous, body)
+						delta = runtimeDelta(item.Path, previous, body)
+						changePath = item.Path
 					}
 				}
 				writes[item.Path] = body
@@ -1010,8 +1070,12 @@ func (s *DeliveryService) applyDelivery(ctx context.Context, batch *model.Delive
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			if delta != nil {
-				if hash, e := s.files.HashFile(ctx, target.TargetID, item.Path); e != nil || hash != delta.Before {
+			if delta != nil && backendEligible {
+				expected := delta.Before
+				if item.Path != changePath {
+					expected = companionSums[item.Path]
+				}
+				if hash, e := s.files.HashFile(ctx, target.TargetID, item.Path); e != nil || hash != expected {
 					s.markStep(target.ID, "apply", model.DeliveryStepFailed, "INPUT_CHANGED", ErrDeliveryManifestChanged.Error(), item.Path)
 					s.failTarget(id, target.ID, "apply", ErrDeliveryManifestChanged.Error())
 					applyFailed = true
@@ -1086,8 +1150,14 @@ func (s *DeliveryService) applyDelivery(ctx context.Context, batch *model.Delive
 			if err := s.db.Model(&model.DeliveryTarget{}).Where("id = ?", target.ID).Updates(map[string]any{"state": model.DeliveryTargetStateReadbackOK, "current_step": ""}).Error; err != nil {
 				return err
 			}
-			if delta != nil {
-				s.event(id, &target.ID, "delivery.velocity_delta", map[string]any{"before": delta.Before, "after": delta.After, "max": delta.Max}, batch.CreatedBy)
+			if delta != nil && backendEligible {
+				delta.Written = len(writes)
+				if changePath == gitopsconfig.Properties {
+					delta.Identity = gitops.RuntimeIdentity(origin)
+					delta.Revision = origin.LifecycleRevision
+					delta.Companions = companionSemantics
+				}
+				s.event(id, &target.ID, changeEvent(changePath), delta, batch.CreatedBy)
 			}
 			s.event(id, &target.ID, "delivery.target_readback", map[string]any{"files": len(items), "digest": filesDigest, "activation": receipt}, batch.CreatedBy)
 			continue
@@ -1350,4 +1420,29 @@ func (s *DeliveryService) executePluginTarget(ctx context.Context, batch *model.
 	}
 	s.event(batch.ID, &target.ID, "delivery.target_readback", map[string]any{"files": len(items), "digest": digest, "activation": "disk_written_pending_restart", "backupId": result.BackupID}, batch.CreatedBy)
 	return nil
+}
+
+func (s *DeliveryService) canReviewOwn(uid uint, ids []uint) bool {
+	if s.deployment == nil {
+		return false
+	}
+	a := NewAuthzService(s.db)
+	a.SetDeployment(s.deployment)
+	a.SetReleaseDevMode(s.devMode)
+	return a.CanReviewOwnDeliveryTargets(uid, ids)
+}
+
+func (s *DeliveryService) mayReviewTicket(t *model.ApprovalTicket, actor uint) bool {
+	if s.deliveryAuthorizer == nil || actor == 0 || t.ApplicantKind != model.ApprovalApplicantHuman || t.TargetType != "delivery_batch" {
+		return false
+	}
+	id, e := strconv.ParseUint(t.TargetID, 10, 32)
+	if e != nil || id == 0 || fmt.Sprint(id) != t.TargetID {
+		return false
+	}
+	b, e := s.Get(uint(id))
+	if e != nil || b.CreatedBy != t.ApplicantUserID || b.ApprovalID == nil || *b.ApprovalID != t.ID || b.State != model.DeliveryBatchAwaitingApproval {
+		return false
+	}
+	return s.validateDeliveryTicket(b, actor, nil) == nil && s.checkRollbackBinding(b) == nil
 }

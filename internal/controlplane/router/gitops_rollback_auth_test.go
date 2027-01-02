@@ -286,3 +286,130 @@ func TestGitOpsRollbackJarRequestRequiresHumanAdmin(t *testing.T) {
 		})
 	}
 }
+
+func TestDevelopmentAdminReview(t *testing.T) {
+	for _, mode := range []string{"test", "dev", "production-plane", "prod", "conflict", "disabled", "member", "missing", "user-token"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newRollbackAuthFixture(t)
+			f.reviewer = f.creator
+			if mode != "member" {
+				require.NoError(t, f.db.Model(&model.User{}).Where("id=?", f.creator).Update("role", model.RolePlatformAdmin).Error)
+			}
+			var err error
+			f.access, err = f.authz.LoadUserAccess(f.creator)
+			require.NoError(t, err)
+			plane := service.DevelopmentPlane
+			if mode == "production-plane" {
+				plane = service.ProductionPlane
+			}
+			f.authz.SetDeployment(&service.Deployment{Role: plane})
+			f.authz.SetReleaseDevMode(mode != "disabled")
+			env := "test"
+			if mode == "dev" || mode == "prod" {
+				env = mode
+			}
+			require.NoError(t, f.db.Model(&f.order).Update("environment", env).Error)
+			tags := fmt.Sprintf(`["environment:%s","namespace:%s"]`, env, env)
+			require.NoError(t, f.db.Model(&model.Instance{}).Where("id IN ?", f.targets).Update("tags", tags).Error)
+			if mode == "conflict" || mode == "missing" {
+				other := `["environment:test","namespace:prod"]`
+				if mode == "missing" {
+					other = `[]`
+				}
+				require.NoError(t, f.db.Model(&model.Instance{}).Where("id=?", f.targets[1]).Update("tags", other).Error)
+			}
+			ok := mode == "test" || mode == "dev" || mode == "user-token"
+			require.Equal(t, ok, DeliveryActorsAuthorized(f.authz, f.creator, f.creator, f.targets))
+			require.Equal(t, ok, RollbackActorsAuthorized(f.authz, f.creator, f.creator, f.targets))
+			if mode == "user-token" {
+				f.approve(t, &service.UserTokenPrincipal{UserID: f.creator}, http.StatusForbidden)
+				return
+			}
+			if ok {
+				f.approve(t, nil, http.StatusOK)
+			} else if mode == "conflict" || mode == "prod" || mode == "production-plane" {
+				f.approve(t, nil, http.StatusNotFound)
+			} else {
+				f.approve(t, nil, http.StatusForbidden)
+			}
+		})
+	}
+}
+
+func TestProductionReleaseApprovalUsesCurrentPlatformRole(t *testing.T) {
+	f := newRollbackAuthFixture(t)
+	f.authz.SetDeployment(&service.Deployment{Role: service.ProductionPlane})
+	require.NoError(t, f.db.Model(&model.Instance{}).Where("id IN ?", f.targets).Update("tags", `["environment:prod","namespace:prod"]`).Error)
+	require.False(t, f.authz.CanReviewOwnRelease(f.creator, f.targets))
+	require.NoError(t, f.db.Model(&model.User{}).Where("id=?", f.creator).Update("role", model.RolePlatformAdmin).Error)
+	require.True(t, f.authz.CanReviewOwnRelease(f.creator, f.targets))
+	require.True(t, DeliveryActorsAuthorized(f.authz, f.reviewer, f.creator, f.targets))
+	require.NoError(t, f.db.Model(&model.Instance{}).Where("id=?", f.targets[1]).Update("tags", `["environment:test","namespace:test"]`).Error)
+	require.False(t, f.authz.CanReviewOwnRelease(f.creator, f.targets))
+	require.NoError(t, f.db.Model(&model.User{}).Where("id=?", f.creator).Update("status", model.UserStatusDisabled).Error)
+	require.False(t, f.authz.CanReviewOwnRelease(f.creator, f.targets[:1]))
+}
+
+func TestApprovalCenterRequiresEveryDeliveryTarget(t *testing.T) {
+	for _, decision := range []string{"approve", "reject"} {
+		t.Run(decision, func(t *testing.T) {
+			f := newRollbackAuthFixture(t)
+			var grants []model.UserPermissionOverride
+			for _, node := range []string{"approval.read", "approval.decide", "instance.read", "release.read"} {
+				grants = append(grants, model.UserPermissionOverride{Node: node, Effect: model.OverrideAllow})
+			}
+			require.NoError(t, f.authz.Permissions().SetUserOverrides(f.reviewer, grants))
+			center := service.NewApprovalService(f.db)
+			delivery := service.NewDeliveryService(f.db, nil, center)
+			delivery.RegisterApproval(nil, func(owner, reviewer uint, ids []uint) bool {
+				return DeliveryActorsAuthorized(f.authz, owner, reviewer, ids)
+			})
+			m := model.ReleaseManifest{CreatedBy: f.creator, State: gitops.ManifestStateVerified, Environment: "test", Revision: 1, Digest: gitops.ManifestDigest([]byte("manifest"))}
+			require.NoError(t, f.db.Create(&m).Error)
+			for _, id := range f.targets {
+				require.NoError(t, f.db.Create(&model.ReleaseManifestItem{ManifestID: m.ID, TargetID: id, Kind: "config", Source: "git", Path: "server.properties", Digest: gitops.ManifestDigest([]byte("sample"))}).Error)
+				require.NoError(t, f.db.Create(&model.ReleaseManifestTargetSnapshot{ManifestID: m.ID, TargetID: id, Authorized: true, Online: true}).Error)
+			}
+			b, _, e := delivery.Create(service.DeliveryInput{ManifestID: fmt.Sprint(m.ID), TargetIDs: f.targets, Mode: "approval", IdempotencyKey: "review-scope"}, f.creator)
+			require.NoError(t, e)
+			require.NotNil(t, b.ApprovalID)
+			r := gin.New()
+			group := r.Group("/api/v1", func(c *gin.Context) {
+				current, err := f.authz.LoadUserAccess(f.reviewer)
+				require.NoError(t, err)
+				c.Set(middleware.CtxAccess, current)
+				c.Set(middleware.CtxUserID, f.reviewer)
+			})
+			handler := NewApprovalHandler(center, nil, nil)
+			handler.authz = f.authz
+			handler.RegisterAdminRoutes(group, group)
+			ticketURL := fmt.Sprintf("/api/v1/approvals/%d", *b.ApprovalID)
+			require.Equal(t, http.StatusOK, makeRequest(r, http.MethodGet, ticketURL, nil, "").Code)
+			var binding model.GroupInstance
+			require.NoError(t, f.db.Where("instance_id=?", f.targets[1]).First(&binding).Error)
+			require.NoError(t, f.db.Where("group_id=? AND user_id=?", binding.GroupID, f.reviewer).Delete(&model.GroupMember{}).Error)
+			list := makeRequest(r, http.MethodGet, "/api/v1/approvals", nil, "")
+			require.Equal(t, http.StatusOK, list.Code)
+			require.Empty(t, parseJSON(t, list)["items"])
+			require.Equal(t, http.StatusNotFound, makeRequest(r, http.MethodGet, ticketURL, nil, "").Code)
+			require.Equal(t, http.StatusNotFound, makeRequest(r, http.MethodPost, ticketURL+"/"+decision, nil, "").Code)
+			pending, e := center.GetApproval(*b.ApprovalID, nil)
+			require.NoError(t, e)
+			require.Equal(t, model.ApprovalStatusPending, pending.Status)
+			require.Nil(t, pending.DecidedByUserID)
+			require.Nil(t, pending.ConsumedAt)
+			row, e := delivery.Get(b.ID)
+			require.NoError(t, e)
+			require.Equal(t, model.DeliveryBatchAwaitingApproval, row.State)
+			require.NoError(t, f.db.Create(&model.GroupMember{GroupID: binding.GroupID, UserID: f.reviewer}).Error)
+			require.Equal(t, http.StatusOK, makeRequest(r, http.MethodPost, ticketURL+"/"+decision, nil, "").Code)
+			final, e := center.GetApproval(*b.ApprovalID, nil)
+			require.NoError(t, e)
+			want := model.ApprovalStatusExecuting
+			if decision == "reject" {
+				want = model.ApprovalStatusRejected
+			}
+			require.Equal(t, want, final.Status)
+		})
+	}
+}

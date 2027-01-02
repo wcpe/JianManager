@@ -44,6 +44,7 @@ func newJarReplayFixture(t *testing.T) *jarReplayFixture {
 	f.previous.JarPlugin = f.activation.Plugin
 	f.previous.JarSHA256 = f.activation.SHA256
 	f.previous.JarReceipt = string(mustJSON(t, f.activation))
+	f.previous.JarBaseline = string(mustJSON(t, map[string]any{"Plan": f.activation, "Process": map[string]string{"Generation": importSum("before")}}))
 	require.NoError(t, f.db.Save(&f.previous).Error)
 	require.NoError(t, f.db.Model(&model.DeliveryTarget{}).Where("batch_id = ?", f.previous.ID).Update("state", model.DeliveryTargetStateActivated).Error)
 	f.input.HistoryDeliveryID = f.previous.ID
@@ -57,7 +58,7 @@ func (f *jarReplayFixture) QueueRollback(ctx context.Context, o model.RollbackOr
 	if err != nil {
 		return 0, err
 	}
-	b := model.DeliveryBatch{JarLockID: o.JarLockID, JarLockDigest: o.JarLockDigest, JarPlugin: f.previous.JarPlugin, JarVersion: f.previous.JarVersion, JarSHA256: f.previous.JarSHA256}
+	b := model.DeliveryBatch{JarBaseline: f.previous.JarBaseline, JarLockID: o.JarLockID, JarLockDigest: o.JarLockDigest, JarPlugin: f.previous.JarPlugin, JarVersion: f.previous.JarVersion, JarSHA256: f.previous.JarSHA256}
 	require.NoError(f.t, f.db.Model(&model.DeliveryBatch{}).Where("id = ?", bid).Updates(&b).Error)
 	return bid, nil
 }

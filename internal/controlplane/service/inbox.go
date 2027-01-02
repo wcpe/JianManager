@@ -17,30 +17,34 @@ import (
 // Inbox entries are derived from current source states. Read and archive never
 // decide a ticket, acknowledge an incident or restart an interrupted operation.
 type InboxItem struct {
-	MaxPlayers  int         `json:"observedMax,omitempty"`
-	Key         string      `json:"key"`
-	Kind        string      `json:"kind"`
-	Label       string      `json:"label"`
-	State       string      `json:"state"`
-	Priority    int         `json:"priority"`
-	Environment string      `json:"environment,omitempty"`
-	Targets     []uint      `json:"targets,omitempty"`
-	At          time.Time   `json:"at"`
-	Started     time.Time   `json:"started"`
-	Expires     *time.Time  `json:"expires,omitempty"`
-	Href        string      `json:"href"`
-	Running     bool        `json:"running"`
-	Mine        bool        `json:"mine"`
-	Progress    *int        `json:"progress,omitempty"`
-	Count       int         `json:"count,omitempty"`
-	Read        bool        `json:"read"`
-	Archived    bool        `json:"archived"`
-	Muted       bool        `json:"muted"`
-	Steps       []InboxStep `json:"steps,omitempty"`
-	Version     string      `json:"version"`
-	sourceIDs   []uint
-	episode     uint
-	generation  uint64
+	RuntimePlatform string      `json:"runtimePlatform,omitempty"`
+	MOTDVerified    bool        `json:"motdVerified,omitempty"`
+	RuntimePlugin   string      `json:"runtimePlugin,omitempty"`
+	RuntimeVersion  string      `json:"runtimeVersion,omitempty"`
+	MaxPlayers      int         `json:"observedMax,omitempty"`
+	Key             string      `json:"key"`
+	Kind            string      `json:"kind"`
+	Label           string      `json:"label"`
+	State           string      `json:"state"`
+	Priority        int         `json:"priority"`
+	Environment     string      `json:"environment,omitempty"`
+	Targets         []uint      `json:"targets,omitempty"`
+	At              time.Time   `json:"at"`
+	Started         time.Time   `json:"started"`
+	Expires         *time.Time  `json:"expires,omitempty"`
+	Href            string      `json:"href"`
+	Running         bool        `json:"running"`
+	Mine            bool        `json:"mine"`
+	Progress        *int        `json:"progress,omitempty"`
+	Count           int         `json:"count,omitempty"`
+	Read            bool        `json:"read"`
+	Archived        bool        `json:"archived"`
+	Muted           bool        `json:"muted"`
+	Steps           []InboxStep `json:"steps,omitempty"`
+	Version         string      `json:"version"`
+	sourceIDs       []uint
+	episode         uint
+	generation      uint64
 }
 type InboxStep struct {
 	Label  string    `json:"label"`

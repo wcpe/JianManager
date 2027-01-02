@@ -160,7 +160,7 @@ export default function ApprovalsPage() {
         onToggleExpand={(id) => setExpandedId((cur) => ((cur === undefined ? selected : cur) === id ? null : id))}
         onApprove={handleApprove}
         onReject={handleReject}
-        canDecide={canDecide && !own}
+        canDecide={canDecide}
         onWithdraw={own ? setWithdrawTarget : undefined}
       />
       <DangerConfirm
@@ -195,6 +195,8 @@ export default function ApprovalsPage() {
                 ? t('approvals.approveConfirmBody', { action: confirmTarget.row.action })
                 : confirmTarget.row.action}
             </p>
+            {confirmTarget.row.canSelfReview && confirmTarget.row.applicantUserId === viewer &&
+              <p className="text-sm text-warning-ink">{t('approvals.selfReview')}</p>}
             <DeliveryApproval row={confirmTarget.row} />
             <div className="flex justify-end gap-2">
               <Button variant="outline" onClick={() => setConfirmTarget(null)}>

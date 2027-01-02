@@ -13,6 +13,10 @@ export interface InboxEntry {
   priority: number
   targets?: number[]
   observedMax?: number
+  runtimePlatform?: 'paper' | 'folia' | 'velocity'
+  runtimePlugin?: string
+  runtimeVersion?: string
+  motdVerified?: boolean
   environment?: string
   count?: number
   started: string

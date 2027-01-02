@@ -22,6 +22,7 @@ import (
 
 // 保留真实制品读取、隧道缓存和控制面生命周期。测试 Worker 仅在内存里保留原包摘要。
 type jarWorkerStub struct {
+	backend bool
 	workerpb.WorkerServiceClient
 	workerpb.SafeLifecycleServiceClient
 	instance, process, operation, disk, version string
@@ -36,6 +37,9 @@ func (w *jarWorkerStub) Inspect(_ context.Context, req *workerpb.SafeLifecycleTa
 		return nil, errors.New("wrong target")
 	}
 	r := &workerpb.SafeLifecycleReceipt{InstanceUuid: w.instance, ProcessId: w.process, StoppedOperationId: w.operation, State: "RUNNING", CheckedAtMs: time.Now().UnixMilli()}
+	if req.ObserveBackend && w.backend {
+		r.Backend = &workerpb.BackendObservation{ServerPort: req.ServerPort, ObservedMax: 20, ConfigDigest: gitops.ManifestDigest([]byte("properties")), SemanticDigest: gitops.ManifestDigest([]byte("settings")), ProcessStartedMs: time.Now().Add(-time.Minute).UnixMilli()}
+	}
 	if w.operation != "" {
 		r.State = "STOPPED"
 	}
@@ -228,4 +232,63 @@ func TestWorkerJarDriverRejectsStaleConfirmation(t *testing.T) {
 			require.Error(t, err)
 		})
 	}
+}
+
+func TestBackendRefusesMaintenanceBeforeWrites(t *testing.T) {
+	for _, test := range []string{"old-worker", "drift-before-stop", "no-plugin", "held", "available"} {
+		t.Run(test, func(t *testing.T) {
+			d, w, p := jarWorkerFixture(t)
+			db := d.inst.db
+			require.NoError(t, db.AutoMigrate(&model.OperationHold{}))
+			p.Platform = "paper"
+			p.PreviousProperties = gitops.ManifestDigest([]byte("properties"))
+			if test == "drift-before-stop" {
+				p.PreviousProperties = gitops.ManifestDigest([]byte("other"))
+			}
+			require.NoError(t, db.Model(&model.Instance{}).Where("id=?", p.TargetID).Updates(map[string]any{"role": model.InstanceRoleBackend, "tags": `["platform:paper","environment:test","namespace:test","role:game"]`}).Error)
+			w.backend = test != "old-worker"
+			w.enabled = test != "no-plugin"
+			if test == "held" {
+				require.NoError(t, db.Create(&model.OperationHold{InstanceID: p.TargetID, OperationID: 1}).Error)
+			}
+			before, e := d.Inspect(t.Context(), p)
+			require.NoError(t, e)
+			e = d.Stop(t.Context(), p, before)
+			if test == "available" {
+				require.NoError(t, e)
+				require.Equal(t, 1, w.stops)
+				return
+			}
+			require.Error(t, e)
+			require.Zero(t, w.stops)
+			require.Zero(t, w.writes)
+		})
+	}
+}
+
+func TestExternalStartBlockedBetweenConfigAndJar(t *testing.T) {
+	d, w, p := jarWorkerFixture(t)
+	db := d.inst.db
+	require.NoError(t, db.AutoMigrate(&model.DeliveryBatch{}, &model.DeliveryTarget{}))
+	ctx := t.Context()
+	before, err := d.Inspect(ctx, p)
+	require.NoError(t, err)
+	require.NoError(t, d.Stop(ctx, p, before))
+	b := model.DeliveryBatch{UUID: uuid.NewString(), State: model.DeliveryBatchApplying, JarLockID: gitops.ManifestDigest([]byte("lock"))}
+	require.NoError(t, db.Create(&b).Error)
+	require.NoError(t, db.Create(&model.DeliveryTarget{TargetID: p.TargetID, BatchID: b.ID}).Error)
+	require.ErrorIs(t, d.inst.Start(p.TargetID), ErrDeskBlocked)
+	require.ErrorIs(t, d.inst.StartForExpectedNode(p.TargetID, p.NodeID), ErrDeskBlocked)
+	batch := NewInstanceBatchService(db, d.inst.pool)
+	batch.SetInstanceService(d.inst)
+	i, err := d.inst.GetByID(p.TargetID)
+	require.NoError(t, err)
+	for _, action := range []InstanceBatchAction{InstanceBatchStart, InstanceBatchRestart} {
+		require.ErrorIs(t, batch.delegateBatchOne(InstanceBatchRequest{Action: action}, i), ErrDeskBlocked)
+	}
+	require.Zero(t, w.starts)
+	require.NoError(t, d.Install(ctx, p, before.SHA256))
+	require.NoError(t, d.Start(ctx, p))
+	d.inst.bgWG.Wait()
+	require.Equal(t, 1, w.starts)
 }

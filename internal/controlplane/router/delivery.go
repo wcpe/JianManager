@@ -1,7 +1,9 @@
 package router
 
 import (
+	"encoding/json"
 	"errors"
+	"github.com/wcpe/JianManager/internal/controlplane/gitops"
 	"net/http"
 	"strconv"
 	"strings"
@@ -14,10 +16,13 @@ import (
 )
 
 // DeliveryHandler 是 P6 GitOps 交付看板的最小 HTTP 适配层。
-type DeliveryHandler struct{ svc *service.DeliveryService }
+type DeliveryHandler struct {
+	svc  *service.DeliveryService
+	auth *service.AuthzService
+}
 
-func NewDeliveryHandler(svc *service.DeliveryService) *DeliveryHandler {
-	return &DeliveryHandler{svc: svc}
+func NewDeliveryHandler(svc *service.DeliveryService, auth *service.AuthzService) *DeliveryHandler {
+	return &DeliveryHandler{svc: svc, auth: auth}
 }
 
 func (h *DeliveryHandler) RegisterRoutes(rg *gin.RouterGroup, read, write, reclaim gin.HandlerFunc) {
@@ -55,6 +60,12 @@ func showEvidenceIDs(c *gin.Context) bool {
 }
 
 func projectDeliveryEvidence(c *gin.Context, b *model.DeliveryBatch) {
+	if b.JarReceipt != "" {
+		var r model.JarReceipt
+		if json.Unmarshal([]byte(b.JarReceipt), &r) != nil || !gitops.VerifiedJarReceipt(*b, r.TargetID) {
+			b.JarReceipt = ""
+		}
+	}
 	if b.Verification != nil && len(b.Verification.EvidenceBatches) > 0 && !showEvidenceIDs(c) {
 		proof := *b.Verification
 		proof.EvidenceBatches = nil
@@ -64,7 +75,11 @@ func projectDeliveryEvidence(c *gin.Context, b *model.DeliveryBatch) {
 }
 
 func (h *DeliveryHandler) List(c *gin.Context) {
-	rows, total, err := h.svc.List(c.Query("state"), c.Query("manifestId"), deliveryQueryInt(c, "page", 1), deliveryQueryInt(c, "pageSize", 20))
+	ids, restricted, ok := h.scope(c)
+	if !ok {
+		return
+	}
+	rows, total, err := h.svc.ListVisible(c.Query("state"), c.Query("manifestId"), deliveryQueryInt(c, "page", 1), deliveryQueryInt(c, "pageSize", 20), ids, restricted)
 	if err != nil {
 		h.err(c, err)
 		return
@@ -80,6 +95,16 @@ func (h *DeliveryHandler) Create(c *gin.Context) {
 	if err := c.ShouldBindJSON(&in); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "INVALID_REQUEST"})
 		return
+	}
+	if h.auth == nil || getAccess(c) == nil {
+		c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "FORBIDDEN"})
+		return
+	}
+	for _, id := range in.TargetIDs {
+		if allowed, e := h.auth.CanManageInstance(getAccess(c), id); e != nil || !allowed {
+			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "FORBIDDEN"})
+			return
+		}
 	}
 	if in.JarLockID != "" || in.JarLockDigest != "" {
 		if !canCreateArtifactLock(getAccess(c)) || middleware.GetAgentPrincipal(c) != nil || middleware.GetUserTokenPrincipal(c) != nil {
@@ -113,7 +138,7 @@ func (h *DeliveryHandler) Approve(c *gin.Context) {
 		c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "FORBIDDEN"})
 		return
 	}
-	id, ok := parseDeliveryID(c)
+	id, ok := h.visibleID(c)
 	if !ok {
 		return
 	}
@@ -135,7 +160,7 @@ func (h *DeliveryHandler) Approve(c *gin.Context) {
 }
 
 func (h *DeliveryHandler) Events(c *gin.Context) {
-	id, ok := parseDeliveryID(c)
+	id, ok := h.visibleID(c)
 	if !ok {
 		return
 	}
@@ -173,7 +198,7 @@ func (h *DeliveryHandler) Reclaim(c *gin.Context) {
 }
 
 func (h *DeliveryHandler) Get(c *gin.Context) {
-	id, ok := parseDeliveryID(c)
+	id, ok := h.visibleID(c)
 	if !ok {
 		return
 	}
@@ -187,7 +212,7 @@ func (h *DeliveryHandler) Get(c *gin.Context) {
 }
 
 func (h *DeliveryHandler) Targets(c *gin.Context) {
-	id, ok := parseDeliveryID(c)
+	id, ok := h.visibleID(c)
 	if !ok {
 		return
 	}
@@ -200,7 +225,7 @@ func (h *DeliveryHandler) Targets(c *gin.Context) {
 }
 
 func (h *DeliveryHandler) Steps(c *gin.Context) {
-	id, ok := parseDeliveryID(c)
+	id, ok := h.visibleID(c)
 	if !ok {
 		return
 	}
@@ -214,7 +239,7 @@ func (h *DeliveryHandler) Steps(c *gin.Context) {
 }
 
 func (h *DeliveryHandler) Pause(c *gin.Context) {
-	id, ok := parseDeliveryID(c)
+	id, ok := h.visibleID(c)
 	if !ok {
 		return
 	}
@@ -231,7 +256,7 @@ func (h *DeliveryHandler) Pause(c *gin.Context) {
 }
 
 func (h *DeliveryHandler) Resume(c *gin.Context) {
-	id, ok := parseDeliveryID(c)
+	id, ok := h.visibleID(c)
 	if !ok {
 		return
 	}
@@ -269,7 +294,7 @@ func (h *DeliveryHandler) ReclaimPreview(c *gin.Context) {
 }
 
 func (h *DeliveryHandler) ReclaimPreviewForDelivery(c *gin.Context) {
-	id, ok := parseDeliveryID(c)
+	id, ok := h.visibleID(c)
 	if !ok {
 		return
 	}
@@ -359,4 +384,31 @@ func (h *DeliveryHandler) err(c *gin.Context, err error) {
 		code = "WORKER_UNAVAILABLE"
 	}
 	c.JSON(status, gin.H{"error": code, "message": strings.TrimSpace(err.Error())})
+}
+
+func (h *DeliveryHandler) scope(c *gin.Context) ([]uint, bool, bool) {
+	if a := getAccess(c); a != nil && h.auth != nil {
+		ids, restricted, e := h.auth.DeliveryScope(a)
+		if e == nil {
+			return ids, restricted, true
+		}
+	}
+	c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "FORBIDDEN"})
+	return nil, true, false
+}
+
+func (h *DeliveryHandler) visibleID(c *gin.Context) (uint, bool) {
+	id, ok := parseDeliveryID(c)
+	if !ok {
+		return 0, false
+	}
+	ids, restricted, ok := h.scope(c)
+	if !ok {
+		return 0, false
+	}
+	if restricted && !h.svc.BatchVisible(id, ids, true) {
+		h.err(c, service.ErrDeliveryBatchNotFound)
+		return 0, false
+	}
+	return id, true
 }

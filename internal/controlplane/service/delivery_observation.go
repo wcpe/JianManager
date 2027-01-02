@@ -3,9 +3,12 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
+	"maps"
 	"reflect"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/pelletier/go-toml/v2"
@@ -18,13 +21,20 @@ import (
 	"github.com/wcpe/JianManager/proto/workerpb"
 )
 
-type velocityChange struct {
-	Before, After string
-	Max           int64
+type configChange struct {
+	Identity   string            `json:"identity,omitempty"`
+	Revision   uint64            `json:"revision,omitempty"`
+	Companions map[string]string `json:"companions,omitempty"`
+	Written    int               `json:"written,omitempty"`
+	Before     string            `json:"before"`
+	After      string            `json:"after"`
+	Max        int64             `json:"max"`
+	Semantic   string            `json:"semantic,omitempty"`
+	MOTD       string            `json:"motd,omitempty"`
 }
 
 // 只对能在状态查询中验证的单一变化作出生效判断。其它字段、透传或多文件变更不推断。
-func velocityDelta(before, after []byte) *velocityChange {
+func velocityDelta(before, after []byte) *configChange {
 	var a, b map[string]any
 	if toml.Unmarshal(before, &a) != nil || toml.Unmarshal(after, &b) != nil {
 		return nil
@@ -40,20 +50,96 @@ func velocityDelta(before, after []byte) *velocityChange {
 	if !reflect.DeepEqual(a, b) {
 		return nil
 	}
-	return &velocityChange{Before: gitops.ManifestDigest(before), After: gitops.ManifestDigest(after), Max: max}
+	return &configChange{Before: gitops.ManifestDigest(before), After: gitops.ManifestDigest(after), Max: max}
 }
 
-func (r *deliveryRecord) velocityChange(t model.DeliveryTarget) *velocityChange {
-	if r.steps[t.ID]["apply"].Receipt != "written:1,unchanged:0" {
+func runtimeDelta(path string, before, after []byte) *configChange {
+	switch path {
+	case gitopsconfig.Velocity:
+		return velocityDelta(before, after)
+	case gitopsconfig.Properties:
+		expected, ok := gitopsconfig.BackendChange(string(before), string(after), false)
+		if ok {
+			return &configChange{Before: gitops.ManifestDigest(before), After: gitops.ManifestDigest(after), Max: int64(expected.Max), Semantic: expected.Semantic, MOTD: expected.MOTD}
+		}
+	}
+	return nil
+}
+
+func changeEvent(path string) string {
+	if path == gitopsconfig.Properties {
+		return "delivery.backend_delta"
+	}
+	return "delivery.velocity_delta"
+}
+
+// 平台必须来自唯一的受管标签，不能根据文件名或实例名推断。
+func runtimePlatform(i *model.Instance) string {
+	platform := ""
+	for _, tag := range model.ParseTags(i.Tags) {
+		if strings.HasPrefix(tag, "platform:") {
+			if platform != "" || tag == "platform:" {
+				return ""
+			}
+			platform = strings.TrimPrefix(tag, "platform:")
+		}
+		if strings.HasPrefix(tag, "role:") && tag != "role:"+string(i.Role) {
+			if i.Role == model.InstanceRoleBackend && slices.Contains([]string{"role:lobby", "role:game", "role:login"}, tag) {
+				continue
+			}
+			return ""
+		}
+	}
+	if platform == "velocity" && i.Role == model.InstanceRoleProxy || (platform == "paper" || platform == "folia") && i.Role == model.InstanceRoleBackend {
+		return platform
+	}
+	return ""
+}
+
+func runtimePath(platform string) string {
+	switch platform {
+	case "velocity":
+		return gitopsconfig.Velocity
+	case "paper", "folia":
+		return gitopsconfig.Properties
+	}
+	return ""
+}
+
+func (r *deliveryRecord) configChange(t model.DeliveryTarget, path string) *configChange {
+	expected := r.readbacks(t)[path]
+	if !validSum(expected) {
 		return nil
 	}
-	var found *velocityChange
+	var found *configChange
 	for _, event := range r.events {
-		if event.Kind != "delivery.velocity_delta" || event.TargetID == nil || *event.TargetID != t.ID {
+		if event.Kind != changeEvent(path) || event.TargetID == nil || *event.TargetID != t.ID {
 			continue
 		}
-		var delta velocityChange
-		if found != nil || json.Unmarshal([]byte(event.Payload), &delta) != nil || !validSum(delta.Before) || delta.Before == delta.After || delta.After != t.AppliedDigest || delta.Max <= 0 {
+		var delta configChange
+		if found != nil || json.Unmarshal([]byte(event.Payload), &delta) != nil || !validSum(delta.Before) || delta.Before == delta.After || delta.After != expected || delta.Max <= 0 {
+			return nil
+		}
+		if path == gitopsconfig.Properties {
+			if !validSum(delta.Identity) || len(delta.Companions) != len(r.files[t.TargetID])-1 {
+				return nil
+			}
+			for _, item := range r.files[t.TargetID] {
+				if item.Path != path && (!gitopsconfig.BackendCompanion(item.Path) || !validSum(delta.Companions[item.Path])) {
+					return nil
+				}
+			}
+			if !validSum(delta.Semantic) || delta.MOTD != "" && !validSum(delta.MOTD) || delta.Max > 1<<31-1 {
+				return nil
+			}
+		} else if delta.Semantic != "" || delta.MOTD != "" {
+			return nil
+		}
+		if path == gitopsconfig.Velocity && delta.Written == 0 {
+			delta.Written = 1
+		}
+		count := len(r.files[t.TargetID])
+		if delta.Written < 1 || delta.Written > count || r.steps[t.ID]["apply"].Receipt != fmt.Sprintf("written:%d,unchanged:%d", delta.Written, count-delta.Written) {
 			return nil
 		}
 		found = &delta
@@ -62,33 +148,36 @@ func (r *deliveryRecord) velocityChange(t model.DeliveryTarget) *velocityChange 
 	return found
 }
 
-func (r *deliveryRecord) singleVelocity(t model.DeliveryTarget) bool {
+func (r *deliveryRecord) singleConfig(t model.DeliveryTarget, path string) bool {
 	if len(r.targets) != 1 || len(r.files[t.TargetID]) != 1 || !validSum(t.AppliedDigest) {
 		return false
 	}
-	digest, ok := r.readbacks(t)[gitopsconfig.Velocity]
+	digest, ok := r.readbacks(t)[path]
 	return ok && digest == t.AppliedDigest
 }
 
-func earlierTargets(db *gorm.DB, t model.DeliveryTarget) *gorm.DB {
+func earlierTargets(db *gorm.DB, t model.DeliveryTarget, path string) *gorm.DB {
 	return db.Model(&model.DeliveryTarget{}).Joins("JOIN delivery_batches b ON b.id=delivery_targets.batch_id").
 		Joins("JOIN release_manifest_items i ON i.manifest_id=b.manifest_id AND i.target_id=delivery_targets.target_id").
-		Where("delivery_targets.target_id=? AND b.id<? AND b.state=? AND i.kind=? AND i.path=?", t.TargetID, t.BatchID, model.DeliveryBatchSucceeded, "config", gitopsconfig.Velocity)
+		Where("delivery_targets.target_id=? AND b.id<? AND b.state=? AND i.kind=? AND i.path=?", t.TargetID, t.BatchID, model.DeliveryBatchSucceeded, "config", path)
 }
 
-type velocityCandidate struct {
-	batch  model.DeliveryBatch
-	target model.DeliveryTarget
-	inst   model.Instance
-	max    int64
+type runtimeCandidate struct {
+	batch                    model.DeliveryBatch
+	target                   model.DeliveryTarget
+	inst                     model.Instance
+	max                      int64
+	platform, semantic, motd string
+	companions               map[string]string
+	files                    map[string]string
 }
 
 // 只检查可能写过同一文件的后续操作。准备失败、无写入的同摘要复核不会使先前版本失去观测机会。
-func noLaterVelocityWrite(db *gorm.DB, original model.DeliveryTarget) bool {
+func noLaterConfigWrite(db *gorm.DB, original model.DeliveryTarget, path string, files map[string]string) bool {
 	var rows []model.DeliveryTarget
 	err := db.Model(&model.DeliveryTarget{}).Joins("JOIN delivery_batches d ON d.id=delivery_targets.batch_id").
 		Joins("JOIN release_manifest_items i ON i.manifest_id=d.manifest_id AND i.target_id=delivery_targets.target_id").
-		Where("delivery_targets.target_id=? AND d.id>? AND d.state<>? AND i.kind=? AND i.path=?", original.TargetID, original.BatchID, model.DeliveryBatchCancelled, "config", gitopsconfig.Velocity).Find(&rows).Error
+		Where("delivery_targets.target_id=? AND d.id>? AND d.state<>? AND i.kind=? AND i.path=?", original.TargetID, original.BatchID, model.DeliveryBatchCancelled, "config", path).Find(&rows).Error
 	if err != nil {
 		return false
 	}
@@ -100,7 +189,7 @@ func noLaterVelocityWrite(db *gorm.DB, original model.DeliveryTarget) bool {
 		if row.State == model.DeliveryTargetStateFailed && row.CurrentStep == "prepare" && apply.State == model.DeliveryStepPending && apply.Attempt == 0 {
 			continue
 		}
-		if apply.State != model.DeliveryStepSucceeded || apply.Receipt != "written:0,unchanged:1" || row.State != model.DeliveryTargetStateReadbackOK || row.AppliedDigest != original.AppliedDigest || row.ExpectedDigest != row.AppliedDigest {
+		if apply.State != model.DeliveryStepSucceeded || apply.Receipt != fmt.Sprintf("written:0,unchanged:%d", len(files)) || row.State != model.DeliveryTargetStateReadbackOK || row.AppliedDigest != original.AppliedDigest || row.ExpectedDigest != row.AppliedDigest {
 			return false
 		}
 		var b model.DeliveryBatch
@@ -108,14 +197,14 @@ func noLaterVelocityWrite(db *gorm.DB, original model.DeliveryTarget) bool {
 			return false
 		}
 		record, err := loadDeliveryRecord(db, b)
-		if err != nil || !record.singleVelocity(row) {
+		if err != nil || !maps.Equal(record.readbacks(row), files) {
 			return false
 		}
 	}
 	return true
 }
 
-func currentVelocity(db *gorm.DB, id uint) (*velocityCandidate, error) {
+func currentRuntime(db *gorm.DB, id uint) (*runtimeCandidate, error) {
 	var b model.DeliveryBatch
 	if e := db.First(&b, id).Error; e != nil {
 		return nil, e
@@ -128,57 +217,81 @@ func currentVelocity(db *gorm.DB, id uint) (*velocityCandidate, error) {
 		return nil, ErrDeliveryBatchState
 	}
 	t := r.targets[0]
-	if !r.singleVelocity(t) {
+	files := r.readbacks(t)
+	if len(files) == 0 {
 		return nil, ErrDeliveryBatchState
 	}
 	var i model.Instance
 	if db.Preload("Node").First(&i, t.TargetID).Error != nil || i.Node.Status != model.NodeStatusOnline || i.Node.UUID == "" || i.Status != model.InstanceStatusRunning ||
-		i.Role != model.InstanceRoleProxy || i.ProcessType != model.ProcessTypeDaemon || i.RuntimeDriftPID != 0 || i.ImportState != "" || i.PID <= 0 || i.ServerPort <= 0 || i.ServerPort > 65535 ||
-		deskEnvironment(&i) != r.manifest.Environment || !slices.Contains(model.ParseTags(i.Tags), "platform:velocity") {
+		i.Type != model.InstanceTypeMinecraftJava || i.ProcessType != model.ProcessTypeDaemon || i.RuntimeDriftPID != 0 || i.ImportState != "" || i.PID <= 0 || i.ServerPort <= 0 || i.ServerPort > 65535 ||
+		deskEnvironment(&i) != r.manifest.Environment {
 		return nil, ErrDeliveryBatchState
 	}
-	if !noLaterVelocityWrite(db, t) {
-		return nil, ErrDeliveryBatchState
-	}
-	var binding model.GitOpsManagedFile
-	if db.Where("instance_id=? AND path=? AND environment=?", i.ID, gitopsconfig.Velocity, r.manifest.Environment).Take(&binding).Error != nil ||
-		binding.RepoPath != "environments/"+r.manifest.Environment+"/instances/"+i.Name+"/files/"+gitopsconfig.Velocity || binding.ExpectedHash != t.AppliedDigest || binding.SourceCommit != r.manifest.SourceCommit || binding.SourceTree != r.manifest.SourceTree || binding.BindingRevision != r.manifest.Revision {
+	path := runtimePath(runtimePlatform(&i))
+	if files[path] == "" || path == gitopsconfig.Velocity && len(files) != 1 {
 		return nil, ErrDeliveryManifestChanged
 	}
-	change := r.velocityChange(t)
-	if change == nil || change.After != t.AppliedDigest {
+	for name, hash := range files {
+		if name != path && !gitopsconfig.BackendCompanion(name) {
+			return nil, ErrDeliveryManifestChanged
+		}
+		if !noLaterConfigWrite(db, t, name, files) {
+			return nil, ErrDeliveryBatchState
+		}
+		var binding model.GitOpsManagedFile
+		if db.Where("instance_id=? AND path=? AND environment=?", i.ID, name, r.manifest.Environment).Take(&binding).Error != nil ||
+			binding.RepoPath != "environments/"+r.manifest.Environment+"/instances/"+i.Name+"/files/"+name || binding.ExpectedHash != hash || binding.SourceCommit != r.manifest.SourceCommit || binding.SourceTree != r.manifest.SourceTree || binding.BindingRevision != r.manifest.Revision {
+			return nil, ErrDeliveryManifestChanged
+		}
+	}
+	change := r.configChange(t, path)
+	if change == nil || change.After != files[path] || path == gitopsconfig.Properties && (change.Identity != gitops.RuntimeIdentity(i) || i.LifecycleRevision <= change.Revision) {
 		return nil, ErrDeliveryManifestChanged
 	}
-	return &velocityCandidate{batch: b, target: t, inst: i, max: change.Max}, nil
+	return &runtimeCandidate{batch: b, target: t, inst: i, max: change.Max, platform: runtimePlatform(&i), semantic: change.Semantic, motd: change.MOTD, files: files, companions: change.Companions}, nil
 }
 
-func (c *velocityCandidate) proof(r *workerpb.SafeLifecycleReceipt) *model.DeliveryVerification {
+func (c *runtimeCandidate) proof(r *workerpb.SafeLifecycleReceipt) *model.DeliveryVerification {
 	i := &c.inst
-	if !receiptCurrent(r, SafeReleasePlan{InstanceUUID: i.UUID}) || r.State != "RUNNING" || r.StoppedOperationId != "" || r.Velocity == nil {
+	if !receiptCurrent(r, SafeReleasePlan{InstanceUUID: i.UUID}) || r.State != "RUNNING" || r.StoppedOperationId != "" {
+		return nil
+	}
+	if c.platform == "paper" || c.platform == "folia" {
+		v := r.Backend
+		if r.Velocity != nil || v == nil || !validSum(v.ConfigDigest) || !validSum(c.semantic) || v.SemanticDigest != c.semantic || !maps.Equal(v.CompanionSemantics, c.companions) ||
+			int(v.ServerPort) != i.ServerPort || int64(v.ObservedMax) != c.max || c.max <= 0 || c.motd != "" && (v.MotdDigest != c.motd || !validSum(c.motd)) ||
+			v.ProcessStartedMs <= 0 || v.ProcessStartedMs <= c.batch.UpdatedAt.UnixMilli() || v.ProcessStartedMs >= r.CheckedAtMs {
+			return nil
+		}
+		started := time.UnixMilli(v.ProcessStartedMs).UTC()
+		return &model.DeliveryVerification{Kind: runtimeVerified, ManifestDigest: c.batch.ManifestDigest, TargetCount: 1, FileCount: 1,
+			Generation: jarGeneration(i, r.ProcessId), ProcessStartedAt: &started, CheckedAt: time.UnixMilli(r.CheckedAtMs).UTC(), ObservedMax: int(v.ObservedMax), Platform: c.platform, MOTDVerified: c.motd != ""}
+	}
+	if c.platform != "velocity" || r.Velocity == nil || r.Backend != nil {
 		return nil
 	}
 	v := r.Velocity
 	if v.ConfigDigest != c.target.AppliedDigest || int(v.ServerPort) != i.ServerPort || int64(v.ObservedMax) != c.max || v.ConfiguredMax != v.ObservedMax || c.max <= 0 ||
-		v.ProcessStartedMs <= c.batch.UpdatedAt.UnixMilli() || v.ProcessStartedMs >= r.CheckedAtMs || v.FileModifiedMs <= 0 || v.FileModifiedMs >= v.ProcessStartedMs {
+		v.ProcessStartedMs <= 0 || v.ProcessStartedMs <= c.batch.UpdatedAt.UnixMilli() || v.ProcessStartedMs >= r.CheckedAtMs || v.FileModifiedMs <= 0 || v.FileModifiedMs >= v.ProcessStartedMs {
 		return nil
 	}
 	started := time.UnixMilli(v.ProcessStartedMs).UTC()
 	return &model.DeliveryVerification{Kind: runtimeVerified, ManifestDigest: c.batch.ManifestDigest, TargetCount: 1, FileCount: 1,
-		Generation: jarGeneration(i, r.ProcessId), ProcessStartedAt: &started, CheckedAt: time.UnixMilli(r.CheckedAtMs).UTC(), ObservedMax: int(c.max)}
+		Generation: jarGeneration(i, r.ProcessId), ProcessStartedAt: &started, CheckedAt: time.UnixMilli(r.CheckedAtMs).UTC(), ObservedMax: int(c.max), Platform: c.platform}
 }
 
-func (s *DeliveryService) confirmVelocity(ctx context.Context, first *velocityCandidate, r *workerpb.SafeLifecycleReceipt) error {
+func (s *DeliveryService) confirmRuntime(ctx context.Context, first *runtimeCandidate, r *workerpb.SafeLifecycleReceipt) error {
 	db := s.db.WithContext(ctx)
 	return db.Transaction(func(tx *gorm.DB) error {
 		var locked model.Instance
 		if e := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&locked, first.inst.ID).Error; e != nil {
 			return e
 		}
-		latest, e := currentVelocity(tx, first.batch.ID)
+		latest, e := currentRuntime(tx, first.batch.ID)
 		if e != nil {
 			return e
 		}
-		if latest.target.ID != first.target.ID || latest.batch.ManifestDigest != first.batch.ManifestDigest || latest.max != first.max ||
+		if latest.target.ID != first.target.ID || latest.batch.ManifestDigest != first.batch.ManifestDigest || !maps.Equal(latest.companions, first.companions) || !maps.Equal(latest.files, first.files) || latest.max != first.max || latest.platform != first.platform || latest.semantic != first.semantic || latest.motd != first.motd || latest.target.AppliedDigest != first.target.AppliedDigest ||
 			latest.inst.LifecycleRevision != first.inst.LifecycleRevision || latest.inst.PID != first.inst.PID || latest.inst.NodeID != first.inst.NodeID ||
 			latest.inst.ServerPort != first.inst.ServerPort || latest.inst.WorkDir != first.inst.WorkDir || latest.inst.Node.UUID != first.inst.Node.UUID || latest.inst.UUID != first.inst.UUID {
 			return ErrDeliveryManifestChanged
@@ -187,12 +300,13 @@ func (s *DeliveryService) confirmVelocity(ctx context.Context, first *velocityCa
 		if proof == nil || !s.deployment.accepts(&latest.inst) || s.deployment.protects(&latest.inst) {
 			return ErrDeliveryBatchState
 		}
+		proof.FileCount = len(latest.files)
 		if e = saveVerification(tx, latest.batch, proof); e != nil {
 			return e
 		}
 		// 相同目标的旧版本没有本次运行代次的证据，绝不能回填成已激活。
 		var older []model.DeliveryTarget
-		if err := earlierTargets(tx, latest.target).Where("b.verification IS NULL AND delivery_targets.state=?", model.DeliveryTargetStateReadbackOK).Find(&older).Error; err != nil {
+		if err := earlierTargets(tx, latest.target, runtimePath(latest.platform)).Where("b.verification IS NULL AND delivery_targets.state=?", model.DeliveryTargetStateReadbackOK).Find(&older).Error; err != nil {
 			return err
 		}
 		for _, prev := range older {
@@ -201,7 +315,7 @@ func (s *DeliveryService) confirmVelocity(ctx context.Context, first *velocityCa
 				continue
 			}
 			record, err := loadDeliveryRecord(tx, b)
-			if err != nil || !record.singleVelocity(prev) || record.manifest.Environment != deskEnvironment(&latest.inst) || !latest.batch.CreatedAt.After(b.UpdatedAt) {
+			if err != nil || !record.singleConfig(prev, runtimePath(latest.platform)) || record.manifest.Environment != deskEnvironment(&latest.inst) || !latest.batch.CreatedAt.After(b.UpdatedAt) {
 				continue
 			}
 			v := &model.DeliveryVerification{Kind: deliverySuperseded, CheckedAt: proof.CheckedAt, ManifestDigest: b.ManifestDigest, TargetCount: 1, FileCount: 1, Generation: proof.Generation}
@@ -218,18 +332,18 @@ func (s *DeliveryService) confirmVelocity(ctx context.Context, first *velocityCa
 }
 
 // 只走已连接的 Worker 反向隧道。启动未完成、旧节点或证据不完整时，保留待核验。
-func (s *DeliveryService) observeVelocity(ctx context.Context, inst *InstanceService) {
+func (s *DeliveryService) observeRuntime(ctx context.Context, inst *InstanceService) {
 	db := s.db.WithContext(ctx)
 	var ids []uint
 	if e := db.Table("delivery_batches b").Joins("JOIN delivery_targets t ON b.id=t.batch_id").
 		Joins("JOIN release_manifest_items i ON i.manifest_id=b.manifest_id AND i.target_id=t.target_id").
-		Where("EXISTS (SELECT 1 FROM delivery_events e WHERE e.batch_id=b.id AND e.target_id=t.id AND e.kind=?)", "delivery.velocity_delta").
-		Where("b.state=? AND b.verification IS NULL AND t.state=? AND i.kind=? AND i.path=?", model.DeliveryBatchSucceeded, model.DeliveryTargetStateReadbackOK, "config", gitopsconfig.Velocity).
+		Where("EXISTS (SELECT 1 FROM delivery_events e WHERE e.batch_id=b.id AND e.target_id=t.id AND e.kind IN ?)", []string{changeEvent(gitopsconfig.Velocity), changeEvent(gitopsconfig.Properties)}).
+		Where("b.state=? AND b.verification IS NULL AND t.state=? AND i.kind=? AND i.path IN ?", model.DeliveryBatchSucceeded, model.DeliveryTargetStateReadbackOK, "config", []string{gitopsconfig.Velocity, gitopsconfig.Properties}).
 		Group("t.target_id").Pluck("max(b.id)", &ids).Error; e != nil {
 		return
 	}
 	for _, id := range ids {
-		c, e := currentVelocity(db, id)
+		c, e := currentRuntime(db, id)
 		if e != nil || s.deployment == nil || s.deployment.Role != DevelopmentPlane || s.deployment.protects(&c.inst) || !s.deployment.accepts(&c.inst) {
 			continue
 		}
@@ -238,10 +352,10 @@ func (s *DeliveryService) observeVelocity(ctx context.Context, inst *InstanceSer
 			continue
 		}
 		limited, cancel := context.WithTimeout(ctx, 6*time.Second)
-		r, err := client.SafeLifecycle.Inspect(limited, &workerpb.SafeLifecycleTarget{InstanceUuid: c.inst.UUID, ServerPort: uint32(c.inst.ServerPort), ObserveVelocity: true})
+		r, err := client.SafeLifecycle.Inspect(limited, &workerpb.SafeLifecycleTarget{InstanceUuid: c.inst.UUID, ServerPort: uint32(c.inst.ServerPort), ObserveVelocity: c.platform == "velocity", ObserveBackend: c.platform != "velocity", BackendCompanions: slices.Sorted(maps.Keys(c.companions))})
 		cancel()
 		if err == nil && c.proof(r) != nil {
-			if e := s.confirmVelocity(ctx, c, r); e != nil && ctx.Err() == nil {
+			if e := s.confirmRuntime(ctx, c, r); e != nil && ctx.Err() == nil {
 				slog.Warn("运行回执已变化，将重新核对", "batch", c.batch.ID)
 			}
 		}
@@ -252,7 +366,7 @@ func (s *DeliveryService) ObserveDeliveryRuntime(ctx context.Context, inst *Inst
 	ticker := time.NewTicker(15 * time.Second)
 	defer ticker.Stop()
 	for {
-		s.observeVelocity(ctx, inst)
+		s.observeRuntime(ctx, inst)
 		select {
 		case <-ctx.Done():
 			return

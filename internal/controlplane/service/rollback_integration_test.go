@@ -225,7 +225,10 @@ func TestRollbackDeliveryClosedApproval(t *testing.T) {
 			svc := f.service
 			approvals := svc.approvals
 			exec := NewApprovalExecutor(svc.db, approvals, nil)
-			svc.RegisterApproval(exec, func(uint, uint, []uint) bool { return false })
+			authorized := true
+			svc.RegisterApproval(exec, func(owner, reviewer uint, ids []uint) bool {
+				return authorized && owner == f.order.CreatedBy && reviewer == 10 && len(ids) == 1 && ids[0] == f.target
+			})
 			bid := f.queue(t)
 			b, err := svc.Get(bid)
 			require.NoError(t, err)
@@ -255,6 +258,7 @@ func TestRollbackDeliveryClosedApproval(t *testing.T) {
 			case "failed":
 				_, err = approvals.Decide(t.Context(), DecideApprovalParams{TicketID: tid, ActorUserID: 10, Approve: true})
 				require.NoError(t, err)
+				authorized = false
 				require.Error(t, exec.Execute(t.Context(), tid))
 				want = model.DeliveryBatchFailed
 			case "recovery":

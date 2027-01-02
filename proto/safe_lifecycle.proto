@@ -15,6 +15,10 @@ message SafeLifecycleTarget {
   uint32 server_port = 2;
   // 仅 Inspect 显式请求时直探本实例的运行值，不能作为停服条件。
   bool observe_velocity = 3;
+  // 读取后端状态，与代理观测互斥。老节点不返回后端证据。
+  bool observe_backend = 4;
+  // 仅允许后端清单中的固定配套文件。节点在同一观测内采样。
+  repeated string backend_companions = 5;
 }
 
 message SafeStopRequest {
@@ -31,6 +35,7 @@ message SafeLifecycleReceipt {
   string stopped_operation_id = 4; // 正常受控停服并核实退出时返回。
   int64 checked_at_ms = 5;
   VelocityObservation velocity = 6;
+  BackendObservation backend = 7;
 }
 
 // 只返回已核对的文件摘要、时间和实际状态查询值，不传文件正文、地址或进程号。
@@ -40,5 +45,16 @@ message VelocityObservation {
   int64 file_modified_ms = 3;
   int32 configured_max = 4;
   int32 observed_max = 5;
+  uint32 server_port = 6;
+}
+
+// 仅返回受管 JVM 端口上实际读到的值和稳定文件摘要。公告不得以原文上送。
+message BackendObservation {
+  string config_digest = 1;
+  string semantic_digest = 2;
+  int64 process_started_ms = 3;
+  int32 observed_max = 4;
+  string motd_digest = 5;
+  map<string, string> companion_semantics = 7;
   uint32 server_port = 6;
 }

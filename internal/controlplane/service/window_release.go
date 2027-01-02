@@ -24,7 +24,7 @@ type WindowBundle struct {
 
 func (s *ReleaseDesk) windowReady(ctx context.Context, id, actor, target uint, rev uint64, busy string) (model.ServiceWindow, error) {
 	var w model.ServiceWindow
-	if id == 0 || s.db.WithContext(ctx).Where("id=? AND held_target=? AND owner_id=? AND state=? AND revision=? AND busy=?", id, target, actor, "backed_up", rev, busy).Take(&w).Error != nil || w.ReviewerID == 0 || w.ReviewerID == actor || !s.allowed(w.ReviewerID, target, true) || !s.allowed(w.ReviewerID, w.GatewayID, true) {
+	if id == 0 || s.db.WithContext(ctx).Where("id=? AND held_target=? AND owner_id=? AND state=? AND revision=? AND busy=?", id, target, actor, "backed_up", rev, busy).Take(&w).Error != nil || w.ReviewerID == 0 || w.ReviewerID == actor && !s.maySelfReview(actor, target, w.GatewayID) || !s.allowed(w.ReviewerID, target, true) || !s.allowed(w.ReviewerID, w.GatewayID, true) {
 		return w, ErrDeskBlocked
 	}
 	v, e := s.describeWindow(ctx, actor, &w)
@@ -148,7 +148,7 @@ func (s *ReleaseDesk) WindowBundle(ctx context.Context, actor, id, target uint, 
 // The original approval includes only this exact inverse. Do not touch
 // unattempted files, a third value, or an unrelated process generation.
 func (s *ReleaseDesk) recoverBundle(ctx context.Context, o *model.ReleaseOperation, p deskPlan, attempted map[string]bool) (uint, string, error) {
-	if len(attempted) == 0 || o.ReviewerID == 0 || o.ReviewerID == o.OwnerID || !s.allowed(o.ReviewerID, o.InstanceID, true) {
+	if len(attempted) == 0 || o.ReviewerID == 0 || o.ReviewerID == o.OwnerID && !s.maySelfReview(o.OwnerID, o.InstanceID) || !s.allowed(o.ReviewerID, o.InstanceID, true) {
 		return 0, "", ErrDeskBlocked
 	}
 	i, env, e := s.target(o.OwnerID, o.InstanceID, false)

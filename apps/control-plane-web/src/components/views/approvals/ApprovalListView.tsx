@@ -91,8 +91,9 @@ export function ApprovalListView({
               onToggleExpand={onToggleExpand}
               onApprove={onApprove}
               onReject={onReject}
-              canDecide={canDecide && (row.action !== 'gitops.delivery.apply'
-                || (viewerId != null && viewerId !== row.applicantUserId))}
+              canDecide={canDecide && (onWithdraw
+                ? row.action === 'gitops.delivery.apply' && row.canSelfReview === true && viewerId === row.applicantUserId
+                : row.action !== 'gitops.delivery.apply' || (viewerId != null && (viewerId !== row.applicantUserId || row.canSelfReview === true)))}
               onWithdraw={onWithdraw}
               t={t}
             />
@@ -158,18 +159,11 @@ function FragmentRow({
           {new Date(row.createdAt).toLocaleString()}
         </TableCell>
         <TableCell className="text-right @max-5xl/own:col-start-2 @max-5xl/own:row-start-1">
-          {pending && onWithdraw ? (
-            <Button size="sm" variant="outline" onClick={() => onWithdraw(row)}>
-              {t('approvals.withdraw')}
-            </Button>
-          ) : pending && canDecide ? (
-            <div className="flex justify-end gap-2">
-              <Button size="sm" onClick={() => onApprove(row)}>
-                {t('approvals.approve')}
-              </Button>
-              <Button size="sm" variant="outline" onClick={() => onReject(row)}>
-                {t('approvals.reject')}
-              </Button>
+          {pending && (onWithdraw || canDecide) ? (
+            <div className="flex flex-wrap justify-end gap-2">
+              {canDecide && <Button size="sm" onClick={() => onApprove(row)}>{t('approvals.approve')}</Button>}
+              {canDecide && !onWithdraw && <Button size="sm" variant="outline" onClick={() => onReject(row)}>{t('approvals.reject')}</Button>}
+              {onWithdraw && <Button size="sm" variant="outline" onClick={() => onWithdraw(row)}>{t('approvals.withdraw')}</Button>}
             </div>
           ) : (
             <span className="text-sm text-muted-foreground">—</span>

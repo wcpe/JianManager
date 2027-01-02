@@ -33,7 +33,7 @@ func (s *DeliveryService) checkRollbackBinding(b *model.DeliveryBatch) error {
 	if err := s.db.Where("delivery_id = ?", b.ID).First(&o).Error; err != nil {
 		return ErrDeliveryApprovalRequired
 	}
-	if b.JarLockID != o.JarLockID || b.JarLockDigest != o.JarLockDigest || o.CreatedBy == 0 || o.ApprovedBy == 0 || o.ApprovedBy == o.CreatedBy || o.ApprovalState != model.RollbackApprovalApproved ||
+	if b.JarLockID != o.JarLockID || b.JarLockDigest != o.JarLockDigest || o.CreatedBy == 0 || o.ApprovedBy == 0 || o.ApprovalState != model.RollbackApprovalApproved ||
 		(o.State != model.RollbackStatusRunning && !(o.State == model.RollbackStatusPaused &&
 			(o.FailureCode == "DELIVERY_APPROVAL_REQUIRED" || o.FailureCode == "DELIVERY_PAUSED"))) {
 		return ErrDeliveryApprovalRequired
@@ -50,7 +50,7 @@ func (s *DeliveryService) checkRollbackBinding(b *model.DeliveryBatch) error {
 	if err != nil || digest == "" || digest != o.ReplayDigest {
 		return ErrDeliveryManifestChanged
 	}
-	if s.rollbackAuthorizer == nil || !s.rollbackAuthorizer(o.CreatedBy, o.ApprovedBy, ids) {
+	if (o.CreatedBy == o.ApprovedBy && (!s.canReviewOwn(o.CreatedBy, ids) || o.Environment != "test" && o.Environment != "dev")) || s.rollbackAuthorizer == nil || !s.rollbackAuthorizer(o.CreatedBy, o.ApprovedBy, ids) {
 		return ErrDeliveryApprovalRequired
 	}
 	return nil
@@ -60,7 +60,7 @@ func (s *DeliveryService) QueueRollback(ctx context.Context, o model.RollbackOrd
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
-	if o.CreatedBy == 0 || o.ApprovedBy == 0 || o.CreatedBy == o.ApprovedBy || o.ApprovalState != model.RollbackApprovalApproved || o.ReplayManifestID == 0 {
+	if o.CreatedBy == 0 || o.ApprovedBy == 0 || o.ApprovalState != model.RollbackApprovalApproved || o.ReplayManifestID == 0 {
 		return 0, ErrDeliveryApprovalRequired
 	}
 	in := DeliveryInput{JarLockID: o.JarLockID, JarLockDigest: o.JarLockDigest, ManifestID: fmt.Sprint(o.ReplayManifestID), TargetIDs: targets, Mode: "auto", IdempotencyKey: fmt.Sprintf("rollback-%d-%s", o.ID, o.RequestDigest)}
@@ -76,7 +76,7 @@ func (s *DeliveryService) QueueRollback(ctx context.Context, o model.RollbackOrd
 	if expected == "" || expected != o.ReplayDigest {
 		return 0, ErrDeliveryManifestChanged
 	}
-	if s.rollbackAuthorizer == nil || !s.rollbackAuthorizer(o.CreatedBy, o.ApprovedBy, ids) {
+	if (o.CreatedBy == o.ApprovedBy && (!s.canReviewOwn(o.CreatedBy, ids) || o.Environment != "test" && o.Environment != "dev")) || s.rollbackAuthorizer == nil || !s.rollbackAuthorizer(o.CreatedBy, o.ApprovedBy, ids) {
 		return 0, ErrDeliveryApprovalRequired
 	}
 	batch, _, err := s.createDelivery(in, o.CreatedBy)

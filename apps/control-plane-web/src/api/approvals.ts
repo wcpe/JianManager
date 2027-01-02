@@ -27,6 +27,7 @@ export function approvalStatusLabel(t: (k: string) => string, status: string): s
 }
 
 export interface ApprovalTicketInfo {
+  canSelfReview?: boolean
   id: number
   uuid: string
   applicantUserId: number

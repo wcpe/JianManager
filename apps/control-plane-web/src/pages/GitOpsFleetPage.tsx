@@ -59,6 +59,7 @@ function WaveView({ id }: { id: number }) {
   const w = query.data
   if (!w || w.id !== id || query.isError) return <p role="status">{t(query.isPending ? 'common.loading' : deskError(query.error))}</p>
   const mine = viewer === w.ownerId
+  const selfReview = mine && w.orders.length > 0 && w.orders.every(row => row.canSelfReview === true)
   const busy = query.isFetching || act.isPending
   const executable = mine && ['ready', 'paused', 'blocked'].includes(w.state) && w.orders[w.position]?.state === 'ready'
   const inverse = mine && w.kind !== 'rollback' && ['verified', 'paused', 'blocked', 'cancelled'].includes(w.state) && w.orders.some(x => ['verified', 'failed'].includes(x.state))
@@ -86,7 +87,8 @@ function WaveView({ id }: { id: number }) {
         <Files order={o} />
       </li>)}
     </ol>
-    {w.state === 'review' && (mine ? <p>{t('desk.waitReview')}</p> : reviewer && <>
+    {w.state === 'review' && (mine && !selfReview ? <p>{t('desk.waitReview')}</p> : reviewer && <>
+      {selfReview && <p className="text-warning-ink">{t('approvals.selfReview')}</p>}
       <label className="flex items-center gap-2"><input type="checkbox" checked={checked} onChange={e => setChecked(e.target.checked)} />{t('desk.reviewSafe')}</label>
       <Button disabled={busy || !checked} onClick={() => act.mutate('approve')}>{t('desk.approve')}</Button>{' '}
       <Button variant="outline" disabled={busy} onClick={() => act.mutate('reject')}>{t('desk.reject')}</Button>

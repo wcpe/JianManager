@@ -7,13 +7,19 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/wcpe/JianManager/internal/controlplane/model"
+	"github.com/wcpe/JianManager/internal/platform/gitopsconfig"
 	"github.com/wcpe/JianManager/proto/workerpb"
 )
 
 func TestManagedBaselineTransition(t *testing.T) {
-	for _, scenario := range []string{"success", "other-user", "stale", "offline", "drift", "generation", "disk-race", "restart", "new-head", "missing", "busy", "desk", "entry-changed", "transaction", "production"} {
+	for _, scenario := range []string{"success", "rewritten", "mismatch", "semantic-race", "stale-semantic", "other-user", "stale", "offline", "drift", "generation", "disk-race", "restart", "new-head", "missing", "busy", "desk", "entry-changed", "transaction", "production"} {
 		t.Run(scenario, func(t *testing.T) {
-			svc, ctx, in, git, root := instanceGitFixture(t, "proxy")
+			backend := scenario == "rewritten" || scenario == "mismatch" || scenario == "semantic-race" || scenario == "stale-semantic"
+			role, platform := "proxy", "velocity"
+			if backend {
+				role, platform = "backend", "paper"
+			}
+			svc, ctx, in, git, root := instanceGitFixture(t, role)
 			env := "test"
 			if scenario == "production" {
 				env = "prod"
@@ -21,8 +27,11 @@ func TestManagedBaselineTransition(t *testing.T) {
 			in.Environment = env
 			db := svc.db
 			require.NoError(t, db.AutoMigrate(&model.DeliveryBatch{}, &model.DeliveryTarget{}, &model.ReleaseOperation{}))
-			require.NoError(t, db.Model(&model.Instance{}).Where("id=?", in.InstanceID).Update("tags", `["environment:`+env+`","namespace:`+env+`","platform:velocity"]`).Error)
+			require.NoError(t, db.Model(&model.Instance{}).Where("id=?", in.InstanceID).Update("tags", `["environment:`+env+`","namespace:`+env+`","platform:`+platform+`"]`).Error)
 			name := "velocity.toml"
+			if backend {
+				name = "server.properties"
+			}
 			nextRoot := strings.ReplaceAll(root, "sandbox", env)
 			files := advancingReader{nextRoot + "instance.yaml": strings.ReplaceAll(git[root+"instance.yaml"], "sandbox", env), nextRoot + "files/" + name: git[root+"files/"+name]}
 			svc.WithGitReader(files)
@@ -45,6 +54,14 @@ func TestManagedBaselineTransition(t *testing.T) {
 			in.Revision = strings.Repeat("c", 40)
 			require.NoError(t, db.Model(&model.GitOpsSource{}).Where("id=1").Updates(map[string]any{"commit_sha": in.Revision, "tree_sha": strings.Repeat("d", 40), "state": "ready"}).Error)
 			files[nextRoot+"files/"+name] = "show-max-players=51"
+			if backend {
+				files[nextRoot+"files/"+name] = "motd=next"
+				live = "# generated\nmotd=local\n"
+				if scenario == "mismatch" {
+					live = "motd=modified"
+				}
+				w.files[name] = live
+			}
 			b, id = prepare()
 			_, e = svc.AdoptManagedFile(ctx, 7, in.InstanceID, b, id, in.Revision)
 			require.ErrorIs(t, e, ErrSourceChanged)
@@ -72,6 +89,15 @@ func TestManagedBaselineTransition(t *testing.T) {
 			w.calls.Store(0)
 			w.reply = func(_ context.Context, req *workerpb.SampleGitOpsConfigRequest, resp *workerpb.SampleGitOpsConfigResponse) error {
 				require.False(t, req.IncludeContent)
+				if backend {
+					resp.Files[0].SemanticSha256 = gitopsconfig.SemanticDigest(name, live)
+					if w.calls.Load() > 1 && scenario == "semantic-race" {
+						resp.Files[0].SemanticSha256 = ""
+					}
+					if w.calls.Load() > 1 && scenario == "stale-semantic" {
+						return db.Model(&model.GitOpsDrift{}).Where("owner_id=0").Update("expected_semantic_hash", "").Error
+					}
+				}
 				if w.calls.Load() == 1 {
 					return nil
 				}
@@ -94,7 +120,7 @@ func TestManagedBaselineTransition(t *testing.T) {
 			}
 			next, e := refresh()
 			want := prev
-			if scenario == "success" {
+			if scenario == "success" || scenario == "rewritten" {
 				require.NoError(t, e)
 				require.Equal(t, prev.ID, next.ID)
 				require.Equal(t, in.Revision, next.SourceCommit)

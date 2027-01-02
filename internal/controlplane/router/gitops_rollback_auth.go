@@ -47,7 +47,7 @@ func jarRollbackOrder(o *gitops.RollbackOrderView) bool {
 // DeliveryActorsAuthorized rechecks the original publisher and the human
 // ticket reviewer before both approval paths dispatch a frozen batch.
 func DeliveryActorsAuthorized(authz *service.AuthzService, applicant, reviewer uint, ids []uint) bool {
-	if authz == nil || applicant == 0 || reviewer == 0 || applicant == reviewer || len(ids) == 0 {
+	if authz == nil || applicant == 0 || reviewer == 0 || (applicant == reviewer && !authz.CanReviewOwnRelease(reviewer, ids)) || len(ids) == 0 {
 		return false
 	}
 	owner, err := authz.LoadUserAccess(applicant)
@@ -73,7 +73,7 @@ func RollbackActorsAuthorized(authz *service.AuthzService, creator, approver uin
 }
 
 func rollbackActorsAuthorized(authz *service.AuthzService, creator, approver uint, ids []uint, current *service.UserAccess) bool {
-	if authz == nil || creator == 0 || approver == 0 || creator == approver || len(ids) == 0 ||
+	if authz == nil || creator == 0 || approver == 0 || (creator == approver && !authz.CanReviewOwnRelease(approver, ids)) || len(ids) == 0 ||
 		(current != nil && current.UserID != creator && current.UserID != approver) {
 		return false
 	}
@@ -162,7 +162,7 @@ func rollbackWriteContext(c *gin.Context, authz *service.AuthzService, tokens *s
 	ctx = gitops.WithRollbackReviewer(ctx, allowed)
 	ctx = gitops.WithArtifactLockRecheck(ctx, refresh)
 	ctx = gitops.WithRollbackAuthorization(ctx, func(creator, approver uint, ids []uint) bool {
-		if !refresh() {
+		if !refresh() || creator == approver && !jarHumanSession(c) {
 			return false
 		}
 		for _, id := range ids {

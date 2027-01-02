@@ -21,13 +21,15 @@ import (
 // 最大人数 / favicon；players.sample 弱信息仅作「可能在线」参考（可被插件伪造/截断），
 // 实名名单只认 Query。
 type SLPSnapshot struct {
-	Motd          string   // description 扁平化 + 剥离颜色码后的纯文本
-	Version       string   // version.name，如 "1.20.4"
-	Protocol      int      // version.protocol
-	PlayersOnline int32    // players.online，缺项、null 或无效时为 -1
-	PlayersMax    int32    // players.max
-	PlayerSample  []string // players.sample 的玩家名（弱信息，不保证返回）
-	Favicon       string   // data:image/png;base64,...（可空）
+	// PlainDescription 仅供运行配置核对，带样式的组件不能用去色后的摘要证明。
+	PlainDescription string   `json:"-"`
+	Motd             string   // description 扁平化 + 剥离颜色码后的纯文本
+	Version          string   // version.name，如 "1.20.4"
+	Protocol         int      // version.protocol
+	PlayersOnline    int32    // players.online，缺项、null 或无效时为 -1
+	PlayersMax       int32    // players.max
+	PlayerSample     []string // players.sample 的玩家名（弱信息，不保证返回）
+	Favicon          string   // data:image/png;base64,...（可空）
 }
 
 const (
@@ -194,7 +196,7 @@ type slpStatusResponse struct {
 		Protocol int    `json:"protocol"`
 	} `json:"version"`
 	Players struct {
-		Max    int    `json:"max"`
+		Max    int32  `json:"max"`
 		Online *int32 `json:"online"`
 		Sample []struct {
 			Name string `json:"name"`
@@ -218,6 +220,15 @@ func parseSLPStatusJSON(raw []byte) (*SLPSnapshot, error) {
 		PlayersOnline: -1,
 		PlayersMax:    int32(resp.Players.Max),
 		Favicon:       resp.Favicon,
+	}
+	var plain string
+	if json.Unmarshal(resp.Description, &plain) == nil {
+		snap.PlainDescription = plain
+	} else {
+		var component map[string]json.RawMessage
+		if json.Unmarshal(resp.Description, &component) == nil && len(component) == 1 && json.Unmarshal(component["text"], &plain) == nil {
+			snap.PlainDescription = plain
+		}
 	}
 	if online := resp.Players.Online; online != nil && *online >= 0 {
 		snap.PlayersOnline = *online

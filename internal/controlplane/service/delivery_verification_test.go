@@ -2,6 +2,7 @@ package service
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -42,6 +43,7 @@ func TestApprovalCancellationKeepsOneNotice(t *testing.T) {
 			case "withdraw", "previous":
 				_, e = approvals.Withdraw(ticket.ID, req.CreatedBy)
 			case "reject":
+				approvals.reviewDelivery = func(row *model.ApprovalTicket, actor uint) bool { return row.ID == ticket.ID && actor == 9 }
 				_, e = approvals.Decide(t.Context(), DecideApprovalParams{TicketID: ticket.ID, ActorUserID: 9})
 			case "expire":
 				approvals.now = func() time.Time { return ticket.ExpiresAt.Add(time.Second) }
@@ -111,7 +113,7 @@ func TestHistoryNeedsEveryReadback(t *testing.T) {
 
 func TestRuntimeRequiresFreshLiveValue(t *testing.T) {
 	now := time.Now().UTC()
-	c := velocityCandidate{inst: model.Instance{UUID: "sample", ServerPort: 25565}, target: model.DeliveryTarget{AppliedDigest: strings.Repeat("a", 64)}, max: 32, batch: model.DeliveryBatch{UpdatedAt: now.Add(-time.Minute)}}
+	c := runtimeCandidate{platform: "velocity", inst: model.Instance{UUID: "sample", ServerPort: 25565}, target: model.DeliveryTarget{AppliedDigest: strings.Repeat("a", 64)}, max: 32, batch: model.DeliveryBatch{UpdatedAt: now.Add(-time.Minute)}}
 	r := &workerpb.SafeLifecycleReceipt{ProcessId: uuid.NewString(), InstanceUuid: "sample", CheckedAtMs: now.UnixMilli(), State: "RUNNING"}
 	require.Nil(t, c.proof(r))
 	obs := workerpb.VelocityObservation{ServerPort: 25565, ObservedMax: 32, ConfiguredMax: 32, ProcessStartedMs: now.Add(-time.Second).UnixMilli(), FileModifiedMs: now.Add(-30 * time.Second).UnixMilli(), ConfigDigest: c.target.AppliedDigest}
@@ -166,8 +168,8 @@ func TestCancellationRetainsSubmittedOrder(t *testing.T) {
 func TestMissingPreimageCannotProveRuntime(t *testing.T) {
 	row := model.DeliveryTarget{ID: 7}
 	r := deliveryRecord{steps: map[uint]map[string]model.DeliveryStep{row.ID: {"apply": {Receipt: "written:1,unchanged:0"}}}}
-	require.Nil(t, r.velocityChange(row))
-	require.False(t, r.singleVelocity(row))
+	require.Nil(t, r.configChange(row, "velocity.toml"))
+	require.False(t, r.singleConfig(row, "velocity.toml"))
 	db := testdb.New(t)
 	b := model.DeliveryBatch{UUID: uuid.NewString(), State: model.DeliveryBatchSucceeded, TaskID: "job", CreatedBy: 13}
 	require.NoError(t, db.Create(&b).Error)
@@ -227,5 +229,196 @@ func TestPausedActivationRequiresEvidence(t *testing.T) {
 		require.Len(t, r.Items[0].Steps, 1)
 		require.Equal(t, want, r.Items[0].Steps[0].State)
 		require.NoError(t, db.Model(&step).Update("state", model.DeliveryStepFailed).Error)
+	}
+}
+
+func TestBackendProofBindsPlatformGenerationAndObservedSettings(t *testing.T) {
+	for _, platform := range []string{"paper", "folia"} {
+		t.Run(platform, func(t *testing.T) {
+			cfg := runtimeDelta("server.properties", []byte("max-players=19\nmotd=A\n"), []byte("motd=B\nmax-players=20\n"))
+			require.NotNil(t, cfg)
+			now := time.Now()
+			inst := model.Instance{UUID: uuid.NewString(), Role: model.InstanceRoleBackend, ServerPort: 25565, Tags: fmt.Sprintf(`["environment:test","namespace:test","platform:%s"]`, platform)}
+			c := runtimeCandidate{inst: inst, platform: runtimePlatform(&inst), semantic: cfg.Semantic, max: 20, motd: cfg.MOTD, batch: model.DeliveryBatch{UpdatedAt: now.Add(-time.Minute)}}
+			live := &workerpb.BackendObservation{ServerPort: 25565, ObservedMax: 20, ConfigDigest: strings.Repeat("f", 64), SemanticDigest: cfg.Semantic, MotdDigest: cfg.MOTD, ProcessStartedMs: now.Add(-time.Second).UnixMilli()}
+			r := &workerpb.SafeLifecycleReceipt{ProcessId: uuid.NewString(), CheckedAtMs: now.UnixMilli(), State: "RUNNING", InstanceUuid: inst.UUID, Backend: live}
+			proof := c.proof(r)
+			require.NotNil(t, proof)
+			require.True(t, proof.MOTDVerified)
+			require.Equal(t, platform, proof.Platform)
+			require.Equal(t, 20, proof.ObservedMax)
+			p := JarPlan{Plugin: "Sample", Version: "1.0", Platform: platform}
+			p.Settings.Semantic, p.Settings.Max, p.Settings.MOTD = c.semantic, 20, c.motd
+			entry := &model.JarRuntimeEvidence{Plugin: "Sample", Version: "1.0", Enabled: true, Platform: platform}
+			require.True(t, verifyJarBackend(&inst, p, proof.Generation, r, entry))
+			require.False(t, verifyJarBackend(&inst, p, strings.Repeat("d", 64), r, entry))
+			entry.Enabled = false
+			require.False(t, verifyJarBackend(&inst, p, proof.Generation, r, entry))
+			r.Backend = nil
+			require.Nil(t, c.proof(r))
+			r.Backend = live
+			live.ObservedMax = 21
+			require.Nil(t, c.proof(r))
+			live.ObservedMax = 20
+			live.MotdDigest = ""
+			require.Nil(t, c.proof(r))
+			live.MotdDigest = cfg.MOTD
+			live.SemanticDigest = cfg.After
+			require.Nil(t, c.proof(r))
+			live.SemanticDigest = cfg.Semantic
+			live.ProcessStartedMs = c.batch.UpdatedAt.UnixMilli()
+			require.Nil(t, c.proof(r))
+			inst.Tags = `["platform:paper","platform:folia"]`
+			require.Empty(t, runtimePlatform(&inst))
+			inst.Tags = `["platform:velocity"]`
+			require.Empty(t, runtimePlatform(&inst))
+		})
+	}
+}
+
+func TestDeliveryVisibilityRequiresAllTargetsBeforePaging(t *testing.T) {
+	db := testdb.New(t)
+	s := NewDeliveryService(db, nil, nil)
+	var visible uint
+	for n, ids := range [][]uint{{3}, {3, 5}, {5}, {}} {
+		b := model.DeliveryBatch{UUID: uuid.NewString(), IdempotencyKey: uuid.NewString(), State: model.DeliveryBatchSucceeded}
+		require.NoError(t, db.Create(&b).Error)
+		for _, id := range ids {
+			require.NoError(t, db.Create(&model.DeliveryTarget{BatchID: b.ID, TargetID: id}).Error)
+		}
+		if n == 0 {
+			visible = b.ID
+		}
+		require.Equal(t, n == 0, s.BatchVisible(b.ID, []uint{3}, true))
+		require.False(t, s.BatchVisible(b.ID, nil, true))
+	}
+	rows, total, e := s.ListVisible("", "", 1, 1, []uint{3}, true)
+	require.NoError(t, e)
+	require.EqualValues(t, 1, total)
+	require.Len(t, rows, 1)
+	require.Equal(t, visible, rows[0].ID)
+}
+
+func TestDeliveryScopeTracksDeployment(t *testing.T) {
+	db := testdb.New(t)
+	auth := NewAuthzService(db)
+	auth.SetDeployment(&Deployment{Role: DevelopmentPlane})
+	i := model.Instance{Name: "sample", UUID: uuid.NewString(), Tags: `["environment:test","namespace:test"]`}
+	require.NoError(t, db.Create(&i).Error)
+	require.NoError(t, db.Create(&model.GroupInstance{GroupID: 1, InstanceID: i.ID}).Error)
+	for _, a := range []*UserAccess{{IsPlatformAdmin: true}, {AccessibleGroups: map[uint]struct{}{1: {}}}} {
+		for _, probe := range []struct {
+			tags    string
+			allowed bool
+		}{
+			{`["environment:test","namespace:test"]`, true},
+			{`["environment:prod","namespace:prod"]`, false},
+			{`["environment:test","namespace:prod"]`, false},
+		} {
+			require.NoError(t, db.Model(&i).Update("tags", probe.tags).Error)
+			ids, scoped, e := auth.DeliveryScope(a)
+			require.NoError(t, e)
+			require.True(t, scoped)
+			require.Equal(t, probe.allowed, slices.Contains(ids, i.ID))
+		}
+	}
+}
+
+func TestInterruptedPairReleasesOnlyAfterTicketRecovery(t *testing.T) {
+	for _, state := range []model.DeliveryBatchState{model.DeliveryBatchPreparing, model.DeliveryBatchApplying} {
+		t.Run(string(state), func(t *testing.T) {
+			db := testdb.New(t)
+			tickets := NewApprovalService(db)
+			tasks := NewTaskService(db)
+			s := NewDeliveryService(db, tasks, tickets)
+			b := model.DeliveryBatch{UUID: uuid.NewString(), TaskID: uuid.NewString(), CreatedBy: 3, State: state, JarLockID: strings.Repeat("f", 64)}
+			require.NoError(t, db.Create(&b).Error)
+			_, e := tasks.CreateTask(b.TaskID, 0, TaskKindGitOpsDelivery, "publish", "sample", b.CreatedBy)
+			require.NoError(t, e)
+			ticket := model.ApprovalTicket{Action: deliveryApprovalAction, ApplicantUserID: b.CreatedBy, TargetID: fmt.Sprint(b.ID), TargetType: "delivery_batch", Status: model.ApprovalStatusExecuting}
+			require.NoError(t, db.Create(&ticket).Error)
+			require.NoError(t, db.Model(&b).Update("approval_id", ticket.ID).Error)
+			target := model.DeliveryTarget{TargetID: 5, BatchID: b.ID, AppliedDigest: strings.Repeat("e", 64), State: model.DeliveryTargetStateReadbackOK}
+			require.NoError(t, db.Create(&target).Error)
+			require.NoError(t, s.RecoverInterruptedPairs(t.Context()))
+			require.True(t, applyingPair(db, target.TargetID))
+			_, _, e = tickets.RecoverInterruptedExecutions()
+			require.NoError(t, e)
+			for range 3 {
+				require.NoError(t, s.RecoverInterruptedPairs(t.Context()))
+			}
+			require.False(t, applyingPair(db, target.TargetID))
+			var row model.DeliveryTarget
+			require.NoError(t, db.First(&row, target.ID).Error)
+			require.Equal(t, target.AppliedDigest, row.AppliedDigest)
+			require.Equal(t, "PAIRED_DELIVERY_UNCONFIRMED", row.LastError)
+			var events []model.DeliveryEvent
+			require.NoError(t, db.Where("batch_id=?", b.ID).Find(&events).Error)
+			require.Len(t, events, 1)
+			require.Equal(t, "delivery.interrupted", events[0].Kind)
+			var job model.Task
+			require.NoError(t, db.Where("task_id=?", b.TaskID).First(&job).Error)
+			require.Equal(t, model.TaskStateFailed, job.State)
+			require.Error(t, s.Execute(b.ID))
+		})
+	}
+}
+
+func TestOwnDeliveryNeedsLiveDevelopmentAdmin(t *testing.T) {
+	for _, mode := range []string{"allow", "closed", "member", "token", "agent", "revoked", "changed-target", "direct"} {
+		t.Run(mode, func(t *testing.T) {
+			db := testdb.New(t)
+			a := NewApprovalService(db)
+			svc := NewDeliveryService(db, NewTaskService(db), a)
+			svc.SetDevMode(mode != "closed")
+			svc.SetDeployment(&Deployment{Role: DevelopmentPlane})
+			svc.RegisterApproval(nil, func(owner, reviewer uint, ids []uint) bool { return owner == reviewer && len(ids) == 1 })
+			user := model.User{Username: "example", Role: model.RolePlatformAdmin}
+			if mode == "member" {
+				user.Role = model.RoleMember
+			}
+			require.NoError(t, db.Create(&user).Error)
+			i := model.Instance{Name: "example", UUID: uuid.NewString(), Tags: `["environment:test","namespace:test"]`, Status: model.InstanceStatusRunning}
+			require.NoError(t, db.Create(&i).Error)
+			m := model.ReleaseManifest{CreatedBy: user.ID, Environment: "test", Revision: 1, State: "verified", Digest: strings.Repeat("a", 64)}
+			require.NoError(t, db.Create(&m).Error)
+			require.NoError(t, db.Create(&model.ReleaseManifestTargetSnapshot{ManifestID: m.ID, TargetID: i.ID, Authorized: true, Online: true}).Error)
+			require.NoError(t, db.Create(&model.ReleaseManifestItem{ManifestID: m.ID, Kind: "config", TargetID: i.ID, Source: "git", Path: "server.properties", Digest: strings.Repeat("a", 64)}).Error)
+			b, _, e := svc.Create(DeliveryInput{ManifestID: fmt.Sprint(m.ID), TargetIDs: []uint{i.ID}, Mode: "approval", IdempotencyKey: uuid.NewString()}, user.ID)
+			require.NoError(t, e)
+			ticket, e := a.GetApproval(*b.ApprovalID, nil)
+			require.NoError(t, e)
+			if mode == "direct" {
+				_, e = svc.Approve(b.ID, 1, "确认", user.ID)
+				require.NoError(t, e)
+				return
+			}
+			request := DecideApprovalParams{TicketID: ticket.ID, ActorUserID: user.ID, ActorCanSelfDecide: true, Approve: true, ActorIsAgent: mode == "agent", ActorIsUserToken: mode == "token"}
+			require.Equal(t, mode != "closed" && mode != "member", a.CanReviewOwnDelivery(ticket, user.ID))
+			_, e = a.Decide(t.Context(), request)
+			switch mode {
+			case "closed", "member":
+				require.ErrorIs(t, e, ErrApprovalSelfDecision)
+				return
+			case "agent", "token":
+				require.ErrorIs(t, e, ErrApprovalAgentCannotDecide)
+				return
+			}
+			require.NoError(t, e)
+			_, e = a.ClaimForExecution(t.Context(), ticket.ID)
+			require.NoError(t, e)
+			claimed, e := a.GetApproval(ticket.ID, nil)
+			require.NoError(t, e)
+			require.NoError(t, svc.validateDeliveryTicket(b, 0, claimed))
+			if mode == "revoked" {
+				require.NoError(t, db.Model(&user).Update("role", model.RoleMember).Error)
+			}
+			if mode == "changed-target" {
+				require.NoError(t, db.Model(&i).Update("tags", `["environment:prod","namespace:prod"]`).Error)
+			}
+			if mode != "allow" {
+				require.Error(t, svc.validateDeliveryTicket(b, 0, claimed))
+			}
+		})
 	}
 }

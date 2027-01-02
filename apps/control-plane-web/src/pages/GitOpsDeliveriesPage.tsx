@@ -1,3 +1,5 @@
+import { RuntimeValues } from '@/components/views/notifications/RuntimeValues'
+import { validRuntimeFacts } from '@/api/gitOpsJars'
 import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Link, useParams, useSearchParams } from 'react-router'
@@ -70,7 +72,8 @@ function verified(batch: GitOpsDeliveryBatch) {
       !Number.isSafeInteger(v.fileCount) || v.fileCount < v.targetCount || !/^[a-f0-9]{64}$/.test(v.manifestDigest)) return
   if (v.kind === 'runtime_verified') {
     const started = Date.parse(v.processStartedAt ?? '')
-    if (!v.observedMax || !Number.isSafeInteger(v.observedMax) || v.observedMax <= 0 || !/^[a-f0-9]{64}$/.test(v.generation ?? '') || v.targetCount !== 1 || v.fileCount !== 1 ||
+    if (!validRuntimeFacts(v) || !/^[a-f0-9]{64}$/.test(v.generation ?? '') || v.targetCount !== 1 ||
+        v.fileCount > (v.platform === 'paper' || v.platform === 'folia' ? 3 : 1) ||
         !(started > Date.parse(batch.updatedAt) && started < Date.parse(v.checkedAt))) return
     return v
   }
@@ -140,7 +143,7 @@ function StepReceipt({ step }: { step: GitOpsDeliveryStep }) {
 }
 
 const knownEvents = new Set(['created', 'approved', 'paused', 'resumed', 'file_readback',
-  'historical_readback', 'superseded', 'runtime_verified', 'approval_reconciled', 'velocity_delta', 'activation_recorded', 'serving_confirmed', 'sample_pending', 'target_readback', 'target_activated', 'target_failed', 'finished'])
+  'historical_readback', 'superseded', 'runtime_verified', 'approval_reconciled', 'velocity_delta', 'backend_delta', 'activation_recorded', 'serving_confirmed', 'sample_pending', 'target_readback', 'target_activated', 'target_failed', 'finished'])
 
 function StepsTable({ steps, targets }: { steps: GitOpsDeliveryStep[]; targets: GitOpsDeliveryTarget[] }) {
   const { t } = useTranslation()
@@ -310,7 +313,7 @@ function DeliveryDetail({ id, canWrite, canReclaim }: { id: number; canWrite: bo
       {proof && <section data-testid="delivery-verification" className="space-y-1 rounded-md border bg-muted/20 p-3 text-sm">
         <strong>{t(`inbox.states.${proof.kind}`)}</strong>
         {proof.kind === 'runtime_verified' ? <>
-          <p>{t('gitOpsDeliveries.observedMax', { value: proof.observedMax })}</p>
+          <p><RuntimeValues {...proof} /></p>
           <p className="text-xs text-muted-foreground">{t('gitOpsDeliveries.processStart')} <Time value={proof.processStartedAt!} />
             {' · '}{t('gitOpsDeliveries.proofTime')} <Time value={proof.checkedAt} /></p>
         </> : <p>{t(proof.kind === 'historical_readback' ? proof.evidenceRestricted ? 'gitOpsDeliveries.proofPrivate' : 'gitOpsDeliveries.proofHistory' : proof.evidenceBatches?.length ? 'gitOpsDeliveries.proofReplaced' : 'gitOpsDeliveries.replacedOther', {

@@ -55,7 +55,7 @@ func launchSafeTarget(t *testing.T, command, stopCommand string) (*Manager, *wor
 func TestSafeStopNeedsSameGenerationAndZeroPlayers(t *testing.T) {
 	m, req, file := launchSafeTarget(t, `read cmd; echo "$cmd" > stopped; echo "$JM_GAME_RUN_ID" > seen; exit 0`, "stop")
 	ctx := context.Background()
-	empty := func(port int) bool { return port == 25565 }
+	empty := func(pid, port int) bool { return pid > 0 && port == 25565 }
 	orig := req.ExpectedProcessId
 	req.ExpectedProcessId = uuid.NewString()
 	_, err := m.StopSafelyContext(ctx, req, empty)
@@ -65,7 +65,7 @@ func TestSafeStopNeedsSameGenerationAndZeroPlayers(t *testing.T) {
 	_, err = m.StopSafelyContext(ctx, req, empty)
 	require.ErrorIs(t, err, ErrSafeStopBlocked)
 	req.Target.ServerPort--
-	_, err = m.StopSafelyContext(ctx, req, func(int) bool { return false })
+	_, err = m.StopSafelyContext(ctx, req, func(int, int) bool { return false })
 	require.ErrorIs(t, err, ErrSafeStopBlocked)
 	req.ValidUntilMs = time.Now().UnixMilli() - 1
 	_, err = m.StopSafelyContext(ctx, req, empty)
@@ -95,7 +95,7 @@ func TestSafeStopNeverEscalatesOnTimeout(t *testing.T) {
 	m, req, file := launchSafeTarget(t, `read cmd; echo "$cmd" > stopped; sleep 20`, "stop")
 	ctx, cancel := context.WithTimeout(context.Background(), 600*time.Millisecond)
 	defer cancel()
-	_, err := m.StopSafelyContext(ctx, req, func(int) bool { return true })
+	_, err := m.StopSafelyContext(ctx, req, func(int, int) bool { return true })
 	require.Error(t, err)
 	require.FileExists(t, file)
 	_, err = m.InspectSafeLifecycle(context.Background(), req.Target)
@@ -111,10 +111,10 @@ func TestSafeStopVelocityEnd(t *testing.T) {
 	m, req, file := launchSafeTarget(t, `read cmd; echo "$cmd" > stopped; test "$cmd" = end`, "end")
 	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
 	defer cancel()
-	_, err := m.StopSafelyContext(ctx, req, func(int) bool { return false })
+	_, err := m.StopSafelyContext(ctx, req, func(int, int) bool { return false })
 	require.ErrorIs(t, err, ErrSafeStopBlocked)
 	require.NoFileExists(t, file)
-	receipt, err := m.StopSafelyContext(ctx, req, func(int) bool { return true })
+	receipt, err := m.StopSafelyContext(ctx, req, func(int, int) bool { return true })
 	require.NoError(t, err)
 	require.Equal(t, "STOPPED", receipt.State)
 	require.Equal(t, req.ExpectedProcessId, receipt.ProcessId)

@@ -99,7 +99,7 @@ func loadDeliveryRecord(db *gorm.DB, b model.DeliveryBatch) (*deliveryRecord, er
 		var ticket model.ApprovalTicket
 		if db.First(&ticket, *b.ApprovalID).Error != nil || ticket.ApplicantUserID != b.CreatedBy || ticket.Action != deliveryApprovalAction ||
 			ticket.TargetType != "delivery_batch" || ticket.TargetID != fmt.Sprint(b.ID) || ticket.Status != model.ApprovalStatusSucceeded ||
-			ticket.ConsumedAt == nil || ticket.DecidedByUserID == nil || *ticket.DecidedByUserID == b.CreatedBy || verifyDeliveryPayload(&b, ids, &ticket) != nil {
+			ticket.ConsumedAt == nil || ticket.DecidedByUserID == nil || (*ticket.DecidedByUserID == b.CreatedBy && !recordedSelfReview(db, b, ticket)) || verifyDeliveryPayload(&b, ids, &ticket) != nil {
 			return nil, ErrDeliveryApprovalStale
 		}
 	} else if b.Mode != "auto" {
@@ -372,4 +372,16 @@ func servingConfirmed(db *gorm.DB, b model.DeliveryBatch, t model.DeliveryTarget
 	var plan SafeReleasePlan
 	return json.Unmarshal([]byte(op.PlanJSON), &plan) == nil && plan.BatchID == b.ID && plan.InstanceID == t.TargetID && plan.ManifestDigest == b.ManifestDigest && plan.FilesDigest == t.AppliedDigest &&
 		op.NewProcessID != "" && op.NewProcessID == op.NewRunID && op.NewProcessID != plan.ProcessID
+}
+
+func recordedSelfReview(db *gorm.DB, b model.DeliveryBatch, t model.ApprovalTicket) bool {
+	if t.ApplicantKind != model.ApprovalApplicantHuman {
+		return false
+	}
+	var events []model.DeliveryEvent
+	if db.Where("batch_id=? AND kind=? AND created_by=?", b.ID, "delivery.approved", b.CreatedBy).Limit(2).Find(&events).Error != nil || len(events) != 1 {
+		return false
+	}
+	var proof struct{ SelfReview bool }
+	return json.Unmarshal([]byte(events[0].Payload), &proof) == nil && proof.SelfReview
 }

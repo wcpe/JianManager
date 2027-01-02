@@ -123,7 +123,9 @@ function ManifestDetail({ id }: { id: number }) {
           </li>)}</ul>}
         </Panel>
         {confirm && canRequest && <DeliveryRequest key={row.digest} row={row} targets={targets} busy={busy}
-          velocity={rows.length === 1 && rows[0]?.path === 'velocity.toml'}
+          supportsJar={(rows.length === 1 && rows[0]?.path === 'velocity.toml') ||
+            (rows.some(i => i.path === 'server.properties') && rows.every(i =>
+              ['server.properties', 'config/paper-global.yml', 'config/paper-world-defaults.yml'].includes(i.path)))}
           close={() => setConfirm(false)} complete={batch => { setConfirm(false); navigate('/gitops/deliveries/' + batch) }} />}
       </>}
   </PageShell>

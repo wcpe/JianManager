@@ -18,6 +18,7 @@ import (
 )
 
 type ReleaseDesk struct {
+	adminReview       func(uint, []uint) bool
 	ArchiveAccess     func(user, group uint, review bool) bool
 	AgentWriteAllowed func(uint, uint, string, string) bool
 	snapshots         *SnapshotService
@@ -91,6 +92,7 @@ type deskPlan struct {
 	Source          string
 }
 type DeskDetail struct {
+	CanSelfReview bool `json:"canSelfReview,omitempty"`
 	model.ReleaseOperation
 	Live  bool       `json:"live"`
 	Files []deskFile `json:"files"`
@@ -161,7 +163,7 @@ func (s *ReleaseDesk) Detail(ctx context.Context, actor, id uint) (DeskDetail, e
 	if !s.plane.permits(o.Environment) || operationDigest(&o) != o.Digest || json.Unmarshal([]byte(o.Plan), &plan) != nil {
 		return DeskDetail{}, ErrDeskBlocked
 	}
-	return DeskDetail{o, plan.Live, plan.Files}, nil
+	return DeskDetail{ReleaseOperation: o, Live: plan.Live, Files: plan.Files, CanSelfReview: actor == o.OwnerID && o.State == "review" && s.maySelfReview(actor, o.InstanceID)}, nil
 }
 
 func deskText(p, body string) (deskValue, error) {
@@ -559,16 +561,16 @@ func (s *ReleaseDesk) prepareRequest(ctx context.Context, actor uint, in DeskReq
 		o.State = "ready"
 	}
 	if !persist {
-		return DeskDetail{o, in.Live, plan.Files}, nil
+		return DeskDetail{ReleaseOperation: o, Live: in.Live, Files: plan.Files}, nil
 	}
 	if err = s.db.WithContext(ctx).Create(&o).Error; err != nil {
 		return DeskDetail{}, err
 	}
-	return DeskDetail{o, in.Live, plan.Files}, nil
+	return DeskDetail{ReleaseOperation: o, Live: in.Live, Files: plan.Files}, nil
 }
 
 func (s *ReleaseDesk) preflight(ctx context.Context, i *model.Instance, p deskPlan, owner, reviewer uint) error {
-	if p.Binding != deskBinding(i) || !s.allowed(owner, i.ID, false) || reviewer != 0 && (!s.allowed(reviewer, i.ID, true) || owner == reviewer) {
+	if p.Binding != deskBinding(i) || !s.allowed(owner, i.ID, false) || reviewer != 0 && (!s.allowed(reviewer, i.ID, true) || owner == reviewer && !s.maySelfReview(owner, i.ID)) {
 		return gitops.ErrForbidden
 	}
 	if p.Proof != nil {
@@ -647,7 +649,7 @@ func (s *ReleaseDesk) act(ctx context.Context, actor, id uint, action string, in
 	}
 	if p.WindowID != 0 && (action == "approve" || action == "execute") {
 		w, e := s.windowReady(ctx, p.WindowID, o.OwnerID, i.ID, p.WindowRevision, "")
-		if e != nil || o.ID != w.OrderID || o.Kind != "test" || env != "test" || action == "execute" && (o.ReviewerID == 0 || o.ReviewerID == o.OwnerID) {
+		if e != nil || o.ID != w.OrderID || o.Kind != "test" || env != "test" || action == "execute" && (o.ReviewerID == 0 || o.ReviewerID == o.OwnerID && !s.maySelfReview(o.OwnerID, i.ID)) {
 			return DeskDetail{}, ErrDeskBlocked
 		}
 	}
@@ -659,7 +661,7 @@ func (s *ReleaseDesk) act(ctx context.Context, actor, id uint, action string, in
 		}
 		update["state"] = "cancelled"
 	case "approve", "reject":
-		if o.State != "review" || o.OwnerID == actor || !s.allowed(actor, i.ID, true) || !time.Now().Before(o.ExpiresAt) {
+		if o.State != "review" || (o.OwnerID == actor && !s.maySelfReview(actor, i.ID)) || !s.allowed(actor, i.ID, true) || !time.Now().Before(o.ExpiresAt) {
 			return DeskDetail{}, gitops.ErrForbidden
 		}
 		update["state"] = "rejected"
@@ -697,7 +699,7 @@ func (s *ReleaseDesk) act(ctx context.Context, actor, id uint, action string, in
 		}
 		update["needs_sync"] = false
 	case "execute":
-		if actor != o.OwnerID || o.State != "ready" || !time.Now().Before(o.ExpiresAt) || in.Confirmation != i.Name || (env == "prod" || env == "staging" || p.SourceRevision != 0 || p.Independent) && (o.ReviewerID == 0 || o.ReviewerID == actor) {
+		if actor != o.OwnerID || o.State != "ready" || !time.Now().Before(o.ExpiresAt) || in.Confirmation != i.Name || (env == "prod" || env == "staging" || p.SourceRevision != 0 || p.Independent) && (o.ReviewerID == 0 || o.ReviewerID == actor && !s.maySelfReview(actor, i.ID)) {
 			return DeskDetail{}, gitops.ErrForbidden
 		}
 		if err = s.preflight(ctx, i, p, o.OwnerID, o.ReviewerID); err != nil {
@@ -835,7 +837,7 @@ func (s *ReleaseDesk) apply(ctx context.Context, i *model.Instance, o *model.Rel
 	var done []string
 	fail := func() (string, string, error) { return "failed", strings.Join(done, ","), ErrDeskBlocked }
 	authorized := func() bool {
-		return ctx.Err() == nil && s.allowed(o.OwnerID, i.ID, false) && ((o.Environment != "prod" && o.Environment != "staging" && p.WindowID == 0 && p.SourceRevision == 0 && !p.Independent) || o.ReviewerID != 0 && o.OwnerID != o.ReviewerID && s.allowed(o.ReviewerID, i.ID, true))
+		return ctx.Err() == nil && s.allowed(o.OwnerID, i.ID, false) && ((o.Environment != "prod" && o.Environment != "staging" && p.WindowID == 0 && p.SourceRevision == 0 && !p.Independent) || o.ReviewerID != 0 && (o.OwnerID != o.ReviewerID || s.maySelfReview(o.OwnerID, i.ID)) && s.allowed(o.ReviewerID, i.ID, true))
 	}
 	if !authorized() {
 		return fail()
@@ -1048,4 +1050,18 @@ func (s *ReleaseDesk) inspectPlan(ctx context.Context, i *model.Instance, p desk
 
 func canColdStart(i *model.Instance) bool {
 	return i != nil && i.PID == 0 && i.RuntimeDriftPID == 0 && (i.Status == model.InstanceStatusStopped || i.Status == model.InstanceStatusCrashed)
+}
+
+// SetAdminReview 由控制面注入实时身份与目标检查，未装配时坚持独立复核。
+func (s *ReleaseDesk) SetAdminReview(check func(uint, []uint) bool) { s.adminReview = check }
+func (s *ReleaseDesk) maySelfReview(actor uint, ids ...uint) bool {
+	if s.adminReview == nil || s.allowed == nil || actor == 0 || len(ids) == 0 || !s.adminReview(actor, ids) {
+		return false
+	}
+	for _, id := range ids {
+		if !s.allowed(actor, id, false) || !s.allowed(actor, id, true) {
+			return false
+		}
+	}
+	return true
 }

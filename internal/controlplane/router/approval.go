@@ -35,7 +35,8 @@ import (
 
 // ApprovalHandler 审批中心处理器。
 type ApprovalHandler struct {
-	svc *service.ApprovalService
+	authz *service.AuthzService
+	svc   *service.ApprovalService
 	// exec 批准后触发执行。nil 时只落状态不执行——
 	// 但那样批准就成了空操作，因此装配层必须注入。
 	exec *service.ApprovalExecutor
@@ -80,7 +81,7 @@ func (h *ApprovalHandler) ListOwn(c *gin.Context) {
 		respondApprovalErr(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"items": approvalPublicList(items)})
+	c.JSON(http.StatusOK, gin.H{"items": h.views(c, items)})
 }
 
 // GetOwn GET /approvals/own/:id
@@ -99,7 +100,7 @@ func (h *ApprovalHandler) GetOwn(c *gin.Context) {
 		respondApprovalErr(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, approvalPublicView(t))
+	h.respondTicket(c, t)
 }
 
 // Withdraw POST /approvals/own/:id/withdraw
@@ -118,7 +119,7 @@ func (h *ApprovalHandler) Withdraw(c *gin.Context) {
 		respondApprovalErr(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, approvalPublicView(t))
+	h.respondTicket(c, t)
 }
 
 // ListPending GET /approvals（待审列表，可按 status 过滤看历史）
@@ -139,7 +140,7 @@ func (h *ApprovalHandler) ListPending(c *gin.Context) {
 		respondApprovalErr(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"items": approvalPublicList(items)})
+	c.JSON(http.StatusOK, gin.H{"items": h.views(c, items)})
 }
 
 // normalizeApprovalListStatus 把查询参数归一成服务层的 status 过滤值。
@@ -172,7 +173,7 @@ func (h *ApprovalHandler) GetTicket(c *gin.Context) {
 		respondApprovalErr(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, approvalPublicView(t))
+	h.respondTicket(c, t)
 }
 
 // Approve POST /approvals/:id/approve
@@ -249,7 +250,7 @@ func (h *ApprovalHandler) decide(c *gin.Context, approve bool) {
 			}
 		}(t.ID)
 	}
-	c.JSON(http.StatusOK, approvalPublicView(t))
+	h.respondTicket(c, t)
 }
 
 // respondApprovalErr 审批错误映射。
@@ -291,4 +292,66 @@ func parseApprovalID(c *gin.Context) (uint, bool) {
 		return 0, false
 	}
 	return uint(id), true
+}
+
+// 每个请求只读取一次当前实例范围，不按审批票和目标逐项查库。
+type reviewScope struct {
+	loaded  bool
+	all     bool
+	allowed map[uint]bool
+}
+
+func (h *ApprovalHandler) view(c *gin.Context, t *model.ApprovalTicket, scope *reviewScope) map[string]any {
+	out := approvalPublicView(t)
+	if t.Action == "gitops.delivery.apply" {
+		if !scope.loaded {
+			access := getAccess(c)
+			if access == nil || h.authz == nil {
+				return nil
+			}
+			ids, restricted, err := h.authz.DeliveryScope(access)
+			scope.loaded = true
+			if err != nil {
+				return nil
+			}
+			scope.all = !restricted
+			scope.allowed = make(map[uint]bool, len(ids))
+			for _, id := range ids {
+				scope.allowed[id] = true
+			}
+		}
+		// 冻结的交付摘要包含实例编号和制品版本，整批目标都可见时才能返回。
+		delivery, _ := out["delivery"].(map[string]any)
+		targets, _ := delivery["targetIds"].([]uint)
+		if len(targets) == 0 {
+			return nil
+		}
+		for _, id := range targets {
+			if id == 0 || !scope.all && !scope.allowed[id] {
+				return nil
+			}
+		}
+	}
+	if jarHumanSession(c) && middleware.IsPlatformAdmin(c) && h.svc.CanReviewOwnDelivery(t, currentUserID(c)) {
+		out["canSelfReview"] = true
+	}
+	return out
+}
+func (h *ApprovalHandler) views(c *gin.Context, rows []model.ApprovalTicket) []map[string]any {
+	out := make([]map[string]any, 0, len(rows))
+	var scope reviewScope
+	for i := range rows {
+		if v := h.view(c, &rows[i], &scope); v != nil {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+func (h *ApprovalHandler) respondTicket(c *gin.Context, t *model.ApprovalTicket) {
+	view := h.view(c, t, &reviewScope{})
+	if view == nil {
+		respondApprovalErr(c, service.ErrApprovalNotFound)
+		return
+	}
+	c.JSON(http.StatusOK, view)
 }

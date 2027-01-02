@@ -587,6 +587,7 @@ func setupWithAccessLog(svcs *Services, jwtSecret string, access gin.LoggerConfi
 				}
 			}
 			approvalHandler := NewApprovalHandler(svcs.Approval, svcs.ApprovalExec, svcs.Audit)
+			approvalHandler.authz = svcs.Authz
 			approvalHandler.RegisterRoutes(protected)
 			approvalHandler.RegisterAdminRoutes(
 				permRead("approval.read", "approval.decide"),
@@ -683,7 +684,7 @@ func setupWithAccessLog(svcs *Services, jwtSecret string, access gin.LoggerConfi
 		}
 		// P6 GitOps 交付看板：先完成批次/目标/步骤登记与状态控制，执行体后续接入。
 		if svcs.Delivery != nil {
-			NewDeliveryHandler(svcs.Delivery).RegisterRoutes(
+			NewDeliveryHandler(svcs.Delivery, svcs.Authz).RegisterRoutes(
 				protected,
 				middleware.RequireAnyPerm("release.read", "instance.read"),
 				middleware.RequireAnyPerm("release.write", "instance.write"),

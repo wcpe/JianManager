@@ -297,7 +297,7 @@ func (s *ReleaseDesk) WaveAct(ctx context.Context, actor, id uint, action string
 			if !slices.Contains([]string{"ready", "paused", "blocked", "review", "scheduled"}, v.State) {
 				return WaveDetail{}, ErrDeskBlocked
 			}
-		} else if v.State != "review" || actor == v.OwnerID {
+		} else if v.State != "review" || actor == v.OwnerID && slices.ContainsFunc(v.Orders, func(r DeskDetail) bool { return !r.CanSelfReview }) {
 			return WaveDetail{}, gitops.ErrForbidden
 		}
 		state := map[string]string{"approve": "ready", "reject": "rejected", "cancel": "cancelled"}[action]

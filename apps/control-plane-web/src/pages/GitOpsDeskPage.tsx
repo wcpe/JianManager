@@ -133,7 +133,7 @@ function Detail({ orderId, target, close }: { orderId: number; target: Target; c
   const owner = !row.waveId && applicant
   const pending = write.isPending || query.isFetching
   const act = (action: string) => write.mutate({ path: path + '/' + action, body: { digest: row.digest, confirmation } })
-  const canReview = !row.waveId && !owner && viewer != null && review && row.state === 'review' && !expired
+  const canReview = !row.waveId && (!owner || row.canSelfReview === true) && viewer != null && review && row.state === 'review' && !expired
   const canApply = owner && row.state === 'ready' && !expired
   const impact = row.live ? 'desk.liveHint' : row.kind === 'stop' ? 'desk.stopHint' : row.kind === 'start' ? 'desk.startHint' : 'desk.restartHint'
   return <WorkspaceDialog wide title={t('desk.kind.' + row.kind) + ' #' + row.id}
@@ -155,8 +155,9 @@ function Detail({ orderId, target, close }: { orderId: number; target: Target; c
     {['ready', 'review'].includes(row.state) && <div className="space-y-2 rounded-md bg-warning-weak p-3 text-sm text-warning-ink">
       <p>{t(impact)}</p><p>{t('desk.expires')} {new Date(row.expiresAt).toLocaleString()}</p>
     </div>}
-    {row.state === 'review' && owner && !expired && <p className="text-sm">{t('desk.waitReview')}</p>}
+    {row.state === 'review' && owner && !canReview && !expired && <p className="text-sm">{t('desk.waitReview')}</p>}
     {canReview && <div className="space-y-3">
+      {owner && <p className="text-sm text-warning-ink">{t('approvals.selfReview')}</p>}
       <label className="flex items-center gap-2 text-sm"><Checkbox checked={reviewed} onCheckedChange={v => setReviewed(v === true)} />{t('desk.reviewSafe')}</label>
       <div className="flex gap-2"><Button disabled={pending || !reviewed} onClick={() => act('approve')}>{t('desk.approve')}</Button>
         <Button variant="outline" disabled={pending} onClick={() => act('reject')}>{t('desk.reject')}</Button></div>

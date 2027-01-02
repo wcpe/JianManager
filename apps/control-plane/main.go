@@ -589,6 +589,7 @@ func runControlPlane(ctx context.Context, shutdown context.CancelFunc) error {
 	}
 	authzSvc := service.NewAuthzService(db)
 	authzSvc.SetDeployment(install)
+	authzSvc.SetReleaseDevMode(cfg.Server.DevMode)
 	// 权限树 seed：系统角色模板幂等写入；失败不阻断启动，路由侧会再 seed。
 	if err := authzSvc.Permissions().SeedSystemRoles(); err != nil {
 		slog.Warn("seed permission role templates", "err", err)
@@ -1514,6 +1515,7 @@ func runControlPlane(ctx context.Context, shutdown context.CancelFunc) error {
 		return router.DeskAuthorized(authzSvc, actor, target, review)
 	})
 	releaseDesk.WithDeployment(install)
+	releaseDesk.SetAdminReview(authzSvc.CanReviewOwnRelease)
 	releaseDesk.WithSnapshots(snapshotSvc)
 	releaseDesk.AgentWriteAllowed = func(user, token uint, env, tool string) bool {
 		return mcp.DeferredAllowed(privateManager, user, token, env, tool)
@@ -1547,6 +1549,9 @@ func runControlPlane(ctx context.Context, shutdown context.CancelFunc) error {
 	deliverySvc.SetRollbackAuthorizer(func(creator, approver uint, ids []uint) bool {
 		return router.RollbackActorsAuthorized(authzSvc, creator, approver, ids)
 	})
+	if err := deliverySvc.RecoverInterruptedPairs(ctx); err != nil {
+		return fmt.Errorf("核对中断的联合交付失败: %w", err)
+	}
 	if err := deliverySvc.ReconcileDeliveryTickets(0); err != nil {
 		log.Fatalf("交付审批终态对账失败: %v", err)
 	}
