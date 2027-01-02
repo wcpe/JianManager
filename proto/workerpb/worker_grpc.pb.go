@@ -148,6 +148,7 @@ const (
 	WorkerService_CreateWorldBackup_FullMethodName           = "/worker.WorkerService/CreateWorldBackup"
 	WorkerService_DeployVelocityProbe_FullMethodName         = "/worker.WorkerService/DeployVelocityProbe"
 	WorkerService_ManageMcbot_FullMethodName                 = "/worker.WorkerService/ManageMcbot"
+	WorkerService_InstallMcbot_FullMethodName                = "/worker.WorkerService/InstallMcbot"
 	WorkerService_ProcessGitOpsPlugins_FullMethodName        = "/worker.WorkerService/ProcessGitOpsPlugins"
 	WorkerService_ManageProxyProbe_FullMethodName            = "/worker.WorkerService/ManageProxyProbe"
 )
@@ -507,6 +508,8 @@ type WorkerServiceClient interface {
 	DeployVelocityProbe(ctx context.Context, in *DeployServerProbeRequest, opts ...grpc.CallOption) (*DeployServerProbeResponse, error)
 	// ManageMcbot 核对节点原生 Bot 程序；更新时只接受上次检查确认的官方稳定版。
 	ManageMcbot(ctx context.Context, in *ManageMcbotRequest, opts ...grpc.CallOption) (*ManageMcbotResponse, error)
+	// 专用的受管制品流。首帧声明版本、大小和摘要，后续帧只传程序内容。
+	InstallMcbot(ctx context.Context, opts ...grpc.CallOption) (grpc.ClientStreamingClient[InstallMcbotRequest, InstallMcbotResponse], error)
 	// 仅处理控制面解析后的明确插件目标。预览和采样不写盘，应用必须带回本代次逐文件凭据。
 	ProcessGitOpsPlugins(ctx context.Context, in *PluginConfigRequest, opts ...grpc.CallOption) (*PluginConfigResponse, error)
 	// 仅检查或写入已安装探针的代理身份，旧节点不回退到通用写文件。
@@ -1913,6 +1916,19 @@ func (c *workerServiceClient) ManageMcbot(ctx context.Context, in *ManageMcbotRe
 	return out, nil
 }
 
+func (c *workerServiceClient) InstallMcbot(ctx context.Context, opts ...grpc.CallOption) (grpc.ClientStreamingClient[InstallMcbotRequest, InstallMcbotResponse], error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	stream, err := c.cc.NewStream(ctx, &WorkerService_ServiceDesc.Streams[14], WorkerService_InstallMcbot_FullMethodName, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	x := &grpc.GenericClientStream[InstallMcbotRequest, InstallMcbotResponse]{ClientStream: stream}
+	return x, nil
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type WorkerService_InstallMcbotClient = grpc.ClientStreamingClient[InstallMcbotRequest, InstallMcbotResponse]
+
 func (c *workerServiceClient) ProcessGitOpsPlugins(ctx context.Context, in *PluginConfigRequest, opts ...grpc.CallOption) (*PluginConfigResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(PluginConfigResponse)
@@ -2288,6 +2304,8 @@ type WorkerServiceServer interface {
 	DeployVelocityProbe(context.Context, *DeployServerProbeRequest) (*DeployServerProbeResponse, error)
 	// ManageMcbot 核对节点原生 Bot 程序；更新时只接受上次检查确认的官方稳定版。
 	ManageMcbot(context.Context, *ManageMcbotRequest) (*ManageMcbotResponse, error)
+	// 专用的受管制品流。首帧声明版本、大小和摘要，后续帧只传程序内容。
+	InstallMcbot(grpc.ClientStreamingServer[InstallMcbotRequest, InstallMcbotResponse]) error
 	// 仅处理控制面解析后的明确插件目标。预览和采样不写盘，应用必须带回本代次逐文件凭据。
 	ProcessGitOpsPlugins(context.Context, *PluginConfigRequest) (*PluginConfigResponse, error)
 	// 仅检查或写入已安装探针的代理身份，旧节点不回退到通用写文件。
@@ -2688,6 +2706,9 @@ func (UnimplementedWorkerServiceServer) DeployVelocityProbe(context.Context, *De
 }
 func (UnimplementedWorkerServiceServer) ManageMcbot(context.Context, *ManageMcbotRequest) (*ManageMcbotResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method ManageMcbot not implemented")
+}
+func (UnimplementedWorkerServiceServer) InstallMcbot(grpc.ClientStreamingServer[InstallMcbotRequest, InstallMcbotResponse]) error {
+	return status.Errorf(codes.Unimplemented, "method InstallMcbot not implemented")
 }
 func (UnimplementedWorkerServiceServer) ProcessGitOpsPlugins(context.Context, *PluginConfigRequest) (*PluginConfigResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method ProcessGitOpsPlugins not implemented")
@@ -4924,6 +4945,13 @@ func _WorkerService_ManageMcbot_Handler(srv interface{}, ctx context.Context, de
 	return interceptor(ctx, in, info, handler)
 }
 
+func _WorkerService_InstallMcbot_Handler(srv interface{}, stream grpc.ServerStream) error {
+	return srv.(WorkerServiceServer).InstallMcbot(&grpc.GenericServerStream[InstallMcbotRequest, InstallMcbotResponse]{ServerStream: stream})
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type WorkerService_InstallMcbotServer = grpc.ClientStreamingServer[InstallMcbotRequest, InstallMcbotResponse]
+
 func _WorkerService_ProcessGitOpsPlugins_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(PluginConfigRequest)
 	if err := dec(in); err != nil {
@@ -5507,6 +5535,11 @@ var WorkerService_ServiceDesc = grpc.ServiceDesc{
 			StreamName:    "TerminalSession",
 			Handler:       _WorkerService_TerminalSession_Handler,
 			ServerStreams: true,
+			ClientStreams: true,
+		},
+		{
+			StreamName:    "InstallMcbot",
+			Handler:       _WorkerService_InstallMcbot_Handler,
 			ClientStreams: true,
 		},
 	},

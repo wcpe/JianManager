@@ -153,6 +153,9 @@ client_dist:
 # 空名单仍检查公网 HTTPS。各 Worker 在本机配置取件范围。
 artifact_download_hosts: []
 
+# 可选的 mcbot 导入目录，须为管理员维护的绝对路径。空值关闭。
+mcbot_import_dir: ""
+
 # 出站网络代理（可视化配置 + 节点下发）。受保护制品遇 HTTP 代理须配置 no_proxy。
 # 其余出站下载
 #（自更新 feed/二进制、服务端 jar、客户端制品入库等）经此代理。url 留空=直连（仍尊重

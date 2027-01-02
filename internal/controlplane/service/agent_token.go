@@ -69,6 +69,7 @@ const (
 	AgentActionNodeGetMetrics             = "agent.node_get_metrics"
 	AgentActionNodeMcbotCheck             = "agent.node_mcbot_check"
 	AgentActionNodeMcbotUpdate            = "agent.node_mcbot_update"
+	AgentActionNodeMcbotUpload            = "agent.node_mcbot_upload"
 	AgentActionNodeCheckDocker            = "agent.node_check_docker"
 	AgentActionNodeDrain                  = "agent.node_drain"
 	AgentActionNodeListArchived           = "agent.node_list_archived"

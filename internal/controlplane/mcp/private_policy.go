@@ -92,6 +92,9 @@ func PolicyCatalog(manager *privateaccess.Manager, devTopology bool) []AccessToo
 // Unknown or composite write targets are deliberately held while any
 // environment is frozen. Never infer an environment from client input.
 func principalToolAllowed(deps ToolDeps, p *service.AgentPrincipal, action string, args map[string]any, discover bool) bool {
+	if action == service.AgentActionNodeMcbotUpload && (deps.Node == nil || !deps.Node.McbotImportEnabled() || p == nil || p.TokenID == 0 || p.PolicyVersion != service.AgentPolicyVersionV2) {
+		return false
+	}
 	m := deps.PrivateAccess
 	if p == nil || !policyAllows(m, action) || m.Paused(p.ActAsUserID, p.TokenID) {
 		return false

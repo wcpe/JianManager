@@ -17,11 +17,13 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/wcpe/JianManager/internal/platform/mcbotartifact"
 )
 
 const (
 	releasesAPI  = "https://api.github.com/repos/wcpe/mcbot/releases/latest"
-	binaryLimit  = 96 << 20
+	binaryLimit  = mcbotartifact.MaxBytes
 	releaseLimit = 2 << 20
 )
 
@@ -199,6 +201,14 @@ func includesRuntimeCommit(ctx context.Context, client *http.Client, revision, r
 }
 
 func inspectRuntimeImage(file string) (runtimeBuild, error) {
+	return inspectBuild(file, false)
+}
+
+func inspectApprovedBuild(file string) (runtimeBuild, error) {
+	return inspectBuild(file, true)
+}
+
+func inspectBuild(file string, approved bool) (runtimeBuild, error) {
 	info, err := buildinfo.ReadFile(file)
 	if err != nil || info.Path != "github.com/wcpe/mcbot/cmd/mcbot" || info.Main.Path != "github.com/wcpe/mcbot" {
 		return runtimeBuild{}, errors.New("无法确认 mcbot 的模块与命令入口")
@@ -219,7 +229,7 @@ func inspectRuntimeImage(file string) (runtimeBuild, error) {
 	if osName != runtime.GOOS || arch != runtime.GOARCH {
 		return runtimeBuild{}, errors.New("mcbot 与节点平台不匹配")
 	}
-	if !validRuntimeVersion(info.Main.Version, revision, modified) {
+	if !acceptedRuntimeBuild(info.Main.Version, revision, modified, approved) {
 		return runtimeBuild{}, errors.New("无法确认 mcbot 的正式版本或干净主干构建信息")
 	}
 	return runtimeBuild{version: info.Main.Version, revision: revision}, nil
@@ -260,4 +270,12 @@ func stageRuntime(ctx context.Context, client *http.Client, path, tag string, a 
 		return "", errors.New("mcbot 文件大小或 SHA-256 校验失败")
 	}
 	return staged, nil
+}
+
+// 仅独立批准的制品允许 Go 明确标记的工作区构建，不能作为官方更新候选。
+func acceptedRuntimeBuild(version, revision, modified string, approved bool) bool {
+	if approved && modified == "true" && strings.HasSuffix(version, "+dirty") && gitRevision.MatchString(revision) {
+		return validRuntimeVersion(strings.TrimSuffix(version, "+dirty"), revision, "false")
+	}
+	return validRuntimeVersion(version, revision, modified)
 }

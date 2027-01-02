@@ -32,6 +32,8 @@ artifact_download_hosts: []
 # Go mcbot 原生 Bot Worker。Bot 能力启用时必须提供该二进制路径。
 bot_worker:
   binary: ./mcbot
+  # 节点独立批准的 mcbot SHA-256，留空拒绝自定义制品。
+  approved_sha256: ""
   max_bots: 50
   shards: 1
 

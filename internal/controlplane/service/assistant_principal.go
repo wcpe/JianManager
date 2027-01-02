@@ -87,6 +87,7 @@ var agentCapabilitiesForPermissions = map[string][]string{
 var capabilityRequiredPermissions = map[string][]string{
 	AgentCapabilityNodeRead:            {"node.read"},
 	AgentCapabilityNodeOperate:         {"node.manage"},
+	AgentCapabilityMcbotInstall:        {"node.manage"},
 	AgentCapabilityNodeDestructive:     {"node.manage"},
 	AgentCapabilityInstanceRead:        {"instance.read"},
 	AgentCapabilityFileRead:            {"file.read"},

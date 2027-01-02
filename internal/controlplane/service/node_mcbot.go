@@ -92,16 +92,10 @@ func (s *NodeService) ManageMcbot(ctx context.Context, id uint, update *McbotUpd
 		}
 		defer release()
 	}
-	// 容量目录会扣除已受理数；升级时即使全部已受理，运行中的批次仍占用执行节点。
-	var active int64
-	err = s.db.WithContext(ctx).Model(&model.BotLoadBatch{}).
-		Where("executor_node_id = ? AND state IN ?", id, []model.BotLoadBatchState{
-			model.BotLoadBatchPlanned, model.BotLoadBatchDispatching, model.BotLoadBatchRunning,
-		}).Count(&active).Error
+	busy, err := s.mcbotBusy(ctx, id)
 	if err != nil {
-		return nil, ErrMcbotUnavailable
+		return nil, err
 	}
-	busy := active > 0 || s.botReservations.Snapshot(0)[id] > 0
 	if update != nil && busy {
 		return nil, ErrMcbotBusy
 	}
@@ -123,4 +117,17 @@ func (s *NodeService) ManageMcbot(ctx context.Context, id uint, update *McbotUpd
 		return nil, ErrMcbotUnavailable
 	}
 	return &McbotStatus{CurrentVersion: reply.CurrentVersion, LatestVersion: reply.LatestVersion, Platform: reply.Platform, SHA256: reply.Sha256, UpdateAvailable: reply.UpdateAvailable, Updated: reply.Updated, Busy: busy || reply.Busy}, nil
+}
+
+func (s *NodeService) mcbotBusy(ctx context.Context, id uint) (bool, error) {
+	// 容量目录会扣除已受理数；升级时即使全部已受理，运行中的批次仍占用执行节点。
+	var active int64
+	err := s.db.WithContext(ctx).Model(&model.BotLoadBatch{}).
+		Where("executor_node_id = ? AND state IN ?", id, []model.BotLoadBatchState{
+			model.BotLoadBatchPlanned, model.BotLoadBatchDispatching, model.BotLoadBatchRunning,
+		}).Count(&active).Error
+	if err != nil {
+		return false, ErrMcbotUnavailable
+	}
+	return active > 0 || s.botReservations.Snapshot(0)[id] > 0, nil
 }
