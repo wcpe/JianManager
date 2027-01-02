@@ -349,6 +349,14 @@ spec:
 		require.NotNil(t, batch.ApprovalID)
 		vote := DecideApprovalParams{TicketID: *batch.ApprovalID, ActorUserID: 9, Approve: true}
 		ticket, err := delivery.approvals.Decide(ctx, vote)
+		if disk.fault == "ticket" || disk.fault == "jar_revoked" || disk.fault == "missing_authorizer" {
+			require.ErrorIs(t, err, ErrApprovalNotFound)
+			pending, e := delivery.approvals.GetApproval(vote.TicketID, nil)
+			require.NoError(t, e)
+			require.Equal(t, model.ApprovalStatusPending, pending.Status)
+			require.Nil(t, pending.ConsumedAt)
+			return err
+		}
 		require.NoError(t, err)
 		require.Contains(t, ticket.PayloadFrozen, batch.JarLockID)
 		require.Contains(t, ticket.PayloadFrozen, batch.JarSHA256)

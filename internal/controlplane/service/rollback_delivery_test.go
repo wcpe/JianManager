@@ -261,6 +261,9 @@ func (f *rollbackDeliveryFixture) approvalCenter(t *testing.T) {
 	require.NoError(t, db.AutoMigrate(&model.ApprovalTicket{}, &model.ApprovalReceipt{}))
 	f.service.approvals = NewApprovalService(db)
 	f.service.SetDevMode(false)
+	f.service.RegisterApproval(nil, func(owner, reviewer uint, ids []uint) bool {
+		return owner == f.order.CreatedBy && reviewer == 12 && len(ids) == 1 && ids[0] == f.target
+	})
 }
 
 func TestRollbackDeliveryTicketCreationAtomic(t *testing.T) {
@@ -430,8 +433,9 @@ func TestRollbackDeliveryApprovalExecutor(t *testing.T) {
 			f.approvalCenter(t)
 			s := f.service
 			exec := NewApprovalExecutor(s.db, s.approvals, nil)
+			revoked := false
 			allow := func(owner, reviewer uint, ids []uint) bool {
-				return tc != "revoked" && owner == f.order.CreatedBy && reviewer == 12 && len(ids) == 1 && ids[0] == f.target
+				return !revoked && owner == f.order.CreatedBy && reviewer == 12 && len(ids) == 1 && ids[0] == f.target
 			}
 			if tc == "authorization_missing" {
 				allow = nil
@@ -441,7 +445,13 @@ func TestRollbackDeliveryApprovalExecutor(t *testing.T) {
 			b, err := s.Get(id)
 			require.NoError(t, err)
 			ticket, err := s.approvals.Decide(t.Context(), DecideApprovalParams{TicketID: *b.ApprovalID, ActorUserID: 12, Approve: true})
+			if tc == "authorization_missing" {
+				require.ErrorIs(t, err, ErrApprovalNotFound)
+				require.Empty(t, f.disk.writes)
+				return
+			}
 			require.NoError(t, err)
+			revoked = tc == "revoked"
 			var payload map[string]any
 			require.NoError(t, json.Unmarshal([]byte(ticket.PayloadFrozen), &payload))
 			adapter := exec.adapters[deliveryApprovalAction]

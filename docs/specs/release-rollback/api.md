@@ -15,7 +15,7 @@
 | GET `/deliveries/:id` | 联合批次含 `jarLockId,jarLockDigest,jarPlugin,jarVersion,jarSha256`。生效后 `jarReceipt` 为 JSON 字符串，含 `targetId,plugin,version,sha256,configDigest,generation,state,jarLockId,jarLockDigest`，新批次另含 `runtime`，记录平台、实测启用版本与核验时间。后端还包括进程启动时间、实测人数上限及公告核验结果 |
 | GET `/deliveries/:id/targets` | 检查目标属于同一批次，状态为 `activated` 且 `currentStep` 为空。目标 `expectedDigest` 和 `appliedDigest` 均应等于运行回执中的 `configDigest` |
 
-关联票据的 `delivery` 摘要含字符串 `manifestId`、数字数组 `targetIds`，联合批次另含 `jarLockId,jarLockDigest,plugin,version,sha256`。审批页不读取原始冻结正文。批次成功后还需核对运行回执的锁编号、锁摘要、制品身份及新进程代次。仅磁盘读回或节点缓存就绪不构成激活证据。
+关联票据的 `delivery` 摘要含字符串 `manifestId`、数字数组 `targetIds`，联合批次另含 `jarLockId,jarLockDigest,plugin,version,sha256`。审批页不读取原始冻结正文。交付票只有在全部目标均可见时才出现在审批列表和详情中。批准或驳回前再次核对冻结票据和全部目标权限。权限不符时保留待审状态，不认领或关闭批次。批次成功后还需核对运行回执的锁编号、锁摘要、制品身份及新进程代次。仅磁盘读回或节点缓存就绪不构成激活证据。
 
 ## 回退请求
 

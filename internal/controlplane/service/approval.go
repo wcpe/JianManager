@@ -54,7 +54,7 @@ const ApprovalTTL = 24 * time.Hour
 
 // ApprovalService 审批票据服务。
 type ApprovalService struct {
-	ownDelivery func(*model.ApprovalTicket) bool
+	reviewDelivery func(*model.ApprovalTicket, uint) bool
 	// Terminal decisions never dispatch a delivery. Reconcile after commit, with a periodic retry.
 	reconcileDelivery func(uint) error
 	// 启动时装配，默认没有任何可自审的拓扑计划。
@@ -444,6 +444,10 @@ func (s *ApprovalService) Decide(ctx context.Context, p DecideApprovalParams) (*
 		return nil, ErrApprovalExpired
 	}
 
+	// 批准和驳回都会关闭待审票。异人决策也必须在写入前核对整批目标权限。
+	if t.Action == deliveryApprovalAction && t.ApplicantUserID != p.ActorUserID && (s.reviewDelivery == nil || !s.reviewDelivery(&t, p.ActorUserID)) {
+		return nil, ErrApprovalNotFound
+	}
 	next := model.ApprovalStatusRejected
 	if p.Approve {
 		// 批准后进入 executing，由执行器认领。
@@ -451,13 +455,15 @@ func (s *ApprovalService) Decide(ctx context.Context, p DecideApprovalParams) (*
 	}
 	now := s.now()
 
-	res := s.db.WithContext(ctx).Model(&model.ApprovalTicket{}).
-		Where("id = ? AND status = ?", p.TicketID, model.ApprovalStatusPending).
-		Updates(map[string]any{
-			"status":             next,
-			"decided_by_user_id": p.ActorUserID,
-			"decided_at":         now,
-		})
+	q := s.db.WithContext(ctx).Model(&model.ApprovalTicket{}).Where("id = ? AND status = ?", p.TicketID, model.ApprovalStatusPending)
+	if t.Action == deliveryApprovalAction {
+		q = q.Where("action=? AND applicant_user_id=? AND applicant_kind=? AND target_type=? AND target_id=? AND payload_hash=? AND payload_frozen=? AND consumed_at IS NULL AND expires_at >= ?", t.Action, t.ApplicantUserID, t.ApplicantKind, t.TargetType, t.TargetID, t.PayloadHash, t.PayloadFrozen, now)
+	}
+	res := q.Updates(map[string]any{
+		"status":             next,
+		"decided_by_user_id": p.ActorUserID,
+		"decided_at":         now,
+	})
 	if res.Error != nil {
 		return nil, res.Error
 	}
@@ -716,5 +722,5 @@ func (s *ApprovalService) expireTicket(id uint) error {
 
 // CanReviewOwnDelivery 的结果只用于展示；Decide 和交付执行时分别重新核对。
 func (s *ApprovalService) CanReviewOwnDelivery(t *model.ApprovalTicket, uid uint) bool {
-	return s.ownDelivery != nil && uid != 0 && t != nil && t.Action == deliveryApprovalAction && t.ApplicantKind == model.ApprovalApplicantHuman && t.ApplicantUserID == uid && t.Status == model.ApprovalStatusPending && !s.isExpired(t) && s.ownDelivery(t)
+	return s.reviewDelivery != nil && uid != 0 && t != nil && t.Action == deliveryApprovalAction && t.ApplicantKind == model.ApprovalApplicantHuman && t.ApplicantUserID == uid && t.Status == model.ApprovalStatusPending && !s.isExpired(t) && s.reviewDelivery(t, uid)
 }

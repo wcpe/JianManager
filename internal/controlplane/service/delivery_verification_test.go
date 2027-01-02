@@ -43,6 +43,7 @@ func TestApprovalCancellationKeepsOneNotice(t *testing.T) {
 			case "withdraw", "previous":
 				_, e = approvals.Withdraw(ticket.ID, req.CreatedBy)
 			case "reject":
+				approvals.reviewDelivery = func(row *model.ApprovalTicket, actor uint) bool { return row.ID == ticket.ID && actor == 9 }
 				_, e = approvals.Decide(t.Context(), DecideApprovalParams{TicketID: ticket.ID, ActorUserID: 9})
 			case "expire":
 				approvals.now = func() time.Time { return ticket.ExpiresAt.Add(time.Second) }

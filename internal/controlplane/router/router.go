@@ -587,6 +587,7 @@ func setupWithAccessLog(svcs *Services, jwtSecret string, access gin.LoggerConfi
 				}
 			}
 			approvalHandler := NewApprovalHandler(svcs.Approval, svcs.ApprovalExec, svcs.Audit)
+			approvalHandler.authz = svcs.Authz
 			approvalHandler.RegisterRoutes(protected)
 			approvalHandler.RegisterAdminRoutes(
 				permRead("approval.read", "approval.decide"),

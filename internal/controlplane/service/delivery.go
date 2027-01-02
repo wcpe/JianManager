@@ -483,7 +483,7 @@ func (s *DeliveryService) validateDeliveryTicket(b *model.DeliveryBatch, actor u
 	if actor == b.CreatedBy && actor != 0 && (!s.canReviewOwn(actor, ids) || s.deliveryAuthorizer == nil) {
 		return ErrApprovalSelfDecision
 	}
-	if actor != 0 && s.deliveryAuthorizer != nil && !s.deliveryAuthorizer(b.CreatedBy, actor, ids) {
+	if actor != 0 && (s.deliveryAuthorizer == nil || !s.deliveryAuthorizer(b.CreatedBy, actor, ids)) {
 		return ErrDeliveryApprovalRequired
 	}
 	if actor != 0 {
@@ -503,7 +503,7 @@ func (s *DeliveryService) RegisterApproval(exec *ApprovalExecutor, authorized fu
 	s.deliveryAuthorizer = authorized
 	if s.approvals != nil {
 		s.approvals.reconcileDelivery = s.ReconcileDeliveryTickets
-		s.approvals.ownDelivery = s.mayReviewOwnTicket
+		s.approvals.reviewDelivery = s.mayReviewTicket
 	}
 	if exec == nil {
 		return
@@ -711,8 +711,8 @@ func (s *DeliveryService) Approve(id uint, revision uint64, comment string, acto
 	}
 	err = s.db.Transaction(func(tx *gorm.DB) error {
 		// 直达入口已在事务前校验当前身份，事务中只接受同一张冻结票。
-		center := &ApprovalService{db: tx, now: s.approvals.now, ownDelivery: func(t *model.ApprovalTicket) bool {
-			return actor == batch.CreatedBy && t.ID == *batch.ApprovalID && t.TargetID == fmt.Sprint(batch.ID) && t.TargetType == "delivery_batch"
+		center := &ApprovalService{db: tx, now: s.approvals.now, reviewDelivery: func(t *model.ApprovalTicket, uid uint) bool {
+			return uid == actor && t.ApplicantUserID == batch.CreatedBy && t.ApplicantKind == model.ApprovalApplicantHuman && t.ID == *batch.ApprovalID && t.TargetID == fmt.Sprint(batch.ID) && t.TargetType == "delivery_batch"
 		}}
 		ticket, err := center.Decide(context.Background(), DecideApprovalParams{TicketID: *batch.ApprovalID, ActorUserID: actor, ActorCanSelfDecide: actor == batch.CreatedBy, Approve: true, Note: comment})
 		if err != nil {
@@ -1432,8 +1432,8 @@ func (s *DeliveryService) canReviewOwn(uid uint, ids []uint) bool {
 	return a.CanReviewOwnDeliveryTargets(uid, ids)
 }
 
-func (s *DeliveryService) mayReviewOwnTicket(t *model.ApprovalTicket) bool {
-	if t.TargetType != "delivery_batch" {
+func (s *DeliveryService) mayReviewTicket(t *model.ApprovalTicket, actor uint) bool {
+	if s.deliveryAuthorizer == nil || actor == 0 || t.ApplicantKind != model.ApprovalApplicantHuman || t.TargetType != "delivery_batch" {
 		return false
 	}
 	id, e := strconv.ParseUint(t.TargetID, 10, 32)
@@ -1444,5 +1444,5 @@ func (s *DeliveryService) mayReviewOwnTicket(t *model.ApprovalTicket) bool {
 	if e != nil || b.CreatedBy != t.ApplicantUserID || b.ApprovalID == nil || *b.ApprovalID != t.ID || b.State != model.DeliveryBatchAwaitingApproval {
 		return false
 	}
-	return s.validateDeliveryTicket(b, b.CreatedBy, nil) == nil && s.checkRollbackBinding(b) == nil
+	return s.validateDeliveryTicket(b, actor, nil) == nil && s.checkRollbackBinding(b) == nil
 }
