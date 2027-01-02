@@ -47,6 +47,15 @@ func (f *fakeProxyRouteWorker) DownloadCore(_ context.Context, req *workerpb.Dow
 	return &workerpb.DownloadCoreResponse{Success: true, Size: 42}, nil
 }
 
+func (f *fakeProxyRouteWorker) ListConfigFiles(_ context.Context, req *workerpb.ListConfigFilesRequest, _ ...grpc.CallOption) (*workerpb.ListConfigFilesResponse, error) {
+	_, files := f.snapshot(req.InstanceUuid)
+	out := &workerpb.ListConfigFilesResponse{}
+	for path, content := range files {
+		out.Files = append(out.Files, &workerpb.ConfigFileInfo{Path: path, Size: int64(len(content))})
+	}
+	return out, nil
+}
+
 func (f *fakeProxyRouteWorker) ReadConfig(_ context.Context, req *workerpb.ReadConfigRequest, _ ...grpc.CallOption) (*workerpb.ReadConfigResponse, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -206,9 +215,21 @@ func TestProvisionProxyRoutes(t *testing.T) {
 	require.True(t, paper.Proxies.Velocity.Enabled)
 	require.Equal(t, result.ForwardingSecret, paper.Proxies.Velocity.Secret)
 
+	// 搭建后管理员可收紧监听。通过正式重推入口确认 modern 转发及本地选择都能保留。
+	const local = "127.0.0.1:25565"
+	initial := proxyConfigs["velocity.toml"]
+	require.Contains(t, initial, "0.0.0.0:25565")
+	worker.mu.Lock()
+	worker.configs[result.Instance.UUID]["velocity.toml"] = strings.Replace(initial, "0.0.0.0:25565", local, 1)
+	worker.mu.Unlock()
+
 	resyncResp := makeRequest(r, http.MethodPost, "/api/v1/proxies/"+itoa(result.Instance.ID)+"/resync", nil, adminToken)
 	require.Equal(t, http.StatusOK, resyncResp.Code, resyncResp.Body.String())
 	resync := parseJSON(t, resyncResp)
 	require.Equal(t, true, resync["synced"])
 	require.Equal(t, true, resync["secretConsistent"])
+	_, updated := worker.snapshot(result.Instance.UUID)
+	require.Contains(t, updated["velocity.toml"], local)
+	require.Equal(t, result.ForwardingSecret, updated["forwarding.secret"])
+	require.Contains(t, updated["velocity.toml"], "player-info-forwarding-mode = \"modern\"")
 }

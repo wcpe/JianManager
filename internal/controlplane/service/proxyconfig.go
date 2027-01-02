@@ -41,7 +41,7 @@ func tomlEscapeString(s string) string {
 // listenPort 必须为正：0 会生成 `bind = "0.0.0.0:0"`，Velocity 随即绑定随机端口，
 // 玩家入口直接消失（与 buildBungeeConfig 同因，两边必须一起守）。
 func buildVelocityToml(listenPort int, motd string, onlineMode bool, entries []proxyServerEntry) (string, error) {
-	if listenPort <= 0 {
+	if listenPort <= 0 || listenPort > 65535 {
 		return "", fmt.Errorf("代理监听端口非法（%d）：拒绝生成会让入口失效的 velocity 配置", listenPort)
 	}
 	var b strings.Builder
@@ -55,9 +55,21 @@ func buildVelocityToml(listenPort int, motd string, onlineMode bool, entries []p
 	b.WriteString("forwarding-secret-file = \"forwarding.secret\"\n")
 	b.WriteString("announce-forge = false\n")
 
-	b.WriteString("\n[servers]\n")
+	routes, err := velocityRoutes(entries)
+	if err != nil {
+		return "", err
+	}
+	return b.String() + "\n" + routes, nil
+}
+
+func velocityRoutes(entries []proxyServerEntry) (string, error) {
+	var b strings.Builder
+	b.WriteString("[servers]\n")
 	for _, e := range entries {
-		fmt.Fprintf(&b, "%s = \"%s\"\n", e.Alias, e.Address)
+		if !aliasRe.MatchString(e.Alias) || e.Alias == "try" {
+			return "", fmt.Errorf("Velocity 后端别名无效或与 try 冲突")
+		}
+		fmt.Fprintf(&b, "%s = %q\n", e.Alias, e.Address)
 	}
 	b.WriteString("try = [\n")
 	for _, e := range entries {
@@ -71,7 +83,7 @@ func buildVelocityToml(listenPort int, motd string, onlineMode bool, entries []p
 	b.WriteString("\n[forced-hosts]\n")
 	for _, e := range entries {
 		if strings.TrimSpace(e.ForcedHost) != "" {
-			fmt.Fprintf(&b, "\"%s\" = [\"%s\"]\n", tomlEscapeString(e.ForcedHost), e.Alias)
+			fmt.Fprintf(&b, "%q = [%q]\n", e.ForcedHost, e.Alias)
 		}
 	}
 	return b.String(), nil
@@ -113,19 +125,10 @@ type bungeeConfigCfg struct {
 // listenPort 必须为正：0 会生成 `host: "0.0.0.0:0"`，BungeeCord 随即绑定随机端口，
 // 玩家入口直接消失且日志只有一行 `Listening on 0.0.0.0:0`（真实事故，见 proxy_test）。
 func buildBungeeConfig(listenPort int, motd string, onlineMode bool, entries []proxyServerEntry) (string, error) {
-	if listenPort <= 0 {
+	if listenPort <= 0 || listenPort > 65535 {
 		return "", fmt.Errorf("代理监听端口非法（%d）：拒绝生成会让入口失效的 bungee 配置", listenPort)
 	}
-	servers := make(map[string]bungeeServerCfg, len(entries))
-	priorities := make([]string, 0, len(entries))
-	forced := map[string]string{}
-	for _, e := range entries {
-		servers[e.Alias] = bungeeServerCfg{Motd: motd, Address: e.Address, Restricted: e.Restricted}
-		priorities = append(priorities, e.Alias)
-		if strings.TrimSpace(e.ForcedHost) != "" {
-			forced[e.ForcedHost] = e.Alias
-		}
-	}
+	servers, priorities, forced := bungeeRoutes(motd, entries)
 	cfg := bungeeConfigCfg{
 		IPForward:                   true,
 		OnlineMode:                  onlineMode,
@@ -151,6 +154,20 @@ func buildBungeeConfig(listenPort int, motd string, onlineMode bool, entries []p
 		return "", fmt.Errorf("生成 bungee config.yml 失败: %w", err)
 	}
 	return "# 由 JianManager 生成。servers/priorities/forced_hosts 由平台注册关系同步管理。\n" + string(out), nil
+}
+
+func bungeeRoutes(motd string, entries []proxyServerEntry) (map[string]bungeeServerCfg, []string, map[string]string) {
+	servers := make(map[string]bungeeServerCfg, len(entries))
+	priorities := make([]string, 0, len(entries))
+	forced := map[string]string{}
+	for _, e := range entries {
+		servers[e.Alias] = bungeeServerCfg{Motd: motd, Address: e.Address, Restricted: e.Restricted}
+		priorities = append(priorities, e.Alias)
+		if strings.TrimSpace(e.ForcedHost) != "" {
+			forced[e.ForcedHost] = e.Alias
+		}
+	}
+	return servers, priorities, forced
 }
 
 // setNestedYAML 在 YAML 文本中设置嵌套键（缺失路径自动创建），保留其它键。

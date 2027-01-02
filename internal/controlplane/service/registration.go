@@ -195,6 +195,11 @@ func (s *RegistrationService) List(proxyID uint) ([]RegistrationView, error) {
 // Create 把后端注册进代理。alias 缺省时取后端名 slug；priority 缺省追加到末尾。
 // 落库后若已注入 syncer，同步写代理配置；同步失败返回 view + 包装错误（关系已持久化）。
 func (s *RegistrationService) Create(proxyID uint, req CreateRegistrationRequest) (*RegistrationView, error) {
+	return s.create(proxyID, req, true)
+}
+
+// 搭建时先收齐注册关系，避免每插入一条就对尚未生成的配置做一次同步。
+func (s *RegistrationService) create(proxyID uint, req CreateRegistrationRequest, syncNow bool) (*RegistrationView, error) {
 	if _, err := s.requireProxy(proxyID); err != nil {
 		return nil, err
 	}
@@ -248,6 +253,9 @@ func (s *RegistrationService) Create(proxyID uint, req CreateRegistrationRequest
 	}
 
 	view := &RegistrationView{ServerRegistration: reg, Backend: s.backendBrief(reg.BackendID)}
+	if !syncNow {
+		return view, nil
+	}
 	if err := s.sync(proxyID); err != nil {
 		return view, fmt.Errorf("注册已保存但同步到代理配置失败: %w", err)
 	}

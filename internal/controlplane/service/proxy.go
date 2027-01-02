@@ -22,11 +22,12 @@ const proxyMotd = "JianManager Proxy"
 // ProxyService 搭建代理实例并把 proxy↔backend 注册关系落到代理实际配置。
 // 同时实现 RegistrationSyncer：注册关系变更后重写代理 servers/priorities/forced-host 与下发 Velocity secret。
 type ProxyService struct {
-	db       *gorm.DB
-	pool     *cpgrpc.ClientPool
-	instance *InstanceService
-	core     *CoreService
-	reg      *RegistrationService
+	db        *gorm.DB
+	pool      *cpgrpc.ClientPool
+	instance  *InstanceService
+	core      *CoreService
+	reg       *RegistrationService
+	syncLocks operationLockSet
 	// tasks 非 nil 时启用代理供给异步任务，避免 HTTP 请求取消中断慢下载。
 	tasks *TaskService
 }
@@ -204,7 +205,7 @@ func (p *ProxyService) finishProxy(ctx context.Context, req ProvisionProxyReques
 		return fmt.Errorf("代理搭建失败: %w", err)
 	}
 	for _, registration := range req.BackendRegistrations {
-		view, err := p.reg.Create(result.Instance.ID, registration)
+		view, err := p.reg.create(result.Instance.ID, registration, false)
 		if view != nil {
 			result.Registrations = append(result.Registrations, *view)
 		}
@@ -212,7 +213,7 @@ func (p *ProxyService) finishProxy(ctx context.Context, req ProvisionProxyReques
 			result.Warnings = append(result.Warnings, err.Error())
 		}
 	}
-	warnings, err := p.syncProxyDetailed(result.Instance.ID)
+	warnings, err := p.syncProxyRoutes(result.Instance.ID, req.ProxyType)
 	result.Warnings = append(result.Warnings, warnings...)
 	if err == nil {
 		return nil
@@ -353,8 +354,15 @@ func (p *ProxyService) Resync(proxyID uint) (consistent bool, warnings []string,
 	return consistent, warnings, err
 }
 
-// syncProxyDetailed 重写代理配置（servers/try/forced-hosts）并向各后端下发转发配置，返回告警列表。
+// syncProxyDetailed 只同步已有代理的路由。只有搭建流程可以初始化缺失的监听配置。
 func (p *ProxyService) syncProxyDetailed(proxyID uint) ([]string, error) {
+	return p.syncProxyRoutes(proxyID, "")
+}
+
+func (p *ProxyService) syncProxyRoutes(proxyID uint, provisioning string) ([]string, error) {
+	// 相同代理的注册同步按序读取最新关系。不同代理及实例启停不共享这把锁。
+	release := p.syncLocks.acquire(proxyID)
+	defer release()
 	var proxy model.Instance
 	if err := p.db.First(&proxy, proxyID).Error; err != nil {
 		return nil, fmt.Errorf("代理实例不存在: %w", err)
@@ -374,7 +382,9 @@ func (p *ProxyService) syncProxyDetailed(proxyID uint) ([]string, error) {
 	}
 
 	var regs []model.ServerRegistration
-	p.db.Where("proxy_id = ? AND enabled = ?", proxyID, true).Order("priority asc, id asc").Find(&regs)
+	if err := p.db.Where("proxy_id = ? AND enabled = ?", proxyID, true).Order("priority asc, id asc").Find(&regs).Error; err != nil {
+		return nil, fmt.Errorf("读取代理注册关系失败: %w", err)
+	}
 
 	var warnings []string
 	entries := make([]proxyServerEntry, 0, len(regs))
@@ -392,42 +402,18 @@ func (p *ProxyService) syncProxyDetailed(proxyID uint) ([]string, error) {
 		entries = append(entries, proxyServerEntry{Alias: r.Alias, Address: addr, ForcedHost: r.ForcedHost, Restricted: r.Restricted})
 	}
 
-	isVelocity := proxy.ForwardingSecret != ""
-
-	// 代理自身未分配监听端口时**必须拒绝写配置**，不能把 0 写进监听地址。
-	//
-	// 为什么这条保护是必需的：导入进来的代理实例 server_port 常常是 0（代理没有
-	// server.properties，端口探测探不到）。一旦照 0 生成配置，BungeeCord 会写成
-	// `host: "0.0.0.0:0"`、Velocity 写成 `bind = "0.0.0.0:0"`，代理随即绑定到随机端口，
-	// **玩家入口直接消失**且日志里只有一行 `Listening on 0.0.0.0:0`，极难定位。
-	//
-	// 该缺陷真实发生过：bungee-main 的 server_port 长期为 0，一次后端注册触发的
-	// SyncProxy 就把 config.yml 改写成 0，生产入口中断。此处与 backendAddress 里
-	// 对后端端口的同口径保护对齐——宁可让同步失败并显式报错，也不静默写坏入口。
-	if proxy.ServerPort <= 0 {
-		return warnings, fmt.Errorf("代理 %s 未分配监听端口（server_port=%d），拒绝写出会让入口失效的配置", proxy.Name, proxy.ServerPort)
+	forward, err := syncProxyConfig(proxyClient, &proxy, entries, provisioning)
+	if err != nil {
+		return warnings, err
 	}
-
-	// 写代理配置（critical）。online-mode 取持久化选择，避免每次同步把它重置。
+	if forward == forwardingExternal {
+		return append(warnings, "代理路由已更新，转发配置由外部维护，未修改密钥或后端配置"), nil
+	}
+	isVelocity := forward == forwardingModern
 	if isVelocity {
-		velocityContent, verr := buildVelocityToml(proxy.ServerPort, proxyMotd, proxy.ProxyOnlineMode, entries)
-		if verr != nil {
-			return warnings, verr
-		}
-		if err := p.writeConfig(proxyClient, proxy.UUID, "velocity.toml", velocityContent); err != nil {
-			return warnings, fmt.Errorf("写 velocity.toml 失败: %w", err)
-		}
-		// 确保 forwarding.secret 文件存在（provision 已写，这里幂等补写）。
+		// 仅平台托管的 modern 转发可以补写平台签发的密钥。
 		if err := p.writeConfig(proxyClient, proxy.UUID, "forwarding.secret", proxy.ForwardingSecret); err != nil {
 			warnings = append(warnings, fmt.Sprintf("写 forwarding.secret 失败: %v", err))
-		}
-	} else {
-		content, berr := buildBungeeConfig(proxy.ServerPort, proxyMotd, proxy.ProxyOnlineMode, entries)
-		if berr != nil {
-			return warnings, berr
-		}
-		if err := p.writeConfig(proxyClient, proxy.UUID, "config.yml", content); err != nil {
-			return warnings, fmt.Errorf("写 config.yml 失败: %w", err)
 		}
 	}
 

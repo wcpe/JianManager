@@ -203,6 +203,19 @@ func syncDir(dir string) {
 	_ = d.Sync()
 }
 
+// matchesConfigBase 必须在目标文件写锁内调用。空基线只允许首次创建。
+func matchesConfigBase(path, expected string) bool {
+	info, err := os.Lstat(path)
+	if expected == "" {
+		return errors.Is(err, os.ErrNotExist)
+	}
+	if err != nil || !info.Mode().IsRegular() {
+		return false
+	}
+	actual, err := hashFile(path)
+	return err == nil && actual == expected
+}
+
 // hashFile 读全量并计算 sha256（小写 hex）。
 func hashFile(path string) (string, error) {
 	f, err := os.Open(path)

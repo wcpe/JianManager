@@ -1416,6 +1416,9 @@ message WriteConfigRequest {
   // expected_hash 落盘后读回校验的目标 sha256（小写 hex）。
   // 空表示调用方不做校验（兼容旧 CP），此时仍会读回并回填 actual_hash。
   string expected_hash = 5;
+  // 可选写前条件，在同路径写锁内核对。空串要求文件不存在，非空为读取原文的 SHA-256。
+  // 缺省沿用旧写入行为。与用于写后校验的 expected_hash 相互独立。
+  optional string expected_base_sha256 = 6;
 }
 
 message WriteConfigResponse {

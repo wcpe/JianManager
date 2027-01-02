@@ -1538,7 +1538,7 @@ Velocity 代理使用 `PUT` 和请求体 `{"versionId":12,"managedVelocity":true
 - **关联 FR**: FR-035, FR-202, FR-236 | **Spec**: `docs/specs/provision-proxy/`
 
 ### POST /api/v1/proxies/:id/resync
-- **描述**: 重新把注册关系与 secret 推到代理配置与各后端（代理/后端离线恢复后）
+- 重新同步已注册路由。对已有配置保留监听地址、认证、转发方式和限流参数。仅平台托管的 Velocity modern 转发下发平台密钥。外部维护的转发配置保留原状，返回提示。
 - **权限**: 平台管理员
 - **响应**: `200 { synced, secretConsistent, warnings }`
 - **关联 FR**: FR-035
@@ -1550,7 +1550,8 @@ Velocity 代理使用 `PUT` 和请求体 `{"versionId":12,"managedVelocity":true
 - **响应** (200): `{ "proxies":[{ "id","name","status","serverPort","nodeId","registrations":[RegistrationView] }], "networks":[{ "id","name","memberInstanceIds":[...] }], "instances":[{ "id","name","type","role","status","nodeId","serverPort","tags" }] }`；`403`/`500`
 
 ### GET / POST /api/v1/proxies/:id/registrations，PATCH / DELETE …/:rid
-- **描述**: 管理 proxy↔backend 注册（M:N）；POST/PATCH/DELETE 落库后同步写代理 servers/priorities/forced-host 并下发 Velocity secret
+- 管理代理与后端的多对多注册关系。变更落库后同步代理路由。BC 和 Waterfall 只修改匹配登记端口的监听器路由，Velocity 更新 `[servers]` 和 `[forced-hosts]`。保留已有监听，只有一键搭建在配置不存在时才初始化默认地址。
+- MCP 注册工具复用相同流程。平台冲突、文件不可读、监听地址无效、端口不匹配或写入前基线变化都会阻止覆盖。注册关系可能已经保存，请修正后重新同步。
 - **权限**: 平台管理员
 - **请求(POST)**: `{ "backendId":21,"alias":"lobby","priority":0,"forcedHost":"","restricted":false }`
 - **错误**: `404 INSTANCE_NOT_FOUND`、`422 NOT_A_PROXY`/`NOT_A_BACKEND`、`409 ALIAS_CONFLICT`/`ALREADY_REGISTERED`
