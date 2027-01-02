@@ -354,6 +354,8 @@ MCP 的 `maintenance_propose` 使用 id、operation 和 requestKey。操作支�
 
 MCP 工具 node_mcbot_check 与 node_mcbot_update 要求 node.operate 及目标节点作用域。检查传 id，更新还须传 version 和 sha256。读写经节点服务及 Worker 反向隧道完成。
 
+已安装版本也可为带匹配 Git 提交信息的干净 Go 主干伪版本（如 `v1.2.4-0.20260102121212-abcdef123456`），版本号满足条件后还需验证正式标签和候选程序的提交均包含当前修订。标签更旧、历史分叉或无法确认时不执行更新。检查与更新仍只选择官方稳定版，不接受伪版本作为下载目标。
+
 ### POST /api/v1/nodes/:id/drain
 - 排空以请求开始时的运行实例为准，逐台复核归属和状态。等待 Worker 确认停止及平台状态落库，跳过仍在启动的实例。排空不会改变维护开关或迁移文件。
 - **关联 FR**: FR-048
