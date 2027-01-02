@@ -4,17 +4,20 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"github.com/wcpe/JianManager/internal/controlplane/model"
 )
 
-// 状态新鲜度窗口：快照周期约 3 秒，默认 10 秒未刷新则从 connected/connecting 收敛。
+// 批量机器人每 10 秒上报一次。允许错过一轮，再给出调度余量，显式掉线仍立即生效。
 const (
 	botFreshnessStaleWindow   = 10 * time.Second
+	botFleetStaleWindow       = 25 * time.Second
 	botFreshnessMissingWindow = 90 * time.Second
 	botFreshnessSweepInterval = 3 * time.Second
 	botStatusErrorCodeStale   = "STATUS_STALE"
@@ -32,57 +35,86 @@ type BotFreshnessRepository interface {
 	MarkExecutorOffline(ctx context.Context, nodeID uint, now time.Time) (int64, error)
 }
 
-type gormBotFreshnessRepository struct{ db *gorm.DB }
+type gormBotFreshnessRepository struct {
+	db          *gorm.DB
+	fleetWindow time.Duration
+}
 
 func newGormBotFreshnessRepository(db *gorm.DB) *gormBotFreshnessRepository {
 	return &gormBotFreshnessRepository{db: db}
 }
 
+// 状态和计数在同一事务中生效。通常没有超时成员，此时不扫描批次。
+// 只重算含该类离线成员的批次，避免逐个机器人读写和恢复时重复加一。
+func (r *gormBotFreshnessRepository) invalidate(ctx context.Context, scope func(*gorm.DB) *gorm.DB, status model.BotStatus, reason string, now *time.Time) (int64, error) {
+	var n int64
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		updates := map[string]any{"status": status, "last_error": reason}
+		if now != nil {
+			updates["last_seen_at"] = gorm.Expr("CASE WHEN last_seen_at IS NULL OR last_seen_at < ? THEN ? ELSE last_seen_at END", *now, *now)
+		}
+		// 只记录本次匹配的批次，不用相同的错误码反查所有历史行。
+		var changed []model.Bot
+		q := scope(tx.Model(&changed).Where("desired_state = ?", model.BotDesiredRunning))
+		if tx.Dialector.Name() == "sqlite" {
+			// 先写后取批次，避免 SQLite WAL 下读事务升级写事务。
+			q = q.Clauses(clause.Returning{Columns: []clause.Column{{Name: "load_batch_id"}}})
+		} else {
+			// MySQL 没有 UPDATE RETURNING。锁定待处理行，后续更新复用同一筛选条件。
+			if err := q.Session(&gorm.Session{}).Select("load_batch_id").Clauses(clause.Locking{Strength: "UPDATE"}).Find(&changed).Error; err != nil {
+				return err
+			}
+		}
+		result := q.Updates(updates)
+		if result.Error != nil || result.RowsAffected == 0 {
+			return result.Error
+		}
+		n = result.RowsAffected
+		var ids []uint
+		for _, bot := range changed {
+			if bot.LoadBatchID != nil {
+				ids = append(ids, *bot.LoadBatchID)
+			}
+		}
+		slices.Sort(ids)
+		for chunk := range slices.Chunk(slices.Compact(ids), 500) {
+			if err := recountBotBatchConnections(tx.Model(&model.BotLoadBatch{}).Where("id IN ?", chunk)); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	return n, nil
+}
+
 func (r *gormBotFreshnessRepository) MarkStale(ctx context.Context, now time.Time, window time.Duration) (int64, error) {
-	cutoff := now.Add(-window)
-	result := r.db.WithContext(ctx).Model(&model.Bot{}).
-		Where("deleted_at IS NULL").
-		Where("desired_state = ?", model.BotDesiredRunning).
-		Where("status IN ?", []model.BotStatus{model.BotStatusConnected, model.BotStatusConnecting}).
-		Where("last_seen_at IS NOT NULL AND last_seen_at < ?", cutoff).
-		Updates(map[string]any{
-			"status":     model.BotStatusDisconnected,
-			"last_error": botStatusErrorCodeStale,
-		})
-	return result.RowsAffected, result.Error
+	return r.invalidate(ctx, func(q *gorm.DB) *gorm.DB {
+		q = q.Where("status IN ?", []model.BotStatus{model.BotStatusConnected, model.BotStatusConnecting}).
+			Where("last_seen_at IS NOT NULL AND last_seen_at < ?", now.Add(-window))
+		if r.fleetWindow > window {
+			q = q.Where("(load_batch_id IS NULL OR last_seen_at < ?)", now.Add(-r.fleetWindow))
+		}
+		return q
+	}, model.BotStatusDisconnected, botStatusErrorCodeStale, nil)
 }
 
 func (r *gormBotFreshnessRepository) MarkRuntimeMissing(ctx context.Context, now time.Time, window time.Duration) (int64, error) {
-	cutoff := now.Add(-window)
-	// 节点在线但 runtime 长期缺失：error RUNTIME_MISSING。
-	result := r.db.WithContext(ctx).Model(&model.Bot{}).
-		Where("deleted_at IS NULL").
-		Where("desired_state = ?", model.BotDesiredRunning).
-		Where("status IN ?", []model.BotStatus{model.BotStatusDisconnected, model.BotStatusConnecting, model.BotStatusConnected}).
-		Where("last_seen_at IS NOT NULL AND last_seen_at < ?", cutoff).
-		Where(`executor_node_id IN (
-			SELECT id FROM nodes WHERE deleted_at IS NULL AND status = ?
-		)`, model.NodeStatusOnline).
-		Updates(map[string]any{
-			"status":     model.BotStatusError,
-			"last_error": botStatusErrorCodeMissing,
-		})
-	return result.RowsAffected, result.Error
+	return r.invalidate(ctx, func(q *gorm.DB) *gorm.DB {
+		return q.Where("status IN ?", []model.BotStatus{model.BotStatusDisconnected, model.BotStatusConnecting, model.BotStatusConnected}).
+			Where("last_seen_at IS NOT NULL AND last_seen_at < ?", now.Add(-window)).
+			Where("executor_node_id IN (SELECT id FROM nodes WHERE deleted_at IS NULL AND status = ?)", model.NodeStatusOnline)
+	}, model.BotStatusError, botStatusErrorCodeMissing, nil)
 }
 
 func (r *gormBotFreshnessRepository) MarkExecutorOffline(ctx context.Context, nodeID uint, now time.Time) (int64, error) {
-	result := r.db.WithContext(ctx).Model(&model.Bot{}).
-		Where("deleted_at IS NULL").
-		Where("desired_state = ?", model.BotDesiredRunning).
-		Where("status IN ?", []model.BotStatus{model.BotStatusConnected, model.BotStatusConnecting, model.BotStatusPending}).
-		Where("executor_node_id = ? OR (executor_node_id IS NULL AND instance_id IN (?))",
-			nodeID, r.db.Model(&model.Instance{}).Select("id").Where("node_id = ?", nodeID)).
-		Updates(map[string]any{
-			"status":       model.BotStatusDisconnected,
-			"last_error":   botStatusErrorCodeOffline,
-			"last_seen_at": gorm.Expr("CASE WHEN last_seen_at IS NULL OR last_seen_at < ? THEN ? ELSE last_seen_at END", now, now),
-		})
-	return result.RowsAffected, result.Error
+	return r.invalidate(ctx, func(q *gorm.DB) *gorm.DB {
+		return q.Where("status IN ?", []model.BotStatus{model.BotStatusConnected, model.BotStatusConnecting, model.BotStatusPending}).
+			Where("(executor_node_id = ? OR (executor_node_id IS NULL AND instance_id IN (?)))",
+				nodeID, r.db.Model(&model.Instance{}).Select("id").Where("node_id = ?", nodeID))
+	}, model.BotStatusDisconnected, botStatusErrorCodeOffline, &now)
 }
 
 // BotFreshnessService 按时间窗将幽灵在线收敛为 disconnected/error。
@@ -93,9 +125,11 @@ type BotFreshnessService struct {
 	missing    time.Duration
 }
 
-// NewBotFreshnessService 创建默认 10s/90s 窗口的新鲜度服务。
+// NewBotFreshnessService 对单体与批量机器人分别使用 10 秒和 25 秒的超时，90 秒判失联。
 func NewBotFreshnessService(db *gorm.DB, clock BotLoadClock) *BotFreshnessService {
-	return NewBotFreshnessServiceWithRepository(newGormBotFreshnessRepository(db), clock, botFreshnessStaleWindow, botFreshnessMissingWindow)
+	repo := newGormBotFreshnessRepository(db)
+	repo.fleetWindow = botFleetStaleWindow
+	return NewBotFreshnessServiceWithRepository(repo, clock, botFreshnessStaleWindow, botFreshnessMissingWindow)
 }
 
 // NewBotFreshnessServiceWithRepository 使用可注入仓储与窗口，便于测试。
