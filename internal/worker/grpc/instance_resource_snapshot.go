@@ -44,9 +44,11 @@ func (s *Server) GetInstanceResourceSnapshot(ctx context.Context, req *workerpb.
 	// N-5：磁盘统计刻意**不**继承 snapshotCtx 的 3s 预算，而是用 workDirCtx——
 	// 父预算截断会让 10s 的磁盘预算实际只剩 3s，与「独立预算」的注释和设计意图不符。
 	// workDirCtx 仍派生自入站 ctx，故仍受调用方（CP 侧 quotaDiskTimeout=15s）deadline 约束。
-	return snapshotInstanceProcessTree(snapshotCtx, int32(pid), func(_ context.Context) (int64, bool) {
-		return s.instanceWorkDirBytes(workDirCtx, req.InstanceUuid)
-	}), nil
+	var disk func(context.Context) (int64, bool)
+	if !req.OmitWorkDir {
+		disk = func(_ context.Context) (int64, bool) { return s.instanceWorkDirBytes(workDirCtx, req.InstanceUuid) }
+	}
+	return snapshotInstanceProcessTree(snapshotCtx, int32(pid), disk), nil
 }
 
 // resourceSnapshotContexts 派生进程快照与磁盘统计两个**互不截断**的 ctx（N-5）。
