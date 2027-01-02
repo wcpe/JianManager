@@ -16,6 +16,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"time"
 )
 
 const (
@@ -25,6 +26,29 @@ const (
 )
 
 var stableTag = regexp.MustCompile(`^v(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$`)
+
+// 只解析已安装的干净主干构建。候选制品始终要求正式标签。
+var runtimePseudoVersion = regexp.MustCompile(`^(v[0-9]+\.[0-9]+\.[0-9]+)-0\.([0-9]{14})-([a-f0-9]{12})$`)
+var gitRevision = regexp.MustCompile(`^[a-f0-9]{40}$`)
+
+func runtimePseudoBase(version string) (base, revision string) {
+	m := runtimePseudoVersion.FindStringSubmatch(version)
+	if m == nil || !stableTag.MatchString(m[1]) {
+		return "", ""
+	}
+	if _, err := time.Parse("20060102150405", m[2]); err != nil {
+		return "", ""
+	}
+	return m[1], m[3]
+}
+
+func validRuntimeVersion(version, revision, modified string) bool {
+	if stableTag.MatchString(version) {
+		return modified == "" || modified == "false"
+	}
+	base, short := runtimePseudoBase(version)
+	return base != "" && modified == "false" && gitRevision.MatchString(revision) && strings.HasPrefix(revision, short)
+}
 
 // RuntimeInfo 是磁盘程序与当前平台官方稳定版的对照，握手版本号不能代表发行版。
 type RuntimeInfo struct {
@@ -112,6 +136,13 @@ func latestRuntime(ctx context.Context, client *http.Client) (string, runtimeAss
 
 // 只比较已经严格验证过的三段数字，避免字典序把 v1.9 排在 v1.10 后面。
 func newerRuntime(candidate, current string) bool {
+	if base, _ := runtimePseudoBase(current); base != "" {
+		// vX.Y.Z 的正式版排在对应的 vX.Y.Z-0.… 之后。
+		if candidate == base {
+			return true
+		}
+		current = base
+	}
 	left, right := stableTag.FindStringSubmatch(candidate), stableTag.FindStringSubmatch(current)
 	if left == nil || right == nil {
 		return false
@@ -126,14 +157,59 @@ func newerRuntime(candidate, current string) bool {
 	return false
 }
 
-func runtimeImageVersion(file string) (string, error) {
-	info, err := buildinfo.ReadFile(file)
-	if err != nil || info.Path != "github.com/wcpe/mcbot/cmd/mcbot" || info.Main.Path != "github.com/wcpe/mcbot" || !stableTag.MatchString(info.Main.Version) {
-		return "", errors.New("仅支持内含正式版本信息的官方 mcbot 可执行文件")
+type runtimeBuild struct {
+	version  string
+	revision string
+}
+
+// Go 的伪版本取决于构建时可见的标签。仅比较版本号会误把缺少当前提交的旧发布当成升级。
+func includesRuntimeCommit(ctx context.Context, client *http.Client, revision, ref string) (bool, error) {
+	if !gitRevision.MatchString(revision) || (!stableTag.MatchString(ref) && !gitRevision.MatchString(ref)) {
+		return false, errors.New("缺少可核对的 mcbot 提交信息")
 	}
-	var osName, arch string
+	if revision == ref {
+		return true, nil
+	}
+	body, err := releaseBody(ctx, client, "https://api.github.com/repos/wcpe/mcbot/compare/"+revision+"..."+ref+"?per_page=1")
+	if err != nil {
+		return false, err
+	}
+	defer body.Close()
+	var result struct {
+		Status string `json:"status"`
+		Base   struct {
+			SHA string `json:"sha"`
+		} `json:"base_commit"`
+		Ancestor struct {
+			SHA string `json:"sha"`
+		} `json:"merge_base_commit"`
+	}
+	// 只接收两个提交的关系，忽略提交说明及文件列表。
+	if json.NewDecoder(io.LimitReader(body, releaseLimit)).Decode(&result) != nil || result.Base.SHA != revision {
+		return false, errors.New("无法确认 mcbot 提交关系，未切换版本")
+	}
+	switch result.Status {
+	case "identical", "ahead":
+		return result.Ancestor.SHA == revision, nil
+	case "diverged", "behind":
+		return false, nil
+	default:
+		return false, errors.New("无法识别 mcbot 提交关系，未切换版本")
+	}
+}
+
+func inspectRuntimeImage(file string) (runtimeBuild, error) {
+	info, err := buildinfo.ReadFile(file)
+	if err != nil || info.Path != "github.com/wcpe/mcbot/cmd/mcbot" || info.Main.Path != "github.com/wcpe/mcbot" {
+		return runtimeBuild{}, errors.New("无法确认 mcbot 的模块与命令入口")
+	}
+	var osName, arch, revision, modified string
 	for _, s := range info.Settings {
 		switch s.Key {
+		case "vcs.revision":
+			revision = s.Value
+		case "vcs.modified":
+			modified = s.Value
 		case "GOOS":
 			osName = s.Value
 		case "GOARCH":
@@ -141,9 +217,12 @@ func runtimeImageVersion(file string) (string, error) {
 		}
 	}
 	if osName != runtime.GOOS || arch != runtime.GOARCH {
-		return "", errors.New("mcbot 与节点平台不匹配")
+		return runtimeBuild{}, errors.New("mcbot 与节点平台不匹配")
 	}
-	return info.Main.Version, nil
+	if !validRuntimeVersion(info.Main.Version, revision, modified) {
+		return runtimeBuild{}, errors.New("无法确认 mcbot 的正式版本或干净主干构建信息")
+	}
+	return runtimeBuild{version: info.Main.Version, revision: revision}, nil
 }
 
 func imageDigest(file string) (string, error) {
