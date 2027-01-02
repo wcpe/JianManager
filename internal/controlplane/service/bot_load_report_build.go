@@ -195,7 +195,7 @@ func (s *BotLoadReportService) buildReport(sess *model.BotStressSession) (*BotLo
 		run.Batches = append(run.Batches, BotLoadBatchSummary{
 			ID: batch.ID, UUID: batch.UUID, ExecutorNodeID: batch.ExecutorNodeID, Ordinal: batch.Ordinal,
 			PlannedCount: batch.PlannedCount, AcceptedCount: batch.AcceptedCount,
-			ConnectedCount: batch.ConnectedCount, FailedCount: batch.FailedCount, State: batch.State,
+			ConnectedCount: counts.connectedByBatch[batch.ID], FailedCount: batch.FailedCount, State: batch.State,
 			StartedAt: batch.StartedAt, EndedAt: batch.EndedAt,
 		})
 	}
@@ -408,8 +408,12 @@ func cloneTimePtr(value *time.Time) *time.Time {
 
 func buildReportBotCounts(bots []model.Bot, planned int) (BotStressSessionCounts, map[string]int64) {
 	byStatus := map[string]int64{}
+	byBatch := make(map[uint]int)
 	for _, bot := range bots {
 		byStatus[string(bot.Status)]++
+		if bot.Status == model.BotStatusConnected && bot.LoadBatchID != nil {
+			byBatch[*bot.LoadBatchID]++
+		}
 	}
 	load := map[string]int64{
 		"planned":      int64(planned),
@@ -420,7 +424,7 @@ func buildReportBotCounts(bots []model.Bot, planned int) (BotStressSessionCounts
 		"failed":       byStatus[string(model.BotStatusError)] + byStatus["not_found"],
 		"stopped":      byStatus[string(model.BotStatusStopped)],
 	}
-	return BotStressSessionCounts{Total: int64(len(bots)), ByStatus: byStatus}, load
+	return BotStressSessionCounts{Total: int64(len(bots)), ByStatus: byStatus, connectedByBatch: byBatch}, load
 }
 
 type botLoadReportCommandAccount struct {

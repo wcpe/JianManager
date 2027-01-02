@@ -361,6 +361,7 @@ func (s *BotLoadExecutionService) ensureFleetSubscriptions(prepared *botLoadStar
 		seen[allocation.ExecutorNodeID] = struct{}{}
 		s.subscriptions.Ensure(BotFleetSubscriptionTarget{
 			NodeID: allocation.ExecutorNodeID, NodeUUID: allocation.ExecutorNodeUUID, SessionUUID: prepared.session.UUID,
+			initialDispatch: !prepared.hasBatch,
 		})
 	}
 }

@@ -172,7 +172,7 @@ func TestBotLoadReportService_JSONAndCSVAreDeterministicAndContractCompliant(t *
 	batch := model.BotLoadBatch{
 		StressSessionID: sess.ID, ExecutorNodeID: 1, Ordinal: 0, PlannedCount: 2,
 		UUID: "00000000-0000-4000-8000-000000000d01", IdempotencyKey: "report-fixture-batch",
-		ConnectStartAt: base, ConnectIntervalMS: 500, AcceptedCount: 2, ConnectedCount: 2, State: model.BotLoadBatchStopped,
+		ConnectStartAt: base, ConnectIntervalMS: 500, AcceptedCount: 2, ConnectedCount: 72, State: model.BotLoadBatchStopped,
 	}
 	require.NoError(t, db.Create(&batch).Error)
 	plan, err := encodeBotLoadAllocationPlan(BotLoadAllocationPlan{
@@ -247,6 +247,8 @@ func TestBotLoadReportService_JSONAndCSVAreDeterministicAndContractCompliant(t *
 	require.Equal(t, model.BotLoadRunCompleted, model.BotLoadRunState(rep.Run.RunState))
 	require.Equal(t, model.BotLoadVerdictPassed, model.BotLoadVerdict(rep.Run.Verdict))
 	require.Equal(t, 2, rep.MaxStableBots)
+	require.Len(t, rep.Run.Batches, 1)
+	require.Equal(t, 2, rep.Run.Batches[0].ConnectedCount)
 	require.NotNil(t, rep.Latency.ConnectP50Ms)
 	require.InDelta(t, 750, *rep.Latency.ConnectP50Ms, 0.01)
 	require.NotNil(t, rep.Latency.ScheduleLagP50Ms)

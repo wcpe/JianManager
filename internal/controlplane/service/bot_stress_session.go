@@ -57,8 +57,10 @@ type CreateBotStressSessionRequest struct {
 
 // BotStressSessionCounts 会话关联 Bot 聚合计数。
 type BotStressSessionCounts struct {
-	Total    int64            `json:"total"`
-	ByStatus map[string]int64 `json:"byStatus"`
+	// 会话和批次从同一组状态行汇总，避免查询间的状态变化和历史计数偏差。
+	connectedByBatch map[uint]int
+	Total            int64            `json:"total"`
+	ByStatus         map[string]int64 `json:"byStatus"`
 }
 
 // BotLoadBatchSummary 是会话响应中的分布式批次摘要，不暴露节点密钥或内部错误细节。
@@ -927,7 +929,7 @@ func (s *BotStressSessionService) enrichBotLoadView(view *BotStressSessionView, 
 	for _, batch := range batches {
 		view.Batches = append(view.Batches, BotLoadBatchSummary{
 			ID: batch.ID, UUID: batch.UUID, ExecutorNodeID: batch.ExecutorNodeID, Ordinal: batch.Ordinal,
-			PlannedCount: batch.PlannedCount, AcceptedCount: batch.AcceptedCount, ConnectedCount: batch.ConnectedCount, FailedCount: batch.FailedCount,
+			PlannedCount: batch.PlannedCount, AcceptedCount: batch.AcceptedCount, ConnectedCount: view.Counts.connectedByBatch[batch.ID], FailedCount: batch.FailedCount,
 			State: batch.State, StartedAt: batch.StartedAt, EndedAt: batch.EndedAt,
 		})
 	}
@@ -946,20 +948,27 @@ func (s *BotStressSessionService) refreshSessionBotStatuses(sessionID uint) erro
 func (s *BotStressSessionService) countBots(sessionID uint) (BotStressSessionCounts, error) {
 	counts := BotStressSessionCounts{ByStatus: map[string]int64{}}
 	type row struct {
-		Status string
-		Cnt    int64
+		LoadBatchID *uint
+		Status      string
+		Cnt         int64
 	}
 	var rows []row
 	if err := s.db.Model(&model.Bot{}).
-		Select("status, COUNT(*) AS cnt").
+		Select("load_batch_id, status, COUNT(*) AS cnt").
 		Where("stress_session_id = ?", sessionID).
-		Group("status").
+		Group("load_batch_id, status").
 		Scan(&rows).Error; err != nil {
 		return counts, fmt.Errorf("统计压测会话 Bot 失败: %w", err)
 	}
 	for _, r := range rows {
 		counts.Total += r.Cnt
-		counts.ByStatus[r.Status] = r.Cnt
+		counts.ByStatus[r.Status] += r.Cnt
+		if r.LoadBatchID != nil && r.Status == string(model.BotStatusConnected) {
+			if counts.connectedByBatch == nil {
+				counts.connectedByBatch = make(map[uint]int)
+			}
+			counts.connectedByBatch[*r.LoadBatchID] = int(r.Cnt)
+		}
 	}
 	return counts, nil
 }

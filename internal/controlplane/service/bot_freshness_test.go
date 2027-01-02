@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"testing"
 	"testing/synctest"
@@ -152,4 +153,114 @@ func TestBotFreshnessSweeper_StopReleasesGoroutine(t *testing.T) {
 			t.Fatal("Stop 未在时限内返回")
 		}
 	})
+}
+
+func TestFleetFreshnessAllowsPeriodicReportAndRepairsConnectedCount(t *testing.T) {
+	h := newBotFleetRuntimeHarness(t)
+	ctx := t.Context()
+	require.NoError(t, h.db.Model(h.bot).Update("desired_state", model.BotDesiredRunning).Error)
+	seq := int64(0)
+	connect := func() {
+		seq++
+		snapshot := h.snapshot(3, 1, seq, "connected")
+		_, err := h.service.Ingest(ctx, h.node.ID, snapshot)
+		require.NoError(t, err)
+		require.Equal(t, model.BotStatusConnected, h.reload(t).Status)
+		require.Equal(t, 1, h.reloadBatch(t).ConnectedCount)
+	}
+	sweep := func(elapsed time.Duration) {
+		svc := NewBotFreshnessService(h.db, botFleetTestClock{now: h.now.Add(elapsed)})
+		require.NoError(t, svc.Sweep(ctx))
+	}
+	connect()
+	for range 6 {
+		sweep(10*time.Second + 250*time.Millisecond)
+		require.Equal(t, model.BotStatusConnected, h.reload(t).Status, "正常的 10 秒上报不能被定时巡检断开")
+		h.now = h.now.Add(11 * time.Second)
+		connect()
+	}
+	sweep(31 * time.Second)
+	require.Equal(t, model.BotStatusDisconnected, h.reload(t).Status)
+	require.Zero(t, h.reloadBatch(t).ConnectedCount)
+	h.now = h.now.Add(32 * time.Second)
+	connect()
+	fresh := NewBotFreshnessService(h.db, botFleetTestClock{now: h.now})
+	require.NoError(t, fresh.MarkNodeOffline(ctx, h.node.ID))
+	require.Zero(t, h.reloadBatch(t).ConnectedCount)
+	h.now = h.now.Add(time.Second)
+	connect()
+	repo := newGormBotFreshnessRepository(h.db)
+	n, err := repo.MarkRuntimeMissing(ctx, h.now.Add(100*time.Second), 90*time.Second)
+	require.NoError(t, err)
+	require.Zero(t, n, "节点离线时不能把其上的机器人判成运行时缺失")
+	require.Equal(t, 1, h.reloadBatch(t).ConnectedCount)
+	require.NoError(t, h.db.Model(h.node).Update("status", model.NodeStatusOnline).Error)
+	n, err = repo.MarkRuntimeMissing(ctx, h.now.Add(100*time.Second), 90*time.Second)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, n)
+	require.Zero(t, h.reloadBatch(t).ConnectedCount)
+}
+
+func TestFleetCountsMatchSessionAfterDuplicateHistory(t *testing.T) {
+	h := newBotFleetRuntimeHarness(t)
+	require.NoError(t, h.db.Model(h.bot).Update("status", model.BotStatusConnected).Error)
+	require.NoError(t, h.db.Model(h.batch).Update("connected_count", 72).Error)
+	s := &BotStressSessionService{db: h.db}
+	check := func(expected int) {
+		counts, err := s.countBots(h.session.ID)
+		require.NoError(t, err)
+		view, err := s.enrichBotLoadView(&BotStressSessionView{Counts: counts}, h.session)
+		require.NoError(t, err)
+		require.Len(t, view.Batches, 1)
+		require.EqualValues(t, expected, view.Counts.ByStatus[string(model.BotStatusConnected)])
+		require.Equal(t, expected, view.Batches[0].ConnectedCount)
+	}
+	check(1)
+	require.NoError(t, h.db.Model(h.bot).Update("status", model.BotStatusStopped).Error)
+	check(0)
+}
+
+func TestFleetCountsStayConsistentAcrossExpiryAndResume(t *testing.T) {
+	h := newBotFleetRuntimeHarness(t)
+	ctx := t.Context()
+	require.NoError(t, h.db.Model(h.bot).Update("desired_state", model.BotDesiredRunning).Error)
+	for seq := int64(1); seq <= 6; seq++ {
+		_, err := h.service.Ingest(ctx, h.node.ID, h.snapshot(3, 1, seq, "connected"))
+		require.NoError(t, err)
+		require.Equal(t, 1, h.reloadBatch(t).ConnectedCount)
+		h.now = h.now.Add(32 * time.Second)
+		require.NoError(t, NewBotFreshnessService(h.db, botFleetTestClock{now: h.now}).Sweep(ctx))
+		require.Equal(t, model.BotStatusDisconnected, h.reload(t).Status)
+		require.Zero(t, h.reloadBatch(t).ConnectedCount)
+	}
+}
+
+func TestFleetFreshnessRecountsOnlyAffectedBatches(t *testing.T) {
+	h := newBotFleetRuntimeHarness(t)
+	old := h.now.Add(-30 * time.Second)
+	var bots []model.Bot
+	for i := 0; i < 11; i++ {
+		batch := model.BotLoadBatch{
+			StressSessionID: h.session.ID, ExecutorNodeID: h.node.ID, Ordinal: i + 2, PlannedCount: 50,
+			ConnectedCount: 50, IdempotencyKey: fmt.Sprintf("fresh-%d", i), State: model.BotLoadBatchRunning, ConnectStartAt: old,
+		}
+		require.NoError(t, h.db.Create(&batch).Error)
+		for j := range 50 {
+			b := model.Bot{InstanceID: h.bot.InstanceID, StressSessionID: &h.session.ID, LoadBatchID: &batch.ID, ExecutorNodeID: &h.node.ID, Name: fmt.Sprintf("fresh-%d-%d", i, j), Status: model.BotStatusConnected, DesiredState: model.BotDesiredRunning, LastSeenAt: &old}
+			if i == 10 {
+				// 该批次是上一次巡检处理过的，不能因为错误码相同再次被重写。
+				b.Status = model.BotStatusDisconnected
+				b.LastError = botStatusErrorCodeStale
+			}
+			bots = append(bots, b)
+		}
+	}
+	require.NoError(t, h.db.CreateInBatches(bots, 20).Error)
+	svc := NewBotFreshnessService(h.db, botFleetTestClock{now: h.now})
+	require.NoError(t, svc.Sweep(t.Context()))
+	var counts []int
+	require.NoError(t, h.db.Model(&model.BotLoadBatch{}).Where("ordinal >= ?", 2).Order("ordinal").Pluck("connected_count", &counts).Error)
+	require.Len(t, counts, 11)
+	require.Equal(t, make([]int, 10), counts[:10])
+	require.Equal(t, 50, counts[10])
 }

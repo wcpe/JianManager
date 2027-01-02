@@ -1833,3 +1833,32 @@ func loadBotLoadBot(t *testing.T, db *gorm.DB, id uint) model.Bot {
 	require.NoError(t, db.First(&bot, id).Error)
 	return bot
 }
+
+// 新会话会在派发前打开订阅，首帧为空不代表节点丢失了机器人。重连后仍应按缺失情况补建。
+func TestBotLoadFreshSnapshotDoesNotReplayInitialAssignments(t *testing.T) {
+	runner := &botLoadQueuedRunner{}
+	h := newBotLoadExecutionHarness(t, []int{24}, 24, runner)
+	subscriptions := &botLoadExecutionSubscriptions{}
+	h.service.SetFleetSubscriptionManager(subscriptions)
+	_, err := h.service.Start(t.Context(), h.session.ID, h.token)
+	require.NoError(t, err)
+	targets := subscriptions.Ensured()
+	require.Len(t, targets, 1)
+	target := targets[0]
+	client := &botFleetSubscriptionClient{snapshot: &workerpb.GetBotFleetSnapshotResponse{}}
+	runtime := NewBotFleetRuntimeService(h.db, h.clock)
+	coordinator := NewBotFleetRuntimeCoordinator(runtime, client, nil)
+	coordinator.SetSnapshotReconciler(h.service)
+	manager := NewBotFleetSubscriptionManager(coordinator)
+	t.Cleanup(manager.Close)
+	manager.Ensure(target)
+	require.Eventually(t, func() bool { _, _, streams, _ := client.state(); return streams == 1 }, 3*time.Second, 10*time.Millisecond)
+	require.Empty(t, h.dispatcher.Calls(), "新订阅的空快照不能抢先创建一批机器人")
+	runner.RunAll()
+	require.Len(t, h.dispatcher.Calls(), 1)
+	require.Len(t, h.dispatcher.Calls()[0].request.Assignments, 24)
+	manager.StopSession(h.session.UUID)
+	manager.Restore(targets)
+	require.Eventually(t, func() bool { _, _, streams, _ := client.state(); return streams == 2 }, 3*time.Second, 10*time.Millisecond)
+	require.Len(t, h.dispatcher.Calls(), 2, "恢复订阅拿到空快照时必须补建缺失机器人")
+}

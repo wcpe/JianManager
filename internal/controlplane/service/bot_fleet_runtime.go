@@ -91,13 +91,13 @@ func (r *gormBotFleetRuntimeRepository) applyRuntimeTransition(tx *gorm.DB, bot 
 	if status == model.BotStatusConnected {
 		changed, err := r.updateRuntimeWhereStatus(tx, bot, executorNodeID, snapshot, updates, baseline, "status <> ?", model.BotStatusConnected)
 		if err != nil || changed {
-			return changed, r.adjustConnectedCount(tx, bot.LoadBatchID, 1, err)
+			return changed, refreshBotBatchCount(tx, bot.LoadBatchID, err)
 		}
 		return r.updateRuntimeWhereStatus(tx, bot, executorNodeID, snapshot, updates, baseline, "status = ?", model.BotStatusConnected)
 	}
 	changed, err := r.updateRuntimeWhereStatus(tx, bot, executorNodeID, snapshot, updates, baseline, "status = ?", model.BotStatusConnected)
 	if err != nil || changed {
-		return changed, r.adjustConnectedCount(tx, bot.LoadBatchID, -1, err)
+		return changed, refreshBotBatchCount(tx, bot.LoadBatchID, err)
 	}
 	return r.updateRuntimeWhereStatus(tx, bot, executorNodeID, snapshot, updates, baseline, "status <> ?", model.BotStatusConnected)
 }
@@ -107,15 +107,17 @@ func (r *gormBotFleetRuntimeRepository) updateRuntimeWhereStatus(tx *gorm.DB, bo
 	return result.RowsAffected == 1, result.Error
 }
 
-func (r *gormBotFleetRuntimeRepository) adjustConnectedCount(tx *gorm.DB, batchID *uint, delta int, prior error) error {
-	if prior != nil || batchID == nil || delta == 0 {
+// 仅在线边界发生变化时重算该批次。单批最多 50 个成员，重复心跳不触发重算。
+func refreshBotBatchCount(tx *gorm.DB, batchID *uint, prior error) error {
+	if prior != nil || batchID == nil {
 		return prior
 	}
-	expression := gorm.Expr("connected_count + 1")
-	if delta < 0 {
-		expression = gorm.Expr("CASE WHEN connected_count > 0 THEN connected_count - 1 ELSE 0 END")
-	}
-	return tx.Model(&model.BotLoadBatch{}).Where("id = ?", *batchID).Update("connected_count", expression).Error
+	return recountBotBatchConnections(tx.Model(&model.BotLoadBatch{}).Where("id = ?", *batchID))
+}
+
+func recountBotBatchConnections(batches *gorm.DB) error {
+	return batches.Update("connected_count", gorm.Expr(
+		"(SELECT COUNT(*) FROM bots WHERE bots.load_batch_id = bot_load_batches.id AND bots.status = ? AND bots.deleted_at IS NULL)", model.BotStatusConnected)).Error
 }
 
 func (r *gormBotFleetRuntimeRepository) runtimeUpdateQuery(tx *gorm.DB, bot *model.Bot, executorNodeID uint, snapshot *workerpb.BotRuntimeSnapshot, baseline bool) *gorm.DB {
@@ -171,10 +173,7 @@ func (r *gormBotFleetRuntimeRepository) recountConnectedRuntime(tx *gorm.DB, exe
 	batchIDs := tx.Model(&model.Bot{}).Select("DISTINCT load_batch_id").
 		Where("stress_session_id = ? AND load_batch_id IS NOT NULL", sessionID)
 	batchIDs = runtimeExecutorScope(batchIDs, executorNodeID)
-	return tx.Model(&model.BotLoadBatch{}).Where("id IN (?)", batchIDs).Update(
-		"connected_count",
-		gorm.Expr("(SELECT COUNT(*) FROM bots WHERE bots.load_batch_id = bot_load_batches.id AND bots.status = ?)", model.BotStatusConnected),
-	).Error
+	return recountBotBatchConnections(tx.Model(&model.BotLoadBatch{}).Where("id IN (?)", batchIDs))
 }
 
 func runtimeSessionCondition(query *gorm.DB, bot *model.Bot) *gorm.DB {
@@ -628,6 +627,12 @@ func (c *BotFleetRuntimeCoordinator) observeRuntimeState(ctx context.Context, se
 }
 
 func (c *BotFleetRuntimeCoordinator) applySnapshot(ctx context.Context, nodeID uint, sessionUUID string, snapshot *workerpb.GetBotFleetSnapshotResponse) error {
+	return c.ingestSnapshot(ctx, nodeID, sessionUUID, snapshot, true)
+}
+
+// 首次派发尚未结束时，快照里可能只有部分机器人。只接收已经观测到的状态，
+// 由首次派发负责其余机器人，避免把尚未创建的成员标为掉线再重复创建。
+func (c *BotFleetRuntimeCoordinator) ingestSnapshot(ctx context.Context, nodeID uint, sessionUUID string, snapshot *workerpb.GetBotFleetSnapshotResponse, convergeMissing bool) error {
 	if snapshot == nil {
 		snapshot = &workerpb.GetBotFleetSnapshotResponse{}
 	}
@@ -643,6 +648,9 @@ func (c *BotFleetRuntimeCoordinator) applySnapshot(ctx context.Context, nodeID u
 		if _, err := c.ingester.IngestBaseline(ctx, nodeID, bot); err != nil {
 			return err
 		}
+	}
+	if !convergeMissing {
+		return nil
 	}
 	if err := c.ingester.ConvergeMissingBaseline(ctx, nodeID, sessionUUID, present, snapshot.ObservedAtUnixMs); err != nil {
 		return fmt.Errorf("收敛 Bot FleetSnapshot 缺失 runtime 失败: %w", err)
@@ -755,9 +763,11 @@ func (c *BotFleetRuntimeCoordinator) pruneSnapshotCalls() {
 
 // BotFleetSubscriptionTarget 唯一标识一个会话在一个执行节点上的 Fleet 订阅。
 type BotFleetSubscriptionTarget struct {
-	NodeID      uint
-	NodeUUID    string
-	SessionUUID string
+	// 仅新建会话首次订阅设置。恢复订阅和流重连必须照常补建缺失机器人。
+	initialDispatch bool
+	NodeID          uint
+	NodeUUID        string
+	SessionUUID     string
 }
 
 // BotFleetSubscriptionController 是 ExecutionService 所需的订阅生命周期接口。
@@ -904,6 +914,7 @@ func (m *BotFleetSubscriptionManager) subscriptionSlot(target BotFleetSubscripti
 // Restore 恢复持久化运行仍需要的订阅；Ensure 保证重复启动与重连回调幂等。
 func (m *BotFleetSubscriptionManager) Restore(targets []BotFleetSubscriptionTarget) {
 	for _, target := range targets {
+		target.initialDispatch = false
 		m.Ensure(target)
 	}
 }
@@ -1003,7 +1014,7 @@ func (m *BotFleetSubscriptionManager) openSubscription(ctx context.Context, slot
 	if ctx.Err() != nil || !m.subscriptionCurrent(slot, generation) {
 		return nil, context.Canceled
 	}
-	if m.coordinator.reconciler != nil {
+	if !target.initialDispatch && m.coordinator.reconciler != nil {
 		if err := m.coordinator.reconciler.ReconcileBotFleetSnapshot(ctx, target.NodeID, target.NodeUUID, target.SessionUUID, snapshot); err != nil {
 			return nil, fmt.Errorf("协调 Bot FleetSnapshot desired 差异失败: %w", err)
 		}
@@ -1024,7 +1035,7 @@ func (m *BotFleetSubscriptionManager) applySubscriptionSnapshot(ctx context.Cont
 		return context.Canceled
 	}
 	defer m.finishSnapshotApply(slot, applyDone)
-	return m.coordinator.applySnapshot(ctx, target.NodeID, target.SessionUUID, snapshot)
+	return m.coordinator.ingestSnapshot(ctx, target.NodeID, target.SessionUUID, snapshot, !target.initialDispatch)
 }
 
 func (m *BotFleetSubscriptionManager) beginSnapshotApply(slot *botFleetSubscriptionSlot, generation uint64) (chan struct{}, bool) {
@@ -1095,6 +1106,7 @@ func (m *BotFleetSubscriptionManager) advanceSubscriptionGeneration(slot *botFle
 	if !subscriptionCurrentLocked(slot, generation) {
 		return 0, false
 	}
+	slot.target.initialDispatch = false
 	slot.generation++
 	return slot.generation, true
 }
