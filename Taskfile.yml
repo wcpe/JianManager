@@ -1,11 +1,6 @@
-# 统一命令面（FR-287，见 ADR-064）：多语言仓库的唯一命令入口。
-#
-# 原则：task 只编排、不搬逻辑——底层委托各语言原生工具（go / pnpm / npm / make / gradlew），
-# 配方真源保持在 Makefile（embed/dist）与各 package.json，避免双真源。
-# go-task 内置跨平台 sh 解释器，本文件在 Windows（开发机）与 Linux（CI/服务器）行为一致；
-# CI 仍直调底层命令（release.yml 不强制走 task，见 spec §5 决策）。
-#
-# 安装：go install github.com/go-task/task/v3/cmd/task@latest
+# 开发与打包的统一入口（FR-287 / FR-649）。任务负责编排，制品规则在
+# scripts/jmctl-package，前端配方在各 package.json。发布流水线可直接调用同一 Go 工具。
+# 安装 go install github.com/go-task/task/v3/cmd/task@v3.55.0
 version: '3'
 
 tasks:
@@ -18,7 +13,7 @@ tasks:
   # ─────────────── 聚合动词（全仓） ───────────────
 
   build:
-    desc: 全量构建（Go 全部包 + 前端两应用；不含 embed/dist 编排，发布用 task dist）
+    desc: 编译 Go 包和前端应用，便携安装器用 task pack
     deps: [go:build, web:build]
 
   test:
@@ -41,7 +36,7 @@ tasks:
   # ─────────────── Go ───────────────
 
   go:build:
-    desc: 编译全部 Go 包（含 apps/ 三入口）
+    desc: 编译全部 Go 包
     cmds:
       - go build ./...
 
@@ -59,8 +54,7 @@ tasks:
     desc: go vet（golangci-lint 已安装时一并跑）
     cmds:
       - go vet ./...
-      - cmd: golangci-lint run
-        ignore_error: true
+      - if command -v golangci-lint >/dev/null 2>&1; then golangci-lint run; fi
 
   dev:cp:
     desc: 开发模式起 Control Plane
@@ -104,7 +98,7 @@ tasks:
     cmds:
       - pnpm dev:mock
 
-  # ─────────────── 内嵌资产 / 发布（委托 Makefile 配方真源） ───────────────
+  # ─────────────── 资源生成、独立程序和便携安装器 ───────────────
 
   embed:web:
     desc: 前端产物拷入 go:embed 目录
@@ -117,6 +111,34 @@ tasks:
       - make proto
 
   dist:
-    desc: 全量发布构建（前端 + 全部内嵌资产 + 四平台二进制，等价 make dist）
+    desc: 构建 Linux 和 Windows x86-64 控制面与 Worker 独立程序
     cmds:
-      - make dist
+      - node scripts/gen-licenses.mjs
+      - go run ./scripts/jmctl-package -binaries
+
+  pack:
+    desc: 构建并核验 Linux 和 Windows x86-64 便携安装器
+    cmds:
+      - go run ./scripts/jmctl-package -portable -os all
+
+  pack:linux:
+    desc: 仅构建并核验 Linux x86-64 便携安装器
+    cmds:
+      - go run ./scripts/jmctl-package -portable -os linux
+
+  pack:windows:
+    desc: 仅构建并核验 Windows x64 便携安装器
+    cmds:
+      - go run ./scripts/jmctl-package -portable -os windows
+
+  pack:verify:
+    desc: 离线核验最近一次便携构建，可用 PACK_DIR 指定目录
+    env:
+      JMCTL_VERIFY_DIR: '{{.PACK_DIR | default ""}}'
+    cmds:
+      - go run ./scripts/jmctl-package -verify
+
+  clean:
+    desc: 将本地构建产物移至回收目录，保留数据和便携包
+    cmds:
+      - go run ./scripts/jmctl-package -clean
