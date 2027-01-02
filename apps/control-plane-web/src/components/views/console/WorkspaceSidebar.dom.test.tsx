@@ -86,7 +86,7 @@ const opsWorkspace: WorkspaceDef = {
   ],
 }
 
-/** 非运维工作区（验证扁平列表与折叠图标轨分支）。 */
+/** 平台工作区（验证分组列表与折叠图标轨分支）。 */
 const platformWorkspace: WorkspaceDef = {
   key: 'platform',
   labelKey: 'ws.platform',
@@ -305,11 +305,17 @@ describe('WorkspaceSidebar（工作区侧栏受控视图·重构件）', () => {
     }
   })
 
-  it('非运维工作区：扁平列出入口，无分组小标题，也不渲染工具轨。', () => {
+  it('平台管理按组展示，展开和收起均可操作，不渲染运维工具轨。', () => {
     const { container } = renderSidebar({ activeWorkspace: platformWorkspace })
     expect(container.querySelector('[data-slot="console-sidebar-groups"]')).not.toBeNull()
     expect(screen.getByRole('link', { name: /用户管理/ })).toHaveAttribute('href', '/users')
-    expect(screen.queryByText('平台设置')).not.toBeInTheDocument()
+    const group = screen.getByRole('button', { name: '平台设置' })
+    expect(group).toHaveAttribute('aria-expanded', 'true')
+    fireEvent.click(group)
+    expect(group).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByRole('link', { name: /用户管理/ })).not.toBeInTheDocument()
+    fireEvent.click(group)
+    expect(screen.getByRole('link', { name: /用户管理/ })).toHaveAttribute('href', '/users')
     expect(container.querySelector('[data-slot="sidebar-tool-rail"]')).toBeNull()
   })
 

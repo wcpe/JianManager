@@ -71,6 +71,7 @@ export default function AboutPage({ embedded = false }: { embedded?: boolean } =
         </dl>
       </Card>
 
+      <Button asChild variant="outline"><Link to="/whats-new">{t('consoleUX.updates')}<ArrowRight/></Link></Button>
       <section aria-labelledby="about-license-heading" className="space-y-2">
         <h2 id="about-license-heading" className="text-sm font-semibold">{t('licenses.entry')}</h2>
         <Card className="gap-0 divide-y divide-border/70 overflow-hidden p-0">

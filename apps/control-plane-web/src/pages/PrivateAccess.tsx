@@ -18,6 +18,7 @@ type DataPolicy={localOnly?:boolean;denySensitive?:boolean;blockedTools?:string[
 type Profile = { policy?:DataPolicy; domain: string; address: string; port: number; sources: string[]; agentSources?: string[]; mcp: Mode }
 type Listener = Profile & { url: string; leaf: string; expires: string }
 type Status = {
+  lan?: Profile
   ready: boolean; revision: number; development: boolean; canConfirm: boolean
   active?: Listener; pending?: Listener; deadline?: string; renewalFailed: boolean
   fingerprint?: string; rootExpiry?: string
@@ -207,7 +208,12 @@ export default function PrivateAccess() {
       <Link className="underline" to="/agent-call-logs">{t('mcpActivity.openLogs')}</Link>
       <Button className="ml-auto" variant="outline" size="sm" disabled={query.isFetching} onClick={() => void query.refetch()}><RefreshCw />{t('common.refresh')}</Button>
     </div>
-    <details className="space-y-3 rounded-md border p-4 text-sm" open={!active}>
+    {status?.lan&&<div className="flex flex-wrap items-center gap-3 rounded-lg border p-4 text-sm">
+      <span>HTTPS · {t(active?'firstRun.on':'firstRun.off')}</span>
+      <span>MCP · {t('privateAccess.'+(active??status.lan).mcp)}</span>
+      <Button asChild variant="outline"><Link to="/setup?section=access">{t('firstRun.access')}</Link></Button>
+    </div>}
+    <details className="space-y-3 rounded-md border p-4 text-sm" open={!active&&!status?.lan}>
       <summary className="cursor-pointer font-medium">{t('privateAccess.steps')}</summary>
       <ol className="list-decimal space-y-2 pl-5">{['tunnel','dnsGuide','caGuide','pairGuide','revokeGuide'].map(id => <li key={id}>{t('privateAccess.'+id)}</li>)}</ol>
     </details>
@@ -219,7 +225,7 @@ export default function PrivateAccess() {
             <strong className="block break-all text-lg">{next.url}</strong>
             <p>{t('privateAccess.install')}</p>
             <p>{t('privateAccess.deadline')} · {new Date(status.deadline!).toLocaleString()}</p>
-          </> : !active ? <p>{t('privateAccess.inactive')}</p> : <>
+          </> : !active ? <p>{t(status.lan?'firstRun.policy':'privateAccess.inactive')}</p> : <>
             <strong className="block break-all text-lg">{active.url}</strong>
             <p>{active.address} · Web · {active.sources.join(', ')}</p>
             <p>MCP · {(active.agentSources ?? active.sources).join(', ')}</p>
@@ -242,7 +248,7 @@ export default function PrivateAccess() {
             <Button disabled={busy} onClick={() => change.mutate({action:'confirm'})}><Check />{t('privateAccess.confirm')}</Button>
           </>}
         </Panel>
-        {!next && !active && <Panel title={t('privateAccess.setup')} bodyClassName="text-sm"><ProfileForm disabled={busy} onStage={profile => change.mutate({action:'stage',profile})} /></Panel>}
+        {!next && !active && !status.lan && <Panel title={t('privateAccess.setup')} bodyClassName="text-sm"><ProfileForm disabled={busy} onStage={profile => change.mutate({action:'stage',profile})} /></Panel>}
         {active && !status.canConfirm && <Panel title={t('privateAccess.mcp')} bodyClassName="space-y-4 text-sm">
           <p className="break-all">{t('privateAccess.endpoint')} · <code>{endpoint}</code></p>
           <Button variant="outline" size="sm" disabled={active.mcp==='off'} onClick={async () => setCopied(await copyToClipboard(JSON.stringify({mcpServers:{jm:{url:endpoint}}},null,2)))}>

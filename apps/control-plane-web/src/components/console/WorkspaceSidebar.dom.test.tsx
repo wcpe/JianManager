@@ -489,14 +489,17 @@ describe('WorkspaceSidebar 工作区侧栏（重构件）', () => {
     expect(preferences.querySelector('a')).toBeNull()
   })
 
-  it('非服务器运维工作区：扁平列出全部入口（无分组小标题），不渲染工具轨', () => {
+  it('平台管理按权限展示可展开的导航分组', () => {
     const { container } = renderWithProviders(<WorkspaceSidebar />, { route: '/users' })
 
     const groups = container.querySelector('[data-slot="console-sidebar-groups"]') as HTMLElement
     expect(groups).not.toBeNull()
-    // 分组小标题已移除：组名文本不再出现。
-    expect(within(groups).queryByText('身份与权限')).toBeNull()
-    expect(within(groups).queryByText('系统维护')).toBeNull()
+    const identity=within(groups).getByRole('button',{name:'身份与权限'})
+    expect(identity).toHaveAttribute('aria-expanded','true')
+    fireEvent.click(identity)
+    expect(within(groups).queryByRole('link',{name:'用户'})).toBeNull()
+    fireEvent.click(identity)
+    expect(within(groups).getByRole('button',{name:'系统维护'})).toBeInTheDocument()
     // 导航行是 link；`aria-current` 落在 `<a>` 上才被读屏当作「当前页」。
     expect(within(groups).getByRole('link', { name: '用户' })).toHaveAttribute('aria-current', 'page')
     expect(within(groups).getByRole('link', { name: '关于' })).toHaveAttribute('href', '/about')

@@ -67,9 +67,10 @@ export function useIssueEnrollToken() {
 }
 
 /** 列出 enrollment token 元数据（仅平台管理员）。 */
-export function useEnrollTokens(options?: { enabled?: boolean }) {
+export function useEnrollTokens(options?: { enabled?: boolean; refetchInterval?: number }) {
   return useQuery({
     queryKey: ['enrollTokens'],
+    refetchInterval: options?.refetchInterval,
     queryFn: async () => {
       const { data } = await api.get<EnrollTokenInfo[]>('/nodes/enroll-tokens')
       return data

@@ -1,10 +1,11 @@
-import { useQuery, useMutation } from '@tanstack/react-query'
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import api from '@/api/client'
 import { useAuthStore } from '@/stores/auth'
 import { useNavigate } from 'react-router'
 
 interface SetupStatusResponse {
   setupRequired: boolean
+  guided?: boolean
 }
 
 interface SetupRequest {
@@ -32,18 +33,22 @@ export function useSetupStatus() {
 }
 
 /** 创建初始管理员并自动登录。 */
-export function useSetup() {
+export function useSetup(guided = false) {
+  const cache = useQueryClient()
   const loginStore = useAuthStore((s) => s.login)
   const navigate = useNavigate()
 
   return useMutation({
+    retry: false, gcTime: 0,
     mutationFn: async (req: SetupRequest) => {
       const { data } = await api.post<SetupResponse>('/setup', req)
       return data
     },
     onSuccess: (data) => {
       loginStore(data.accessToken, data.refreshToken)
-      navigate('/')
+      if (!guided) { navigate('/'); return }
+      cache.setQueryData(['setup-status'], {setupRequired:false, guided:true})
+      navigate('/setup', {replace:true})
     },
   })
 }

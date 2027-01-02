@@ -4,6 +4,30 @@ import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import { execFileSync } from 'node:child_process'
 import path from 'path'
+import { readFileSync } from 'node:fs'
+import { validateJournal } from './src/pages/releaseGuides'
+
+// Build an offline, text-only archive. Raw markdown, media and links are never rendered.
+function releaseNotes(version:string){
+  const sections:Record<string,string[]>={}
+  let current=''
+  for(const line of readFileSync(path.resolve(import.meta.dirname,'../../CHANGELOG.md'),'utf8').split(/\r?\n/)){
+    const heading=/^##\s+\[?v?(Unreleased|\d+\.\d+\.\d+(?:-[\w.]+)?)/.exec(line)?.[1]
+    if(heading){
+      current=heading==='Unreleased'?(version.includes('-dev')?version:''):heading
+      sections[current]??=[]
+    }else if(current && /^[-*] /.test(line)){
+      const text=line.slice(2).replace(/!?\[([^\]]*)\]\([^)]*\)/g,'$1')
+        .replace(/(https?:\/\/|\/(?:home|Users|tmp|var|etc|opt)\/)[^\s`]+/g,'…')
+        .replace(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g,'…').replace(/[*`]/g,'').trim()
+      if(text)sections[current]?.push(text)
+    }
+  }
+  const journal=Object.fromEntries(Object.entries(sections).filter(([,items])=>items.length))
+  validateJournal(version,journal)
+  return journal
+}
+
 
 // 版本与 Go 侧同源：由 Git tag 派生（scripts/release-metadata.mjs --print-version）。
 // 不再读 internal/version/version.go —— 那只是构建期注入的占位默认值，读它会让前端
@@ -40,6 +64,7 @@ export default defineConfig(({ mode }) => {
   // 注入前端版本号，运维控制台侧栏底部展示（来源见上）
   define: {
     __APP_VERSION__: JSON.stringify(appVersion),
+    __RELEASE_NOTES__: JSON.stringify(releaseNotes(appVersion)),
     'import.meta.env.VITE_MOCK': JSON.stringify(mockFlag),
   },
   build: {

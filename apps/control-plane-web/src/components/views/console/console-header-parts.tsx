@@ -1,3 +1,4 @@
+import { ActionHint } from '@/components/views/console/ActionHint'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Menu, Search } from 'lucide-react'
@@ -6,7 +7,7 @@ import { Button } from '@jianmanager/ui/components/button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@jianmanager/ui/components/tooltip'
 import { Kbd } from '@jianmanager/ui/components/kbd'
 import { RefreshButton } from '@jianmanager/ui/components/refresh-button'
-import { searchBoxClass } from '@/lib/shared/header-layout'
+
 
 /** 
  * 全局顶栏的三个展示部件（阶段 6 补丁）。
@@ -42,13 +43,13 @@ export function ConsoleBrandSegment({
         品牌图标+文字现在是**首页入口**。视觉上是导航标识而非按钮，
         故走 invisible + auto（不自带外壳），宽度/内距/间距全部由下方 className 决定。
       */}
-      <Button
+      <ActionHint label={t('nav.home')}><Button
         type="button"
         variant="invisible"
         size="auto"
         onClick={onNavigateHome}
         aria-label={t('nav.home')}
-        title={t('nav.home')}
+
         /* 
           【为什么是 `w-fit` + 不做 `flex-1`/`justify-center`】这决定了收缩时图标会不会横移。
 
@@ -80,20 +81,20 @@ export function ConsoleBrandSegment({
         {!collapsed && (
           <h2 className="hidden min-w-0 flex-1 truncate text-left text-[13px] font-bold leading-[18px] tracking-tight text-foreground sm:block">JianManager</h2>
         )}
-      </Button>
+      </Button></ActionHint>
       {onOpenMobileNav && (
-        <Button
+        <ActionHint label={t('header.mobileMenu')}><Button
           type="button"
           variant="ghost"
           size="icon-sm"
           data-slot="mobile-nav-trigger"
           className="sm:hidden"
           aria-label={t('header.mobileMenu', '打开导航')}
-          title={t('header.mobileMenu', '打开导航')}
+
           onClick={onOpenMobileNav}
         >
           <Menu aria-hidden />
-        </Button>
+        </Button></ActionHint>
       )}
       {/*
         【顶栏不再放折叠按钮】用户指定：折叠入口只留侧栏底部那一个。
@@ -109,8 +110,8 @@ export function ConsoleBrandSegment({
 /** 
  * 靠右常驻搜索入口（重排）：点击或 Ctrl/⌘+K 打开全局命令面板（`CommandPalette`），
  * 检索实例/节点/页面/操作并跳转。本身不再是输入框，仅作开面板的按钮（Ctrl+K 由面板全局监听）。
- * 由的居中铺满改为靠右固定上限宽度（`header-layout.searchBoxClass`），紧贴右侧操作图标；
- * 窄屏（<md）隐藏不挤垮工作区。
+ * 根据顶栏剩余宽度选择完整搜索框或图标。
+ * 窄屏始终保留访问命令面板的入口。
  */
 export function ConsoleSearchBox({ onOpenPalette }: { onOpenPalette: () => void }) {
   const { t } = useTranslation()
@@ -119,8 +120,8 @@ export function ConsoleSearchBox({ onOpenPalette }: { onOpenPalette: () => void 
     // `mr-[6px]` 照原型 `.global-search{margin-right:6px}`：操作区槽位间距是 5px，
     // 搜索入口与图标组之间要更松一档，否则两者会贴成一个整块。
     // `data-slot` 供外壳 CSS 在窄视口压缩本槽位（顶栏挤不下时先牺牲它，见 index.css）。
-    <div data-slot="console-header-search" className={cn(searchBoxClass(), 'mr-[6px]')}>
-      <Button
+    <div data-slot="console-header-search" className="relative shrink-0">
+      <ActionHint label={t('header.searchPlaceholder')+' · Ctrl K'}><Button
         type="button"
         variant="invisible"
         size="auto"
@@ -139,7 +140,7 @@ export function ConsoleSearchBox({ onOpenPalette }: { onOpenPalette: () => void 
         <span className="min-w-0 flex-1 truncate text-left">{t('header.searchPlaceholder')}</span>
         {/* 键帽统一走 Kbd：`border` 是此处特有的描边诉求（原实现有），其余外观由组件提供。 */}
         <Kbd className="hidden border xl:inline-flex">Ctrl K</Kbd>
-      </Button>
+      </Button></ActionHint>
     </div>
   )
 }

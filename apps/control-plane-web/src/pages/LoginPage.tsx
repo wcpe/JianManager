@@ -14,7 +14,10 @@ import { LoginPageView } from '@/components/views/auth/LoginPageView'
  */
 export default function LoginPage() {
   const location = useLocation()
-  const [returnTo] = useState(() => getSafeReturnTo(new URLSearchParams(location.search).get('returnTo')))
+  const [returnTo] = useState(() => {
+    const query = new URLSearchParams(location.search)
+    return query.get('resume') === 'setup' ? '/setup' : getSafeReturnTo(query.get('returnTo'))
+  })
 
   const { data: setupStatus, isLoading, errorUpdatedAt } = useSetupStatus()
   const isAuthenticated = useAuthStore((s) => s.isAuthenticated)

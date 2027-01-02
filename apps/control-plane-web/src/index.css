@@ -436,73 +436,61 @@ body {
   transition: none;
 }
 
-/* 顶栏内容在窄视口放不下时按优先级让位，而不是把工具区挤出屏幕（实测：不处理会在
-   768~1023px 把铃铛/账户推出视口外，被外壳的 overflow-hidden 裁掉）：
- ① 集群徽标（纯信息密度型）在 <xl 收起——它最不关键，且有页面级等价入口；
-   ② 工作区切换（346px）在 <lg 整段收起：品牌列（246px）+ 工作区切换 + 工具区需要 ≥1067px，
-      原型在窄屏同样把平铺 `.space-nav` 换成下拉，由移动导航承担；
-   ③ 最后才压缩搜索入口（它自带 truncate，压缩后仍可点开命令面板）。
-   工具区（`top-nav-actions`）在 ui 包是 `shrink-0`：不覆盖它，顶栏一挤就把铃铛/账户推出视口。 */
+/* Always leave room for the actions. The compact chooser has the same
+   permission-filtered destinations as the full row. */
 .jm-console-header [data-slot='top-nav-actions'] {
-  flex-shrink: 1;
+  flex-shrink: 0;
+  padding-inline: 8px 12px;
+  gap: 6px;
+}
+.jm-console-header [data-slot='top-nav-workspaces'] {
+  flex-shrink: 0;
+  gap: 14px;
+  white-space: nowrap;
+}
+.jm-console-header [data-slot='top-nav-workspace'] { flex-shrink: 0; }
+.jm-console-header [data-slot='workspace-switch'] { display: none; }
+.jm-console-header[data-nav-mode='switch'] [data-slot='top-nav-workspaces'] {
+  visibility: hidden;
+  width: 0;
+  padding: 0;
+  overflow: hidden;
+}
+.jm-console-header[data-nav-mode='switch'] [data-slot='top-nav-actions'] { flex: 1 1 auto; }
+.jm-console-header[data-nav-mode='switch'] [data-slot='workspace-switch'] {
+  display: flex;
+  margin-right: auto;
   min-width: 0;
+  max-width: 11rem;
 }
-
-.jm-console-header [data-slot='console-header-search'] {
-  min-width: 0;
+.jm-console-header [data-slot='console-header-search'] { width: 32px; }
+.jm-console-header:not([data-search-mode='full']) [data-slot='console-header-search'] button {
+  padding-inline: 0;
+  justify-content: center;
 }
-
-.jm-console-header [data-slot='console-header-badges'] {
-  display: none;
+.jm-console-header:not([data-search-mode='full']) [data-slot='console-header-search'] :is(span,kbd) { display: none; }
+.jm-console-header[data-search-mode='full'] [data-slot='console-header-search'] { width: 212px; }
+@media (max-width: 959px) {
+  .jm-console-header [data-slot='top-nav-brand'] { max-width: 10.5rem; }
+  .jm-console-header [data-slot='console-tool-row'] button span.truncate { display: none; }
 }
-
-@media (min-width: 1280px) {
-  .jm-console-header [data-slot='console-header-badges'] {
-    display: flex;
-  }
-}
-
-/* 较长的英文分类名允许占用两行，不能把搜索入口和账户按钮推到视口外。 */
-@media (min-width: 1024px) and (max-width: 1400px) {
-  .jm-console-header:lang(en) [data-slot='top-nav-workspaces'] {
-    gap: 0.5rem;
-    min-width: 0;
-  }
-  .jm-console-header:lang(en) [data-slot='top-nav-workspace'] {
-    white-space: normal;
-    line-height: 1.25;
-  }
-  .jm-console-header:lang(en) [data-slot='top-nav-actions'] {
-    flex-shrink: 0;
-  }
-  .jm-console-header:lang(en) [data-slot='console-header-search'] {
-    width: 2rem;
-    flex: none;
-  }
-  .jm-console-header:lang(en) [data-slot='console-header-search'] button {
-    padding-inline: 0;
-    justify-content: center;
-  }
-  .jm-console-header:lang(en) [data-slot='console-header-search'] :is(span, kbd) {
-    display: none;
-  }
-}
-
-@media (max-width: 1023px) {
-  .jm-console-header [data-slot='top-nav-workspaces'] {
-    display: none;
-  }
-}
-
-/* 窄屏保留紧凑品牌区。底部工作区按钮负责分类切换，左上角只放品牌首页与侧栏入口。 */
 @media (max-width: 639px) {
   .jm-console-header [data-slot='top-nav-brand'] {
-    display: flex;
     width: auto;
-    max-width: 7rem;
-    padding-inline: 0.5rem;
-    gap: 0.25rem;
+    gap: 2px;
+    padding-inline: 6px 0;
   }
+  .jm-console-header [data-slot='top-nav-actions'] { gap: 2px; padding-inline: 2px 6px; }
+  .jm-console-header [data-slot='console-tool-row'] { gap: 0; }
+  .jm-console-header [data-slot='console-tool-row'] > button { width: 32px; padding-inline: 0; }
+  .jm-console-header [data-slot='dev-mode-badge'] { font-size: 0; padding: 3px; gap: 0; }
+}
+@media (max-width: 499px) {
+  .jm-console-header [data-slot='workspace-switch'] button { width: 32px; padding-inline: 0; }
+  .jm-console-header [data-slot='workspace-switch'] :is(span,svg:last-child) { display: none; }
+}
+@media (max-width: 355px) {
+  .jm-console-header [data-slot='console-tool-row'] > button { width: 29px; }
 }
 
 /* 侧栏内部的输入控件（搜索框）与资源行：在「下沉」的侧栏底色上再做一层微凹，

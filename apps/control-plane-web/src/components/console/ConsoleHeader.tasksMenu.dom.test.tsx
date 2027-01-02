@@ -12,7 +12,7 @@ const summary = { healthKnown: true, incidents: 1, pending: 3, urgent: 1, active
 const entry = { key: 'task-1', label: 'backup_create', kind: 'task', href: '/tasks?task=example', running: true,
   at: '2026-01-01T12:00:00Z', priority: 3, state: 'running', progress: 45 }
 
-describe('页眉与消息抽屉', () => {
+describe('任务直达与通知预览', () => {
   beforeEach(() => loginMockUser())
   it('收起只取摘要，角标不包含成功消息，不对任务进度求平均', async () => {
     const calls: string[] = []
@@ -29,11 +29,9 @@ describe('页眉与消息抽屉', () => {
     expect(screen.getByText('3')).toBeVisible()
     expect(calls).toEqual(['summary'])
     await user.click(btn)
-    const panel = within(await screen.findByRole('dialog'))
-    expect(await panel.findByText('45%')).toBeVisible()
-    expect(calls).toEqual(['summary', 'active'])
-    await user.click(panel.getByText('查看详情'))
-    expect(window.location.search).toBe('?task=example')
+    expect(window.location.pathname).toMatch(/^\/(tasks|inbox)$/)
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(calls).toEqual(['summary'])
   })
   it('待办只显示三条，审批必须跳转详情', async () => {
     const user = userEvent.setup()
