@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"slices"
 	"strings"
 
@@ -78,11 +77,7 @@ func (m *Manager) SnapshotStop(ctx context.Context) StopPreflightEvidence {
 	}
 
 	// 接管重试耗尽后，仍存活的进程对只留在磁盘。此时内存表为空也不能判空载。
-	entries, err := os.ReadDir(m.pidDir)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		e.LoadKnown = false
-	}
-	m.checkDockerStop(ctx, entries, &e, nil)
+	entries := m.scanDockerStop(ctx, &e, nil)
 	for _, entry := range entries {
 		if id, ok := strings.CutSuffix(entry.Name(), ".pid"); ok && !supervised[id] {
 			e.TakeoverPending = true

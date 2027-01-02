@@ -3,6 +3,7 @@ package process
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -232,4 +233,40 @@ func TestDockerIdentityOrphanReplacedAfterScan(t *testing.T) {
 	found := scanner.scanDockerLeftovers(t.Context())
 	require.Len(t, found, 1)
 	require.False(t, found[0].Disposed)
+}
+
+// 退出回执会在 Stop 返回前或返回后异步到达。清理运行记录不能使并行身份复核误判引擎已切换。
+func TestDockerIdentityConcurrentExitReceipt(t *testing.T) {
+	m := NewManager(t.TempDir())
+	cli := newFakeDockerClient()
+	proof, err := m.dockerBinding(t.Context(), cli, "")
+	require.NoError(t, err)
+	require.NoError(t, m.persistDockerBinding(proof))
+	for i := range 8 {
+		require.NoError(t, m.saveDockerRun("other", fmt.Sprintf("active-%d", i), proof))
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		for ctx.Err() == nil {
+			got, err := m.dockerStartProof(ctx, cli)
+			if err != nil && ctx.Err() == nil {
+				done <- err
+				return
+			}
+			if err == nil && got != proof {
+				done <- errDockerBinding
+				return
+			}
+		}
+		done <- nil
+	}()
+	for i := range 64 {
+		id := fmt.Sprintf("exiting-%d", i)
+		require.NoError(t, m.saveDockerRun("stopping", id, proof))
+		m.forgetExitedDockerRun(id, proof)
+	}
+	cancel()
+	require.NoError(t, <-done)
 }

@@ -75,13 +75,9 @@ func VerifyDockerImport(ctx context.Context, dir, destination, legacyID string) 
 }
 
 func verifyOfflineEngine(ctx context.Context, dir, destination, legacyID string) (string, error) {
-	entries, err := os.ReadDir(dir)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return "", err
-	}
 	e := StopPreflightEvidence{LoadKnown: true}
 	check := offlineDockerCheck{destination: destination, legacyID: legacyID}
-	NewManager(dir).checkDockerStop(ctx, entries, &e, &check)
+	NewManager(dir).scanDockerStop(ctx, &e, &check)
 	if check.err != nil {
 		return "", check.err
 	}
@@ -120,18 +116,29 @@ func dockerInventory(ctx context.Context, cli dockerAPI) ([]containertypes.Summa
 	return list, ctx.Err()
 }
 
-// 预检不复用周期扫描器的告警结果。每次预览、准备、提交均重新取证，
-// 只核对当前节点，不能替没有 stdin 句柄的旧容器提交停止。
-func (m *Manager) checkDockerStop(ctx context.Context, entries []os.DirEntry, e *StopPreflightEvidence, check *offlineDockerCheck) {
+// 目录枚举和记录解析使用同一把锁，之后再向引擎取证。不能在网络调用期间阻塞退出回执。
+func (m *Manager) scanDockerStop(ctx context.Context, e *StopPreflightEvidence, check *offlineDockerCheck) []os.DirEntry {
+	m.indexFileMu.Lock()
+	entries, err := os.ReadDir(m.pidDir)
+	var disk dockerEvidence
+	if err == nil || errors.Is(err, os.ErrNotExist) {
+		disk, err = m.dockerEvidence(entries, check != nil && check.destination != "")
+	}
+	m.indexFileMu.Unlock()
+	if err != nil {
+		e.blockDocker("")
+		return entries
+	}
+	m.checkDockerStop(ctx, disk, len(entries) > 0, e, check)
+	return entries
+}
+
+// 预检不复用周期扫描器的告警结果。每次预览、准备、提交均重新取证。
+func (m *Manager) checkDockerStop(ctx context.Context, disk dockerEvidence, hasFiles bool, e *StopPreflightEvidence, check *offlineDockerCheck) {
 	offline := check != nil
 	importing := offline && check.destination != ""
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	disk, err := m.dockerEvidence(entries, importing)
-	if err != nil {
-		e.blockDocker("")
-		return
-	}
 	// 在线服务也不能将另一台引擎的空列表视为旧容器已退出。
 	if disk.present() && disk.saved == "" && (!importing || check.legacyID == "") {
 		if offline {
@@ -163,7 +170,7 @@ func (m *Manager) checkDockerStop(ctx context.Context, entries []os.DirEntry, e 
 			return
 		}
 		// 即使没有受管清单，旧目录也可能正在被手工启动的容器写入。离线绝不探测外部主机。
-		if len(entries) == 0 && (offline || host == "") {
+		if !hasFiles && (offline || host == "") {
 			return
 		}
 	}

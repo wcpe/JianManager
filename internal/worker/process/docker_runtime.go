@@ -79,6 +79,9 @@ func (m *Manager) saveDockerRun(uuid, id, proof string) error {
 	if err != nil {
 		return err
 	}
+	// 只在发布运行记录时串行化，临时文件的编码和同步不占用快照锁。
+	m.indexFileMu.Lock()
+	defer m.indexFileMu.Unlock()
 	return os.Rename(f.Name(), filepath.Join(m.pidDir, dockerRunName(id)))
 }
 
@@ -95,6 +98,9 @@ func (m *Manager) forgetDockerRun(id string) {
 	if m == nil || m.pidDir == "" || id == "" {
 		return
 	}
+	// ContainerWait 与 Stop 的末次复核可能同时执行。不能在枚举文件和读取回执之间移除记录。
+	m.indexFileMu.Lock()
+	defer m.indexFileMu.Unlock()
 	if err := os.Remove(filepath.Join(m.pidDir, dockerRunName(id))); err != nil && !errors.Is(err, os.ErrNotExist) {
 		slog.Warn("清理已退出容器的启动记录失败，停机前将再次核对", "error", err)
 	}
