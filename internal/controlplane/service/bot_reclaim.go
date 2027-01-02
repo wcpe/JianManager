@@ -1055,9 +1055,7 @@ func (s *BotReclaimService) sessionUUIDForBot(ctx context.Context, bot *model.Bo
 }
 
 func recountBotReclaimBatch(tx *gorm.DB, batchID uint) error {
-	return tx.Model(&model.BotLoadBatch{}).Where("id = ?", batchID).Update("connected_count",
-		gorm.Expr("(SELECT COUNT(*) FROM bots WHERE bots.load_batch_id = bot_load_batches.id AND bots.status = ? AND bots.deleted_at IS NULL)",
-			model.BotStatusConnected)).Error
+	return recountBotBatchConnections(tx.Model(&model.BotLoadBatch{}).Where("id = ?", batchID))
 }
 
 // refillRunningSessions 对每个 running 会话按 planned_count 目标补足缺失/被回收的 Bot。
