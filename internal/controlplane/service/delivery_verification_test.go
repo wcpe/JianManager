@@ -322,3 +322,43 @@ func TestDeliveryScopeTracksDeployment(t *testing.T) {
 		}
 	}
 }
+
+func TestInterruptedPairReleasesOnlyAfterTicketRecovery(t *testing.T) {
+	for _, state := range []model.DeliveryBatchState{model.DeliveryBatchPreparing, model.DeliveryBatchApplying} {
+		t.Run(string(state), func(t *testing.T) {
+			db := testdb.New(t)
+			tickets := NewApprovalService(db)
+			tasks := NewTaskService(db)
+			s := NewDeliveryService(db, tasks, tickets)
+			b := model.DeliveryBatch{UUID: uuid.NewString(), TaskID: uuid.NewString(), CreatedBy: 3, State: state, JarLockID: strings.Repeat("f", 64)}
+			require.NoError(t, db.Create(&b).Error)
+			_, e := tasks.CreateTask(b.TaskID, 0, TaskKindGitOpsDelivery, "publish", "sample", b.CreatedBy)
+			require.NoError(t, e)
+			ticket := model.ApprovalTicket{Action: deliveryApprovalAction, ApplicantUserID: b.CreatedBy, TargetID: fmt.Sprint(b.ID), TargetType: "delivery_batch", Status: model.ApprovalStatusExecuting}
+			require.NoError(t, db.Create(&ticket).Error)
+			require.NoError(t, db.Model(&b).Update("approval_id", ticket.ID).Error)
+			target := model.DeliveryTarget{TargetID: 5, BatchID: b.ID, AppliedDigest: strings.Repeat("e", 64), State: model.DeliveryTargetStateReadbackOK}
+			require.NoError(t, db.Create(&target).Error)
+			require.NoError(t, s.RecoverInterruptedPairs(t.Context()))
+			require.True(t, applyingPair(db, target.TargetID))
+			_, _, e = tickets.RecoverInterruptedExecutions()
+			require.NoError(t, e)
+			for range 3 {
+				require.NoError(t, s.RecoverInterruptedPairs(t.Context()))
+			}
+			require.False(t, applyingPair(db, target.TargetID))
+			var row model.DeliveryTarget
+			require.NoError(t, db.First(&row, target.ID).Error)
+			require.Equal(t, target.AppliedDigest, row.AppliedDigest)
+			require.Equal(t, "PAIRED_DELIVERY_UNCONFIRMED", row.LastError)
+			var events []model.DeliveryEvent
+			require.NoError(t, db.Where("batch_id=?", b.ID).Find(&events).Error)
+			require.Len(t, events, 1)
+			require.Equal(t, "delivery.interrupted", events[0].Kind)
+			var job model.Task
+			require.NoError(t, db.Where("task_id=?", b.TaskID).First(&job).Error)
+			require.Equal(t, model.TaskStateFailed, job.State)
+			require.Error(t, s.Execute(b.ID))
+		})
+	}
+}

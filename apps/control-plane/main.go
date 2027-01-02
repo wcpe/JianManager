@@ -1546,6 +1546,9 @@ func runControlPlane(ctx context.Context, shutdown context.CancelFunc) error {
 	deliverySvc.SetRollbackAuthorizer(func(creator, approver uint, ids []uint) bool {
 		return router.RollbackActorsAuthorized(authzSvc, creator, approver, ids)
 	})
+	if err := deliverySvc.RecoverInterruptedPairs(ctx); err != nil {
+		return fmt.Errorf("核对中断的联合交付失败: %w", err)
+	}
 	if err := deliverySvc.ReconcileDeliveryTickets(0); err != nil {
 		log.Fatalf("交付审批终态对账失败: %v", err)
 	}

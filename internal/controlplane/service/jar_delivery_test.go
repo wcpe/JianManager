@@ -125,6 +125,9 @@ func TestJarDeliveryAndHistoricalRollback(t *testing.T) {
 		t.Run(platform, func(t *testing.T) { testJarDelivery(t, "", platform) })
 	}
 }
+func TestJarRecoveryWhileActivatingRollback(t *testing.T) {
+	testJarDelivery(t, "interrupted-rollback", "paper")
+}
 func TestJarDeliveryRejectsIncompleteEvidence(t *testing.T) {
 	for _, fault := range []string{"drift", "jar_drift", "cfg_drift", "catalog", "concurrent", "revoked", "start_race", "config_during_stop", "identity_during_stop", "revision_during_stop", "cache", "still_running", "config_readback", "jar_readback", "ack_lost", "same_run", "switch_after_probe", "no_probe", "ticket", "jar_revoked", "jar_revoked_after_cache", "jar_revoked_after_stop", "missing_authorizer"} {
 		t.Run(fault, func(t *testing.T) { testJarDelivery(t, fault, "velocity") })
@@ -405,7 +408,7 @@ spec:
 	}
 	batchA := publish(first, 1, lockA)
 	require.Empty(t, disk.calls)
-	if fault != "" {
+	if fault != "" && fault != "interrupted-rollback" {
 		disk.fault = fault
 		switch fault {
 		case "missing_authorizer":
@@ -484,6 +487,29 @@ spec:
 	restore, err := delivery.Get(pending.DeliveryID)
 	require.NoError(t, err)
 	require.Equal(t, lockA.ID, restore.JarLockID)
+	if fault == "interrupted-rollback" {
+		require.NoError(t, db.Model(restore).Update("state", model.DeliveryBatchApplying).Error)
+		require.NoError(t, db.Model(&model.ApprovalTicket{}).Where("id=?", *restore.ApprovalID).Update("status", model.ApprovalStatusExecuting).Error)
+		var target model.DeliveryTarget
+		require.NoError(t, db.Where("batch_id=?", restore.ID).First(&target).Error)
+		require.NoError(t, db.Model(&target).Updates(map[string]any{"current_step": "activate", "state": model.DeliveryTargetStateReadbackOK, "applied_digest": target.ExpectedDigest}).Error)
+		_, _, e := delivery.approvals.RecoverInterruptedExecutions()
+		require.NoError(t, e)
+		for range 3 {
+			require.NoError(t, delivery.RecoverInterruptedPairs(ctx))
+			require.NoError(t, rollback.RecoverInterrupted(ctx))
+		}
+		current, e := rollback.Get(ctx, 7, order.ID)
+		require.NoError(t, e)
+		require.Equal(t, model.RollbackStatusPaused, current.State)
+		require.Equal(t, "RECEIPT_UNCONFIRMED", current.FailureCode)
+		require.NoError(t, db.First(&target, target.ID).Error)
+		require.Equal(t, "activate", target.CurrentStep)
+		require.Equal(t, target.ExpectedDigest, target.AppliedDigest)
+		require.False(t, applyingPair(db, server.ID))
+		require.Len(t, disk.writes, 2+extraWrites)
+		return
+	}
 	require.NoError(t, approve(restore))
 	runReplay := assertActive(restore, a, "1.0")
 	require.NotEqual(t, runA, runReplay)

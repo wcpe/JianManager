@@ -225,3 +225,47 @@ func (s *DeliveryService) repairClosedTasks(ctx context.Context) error {
 	}
 	return nil
 }
+
+// RecoverInterruptedPairs 仅在启动时、审批恢复之后调用。进程已丢失原停服凭据，保留文件与步骤的
+// 真实记录，将中断批次收口为待核对。绝不重发停服、安装或启动。
+func (s *DeliveryService) RecoverInterruptedPairs(ctx context.Context) error {
+	db := s.db.WithContext(ctx)
+	var candidates []model.DeliveryBatch
+	states := []model.DeliveryBatchState{model.DeliveryBatchPreparing, model.DeliveryBatchApplying}
+	if err := db.Where("jar_lock_id<>'' AND state IN ?", states).Find(&candidates).Error; err != nil {
+		return err
+	}
+	for _, b := range candidates {
+		if b.ApprovalID == nil {
+			continue
+		}
+		// 回退单由后续启动恢复统一处理，激活中的原始步骤不能当成最终回执。
+		if err := db.Transaction(func(tx *gorm.DB) error {
+			var t model.ApprovalTicket
+			if e := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&t, *b.ApprovalID).Error; e != nil {
+				return e
+			}
+			if t.Status != model.ApprovalStatusFailed || t.Action != deliveryApprovalAction || t.TargetType != "delivery_batch" || t.TargetID != fmt.Sprint(b.ID) || t.ApplicantUserID != b.CreatedBy {
+				return nil
+			}
+			res := tx.Model(&model.DeliveryBatch{}).Where("id=? AND state=? AND approval_id=? AND jar_lock_id=?", b.ID, b.State, t.ID, b.JarLockID).Update("state", model.DeliveryBatchFailed)
+			if res.Error != nil || res.RowsAffected != 1 {
+				return res.Error
+			}
+
+			if err := tx.Model(&model.DeliveryTarget{}).Where("batch_id=?", b.ID).Update("last_error", "PAIRED_DELIVERY_UNCONFIRMED").Error; err != nil {
+				return err
+			}
+			if b.TaskID != "" {
+				if err := tx.Model(&model.Task{}).Where("task_id=? AND kind=? AND created_by=? AND state IN ?", b.TaskID, TaskKindGitOpsDelivery, b.CreatedBy, []model.TaskState{model.TaskStatePending, model.TaskStateRunning}).Updates(map[string]any{"state": model.TaskStateFailed, "error": "联合交付中断，需核对实例和磁盘状态"}).Error; err != nil {
+					return err
+				}
+			}
+			return tx.Create(&model.DeliveryEvent{BatchID: b.ID, Kind: "delivery.interrupted", Payload: `{"reason":"PROCESS_RESTART"}`}).Error
+		}); err != nil {
+			return err
+		}
+
+	}
+	return nil
+}
