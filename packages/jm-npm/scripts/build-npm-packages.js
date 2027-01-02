@@ -226,6 +226,19 @@ function validatePackageContents(item, archive) {
   }
 }
 
+// 每次只打一个包。npm 11 及以前返回数组，npm 12 按包名返回对象。
+function packReceipt(result, manifest) {
+  const info = Array.isArray(result)
+    ? result.length === 1 && result[0]
+    : result && Object.keys(result).length === 1 && result[manifest.name]
+  if (!info || info.name !== manifest.name || info.version !== manifest.version ||
+      info.filename !== manifest.name.replace("@wcpe/", "wcpe-") + "-" + manifest.version + ".tgz" ||
+      !info.integrity || !Array.isArray(info.files)) {
+    throw Error("npm 打包回执与预期不符：" + manifest.name)
+  }
+  return info
+}
+
 function packPackages(packages, output, env) {
   const tarDir = path.join(output, "packs")
   fs.mkdirSync(tarDir, { recursive: true })
@@ -235,11 +248,11 @@ function packPackages(packages, output, env) {
     PATH: env.PATH || process.env.PATH || "",
   }
   const packed = packages.map(({ dir, manifest }) => {
-    const [info] = JSON.parse(npm(["pack", "--offline", "--json", "--ignore-scripts", "--pack-destination", tarDir], dir, offline))
+    const receipt = JSON.parse(npm(["pack", "--offline", "--json", "--ignore-scripts", "--pack-destination", tarDir], dir, offline))
+    const info = packReceipt(receipt, manifest)
     const bin = fs.readdirSync(path.join(dir, "bin"))
     const entry = info.files.find(f => f.path === "bin/" + bin[0])
-    if (info.name !== manifest.name || info.version !== manifest.version || !info.integrity ||
-        bin.length !== 1 || !entry || !entry.size) {
+    if (bin.length !== 1 || !entry || !entry.size) {
       throw Error("归档校验失败：" + manifest.name)
     }
     const file = path.join(tarDir, info.filename)
@@ -445,6 +458,14 @@ async function publishAll(packs, lookup, publish, wait = pause, verifyTag = () =
     const before = await lookup(pkg, true)
     if (before !== null && before !== pkg.integrity) throw Error(pkg.name + " 同版本内容冲突，停止发布")
     if (before === null) {
+      // 首轮预检时复用的平台包也可能在补发期间消失。主包一旦可见就会引用它们。
+      if (main(pkg)) {
+        for (const platform of packs) {
+          if (platform.name.startsWith(pkg.name + "-") && await lookup(platform, true) !== platform.integrity) {
+            throw Error(platform.name + " 平台包回执发生变化，停止发布主包")
+          }
+        }
+      }
       await verifyTag()
       await publish(pkg)
       await verifyTag()
@@ -537,7 +558,7 @@ async function main() {
   }
 }
 
-module.exports = { verifyReleasePrograms, tools, buildPackages, packPackages, loadPackedPackages, validateExecutable, publishAll, publishEnv, publishedIntegrity, publishArgs, parseArgs, npm }
+module.exports = { verifyReleasePrograms, tools, buildPackages, packReceipt, packPackages, loadPackedPackages, validateExecutable, publishAll, publishEnv, publishedIntegrity, publishArgs, parseArgs, npm }
 if (require.main === module) {
   main().catch(err => {
     console.error("npm 制品处理失败：", err.message)

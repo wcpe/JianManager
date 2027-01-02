@@ -82,5 +82,6 @@ node packages/jm-npm/scripts/build-npm-packages.js --dry-run --registry github
 
 测试使用 Go 构建临时程序，实际执行 `npm pack` 和临时前缀内的离线安装。两种干跑只验证本地归档，输出到 `.tmp/jm-npm-build/packs/`，不连接注册表。生产发布使用相同的归档流程，限定在正式版本标签工作流内。先核对所有包的已发布摘要，冲突即中止。同内容重跑只补缺项，每个平台包发布并核验后才轮到主包。已存在更高正式版的包不会自动补发低版本，以免回退 `latest`。
 
+- 打包兼容 npm 11 的数组回执及 npm 12 按包名返回的对象。每次只接受一个与目标名称、版本和文件名一致的包。补发主包前会再次核实其平台包，发现缺失或内容变化时停止。
 - npm 官方仓库使用 [Trusted Publishing](https://docs.npmjs.com/trusted-publishers/) 和来源证明。需为 9 个包逐一配置 `wcpe/JianManager` 的 `release.yml` 可信发布者，并完成 npm 账户侧的包名、作用域和首发授权。发布作业需要 `id-token: write`、Node.js 22.14 及以上和 npm 11.5.1 及以上。
 - GitHub Packages 在单独作业中通过 `packages: write` 与该仓库的 `GITHUB_TOKEN` 发布。实际发布命令仅供工作流在校验发布标签后调用，分别为 `node packages/jm-npm/scripts/build-npm-packages.js --publish --registry npmjs --packs-dir npm-packs` 与 `node packages/jm-npm/scripts/build-npm-packages.js --publish --registry github --packs-dir npm-packs`。不要在同一作业混用两套授权。

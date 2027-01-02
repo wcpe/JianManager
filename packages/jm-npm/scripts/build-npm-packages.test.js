@@ -481,3 +481,37 @@ test("共享启动器在 LF 与 CRLF 检出时生成相同 LF 字节", t => {
   fs.writeFileSync(source, lf.replace(/\n/g, "\r\n"))
   assert.equal(copy.loadPackedPackages(path.join(temp.output, "packs"), version).length, 9)
 })
+
+test("npm pack 只接受单个预期包的数组或按包名索引的回执", () => {
+  const { packReceipt } = require("./build-npm-packages.js")
+  const manifest = { name: "@wcpe/jm", version }
+  const info = { ...manifest, filename: "wcpe-jm-1.2.3.tgz", integrity: "sha512-test", files: [] }
+  for (const response of [[info], { [manifest.name]: info }]) {
+    assert.equal(packReceipt(response, manifest), info)
+  }
+  for (const response of [
+    null, [], [null], [info, info], {}, { other: info },
+    { [manifest.name]: info, other: info }, { [manifest.name]: { ...info, name: "other" } },
+    [{ ...info, version: "2.0.0" }], [{ ...info, filename: "../other.tgz" }],
+    [{ ...info, files: null }], [{ ...info, integrity: "" }],
+  ]) assert.throws(() => packReceipt(response, manifest), /打包回执/)
+})
+
+test("主包写入前复核已跳过的平台包，缺失或变更即停止", async () => {
+  const packs = ["jm-linux-x64", "jm-linux-arm64", "jm"].map(name => ({
+    name: "@wcpe/" + name, version, integrity: "sha512-" + name,
+  }))
+  for (const drift of [null, "different"]) {
+    const remote = new Map([[packs[0].name, packs[0].integrity]])
+    const sent = []
+    await assert.rejects(publishAll(packs, async (pkg, full) => {
+      assert.equal(full, true)
+      return remote.get(pkg.name) ?? null
+    }, async pkg => {
+      sent.push(pkg.name)
+      remote.set(pkg.name, pkg.integrity)
+      remote.set(packs[0].name, drift)
+    }), /平台包/)
+    assert.deepEqual(sent, [packs[1].name])
+  }
+})
