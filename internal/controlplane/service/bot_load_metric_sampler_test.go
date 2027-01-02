@@ -44,7 +44,7 @@ type metricSamplerTargetResourceProvider struct {
 	resource BotLoadTargetProcessResource
 }
 
-func (p metricSamplerTargetResourceProvider) GetTargetProcessResource(context.Context, string, string) (BotLoadTargetProcessResource, error) {
+func (p metricSamplerTargetResourceProvider) GetTargetProcessResource(context.Context, string, string, bool) (BotLoadTargetProcessResource, error) {
 	return p.resource, nil
 }
 
