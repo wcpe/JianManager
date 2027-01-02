@@ -130,6 +130,7 @@ var operationPages = map[string]string{
 	"node_maintenance_leave":        "/nodes",
 	"node_mcbot_check":              "/nodes",
 	"node_mcbot_update":             "/nodes",
+	"node_mcbot_upload":             "/nodes",
 	"node_purge_archived":           "/nodes",
 	"operations_advance":            "/gitops/workbench",
 	"operations_capabilities":       "/mcp-activity",

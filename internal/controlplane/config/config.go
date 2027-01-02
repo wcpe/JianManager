@@ -70,6 +70,8 @@ type Config struct {
 	Proxy httpclient.Config `mapstructure:"proxy"`
 	// ArtifactDownloadHosts 控制面外部制品、更新源主机白名单。
 	ArtifactDownloadHosts []string `mapstructure:"artifact_download_hosts"`
+	// McbotImportDir 是只读的预置制品目录，留空关闭导入。
+	McbotImportDir string `mapstructure:"mcbot_import_dir"`
 	// Beacon 与 Beacon 区服配置中心的可选协同。
 	Beacon BeaconConfig `mapstructure:"beacon"`
 	// Binary 通用二进制运行时搭建。
@@ -632,6 +634,7 @@ func bindEnvironment(v *viper.Viper) error {
 		"beacon.topology-token":      "JIANMANAGER_BEACON_TOPOLOGY_TOKEN",
 		"beacon.topology-namespaces": "JIANMANAGER_BEACON_TOPOLOGY_NAMESPACES",
 		"server.deployment":          "JIANMANAGER_SERVER_DEPLOYMENT",
+		"mcbot_import_dir":           "JIANMANAGER_MCBOT_IMPORT_DIR",
 		"server.test_verify_key":     "JIANMANAGER_TEST_VERIFY_KEY",
 		"grpc.bind_host":             "JIANMANAGER_GRPC_BIND_HOST",
 		"grpc.tls.enabled":           "JIANMANAGER_GRPC_TLS_ENABLED",

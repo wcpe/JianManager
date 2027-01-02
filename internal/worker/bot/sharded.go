@@ -23,8 +23,9 @@ import (
 // 片段数 = 1 时行为与直接用 Manager 完全一致（兼容旧部署）。
 type ShardedManager struct {
 	// 下载时不阻塞发压。最终核对、切换和恢复期间，与新建连接和分片自愈互斥。
-	runtimeGate   sync.RWMutex
-	runtimeUpdate sync.Mutex
+	runtimeGate    sync.RWMutex
+	runtimeUpdate  sync.Mutex
+	approvedSHA256 string
 
 	shards []*Manager
 	// shardTotalCap 每片容量上限，用于分配时挑选目标片。
@@ -113,6 +114,8 @@ type ShardHealthInfo struct {
 
 // ShardedManagerConfig 构造 ShardedManager。
 type ShardedManagerConfig struct {
+	// ApprovedSHA256 由节点管理员设置，不接受控制面修改。
+	ApprovedSHA256 string
 	// Shards 分片数；<=1 时为单进程（与现状一致）。
 	Shards int
 	// MaxBots 本节点总容量（各片均分）。
@@ -139,12 +142,13 @@ func NewShardedManager(cfg ShardedManagerConfig) *ShardedManager {
 
 	rootCtx, rootCancel := context.WithCancel(context.Background())
 	s := &ShardedManager{
-		shards:        make([]*Manager, 0, shards),
-		shardTotalCap: perShard,
-		maxBots:       maxBots,
-		botShard:      make(map[string]int),
-		rootCtx:       rootCtx,
-		rootCancel:    rootCancel,
+		approvedSHA256: cfg.ApprovedSHA256,
+		shards:         make([]*Manager, 0, shards),
+		shardTotalCap:  perShard,
+		maxBots:        maxBots,
+		botShard:       make(map[string]int),
+		rootCtx:        rootCtx,
+		rootCancel:     rootCancel,
 		// 与 shards 等长：启动记账与 cancel 槽位都按片下标寻址（见 launchShard）。
 		shardStates:    make([]shardHealth, shards),
 		shardCancels:   make([]context.CancelFunc, shards),

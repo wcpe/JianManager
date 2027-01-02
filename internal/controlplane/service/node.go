@@ -34,6 +34,7 @@ type NodeService struct {
 	instanceSvc     *InstanceService
 	pool            *cpgrpc.ClientPool
 	botReservations *BotLoadReservationStore
+	mcbotImportDir  string
 	// tunnelStatus 反向隧道状态来源；nil 表示未启用，响应恒 false。
 	tunnelStatus TunnelStatus
 }

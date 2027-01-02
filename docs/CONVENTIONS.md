@@ -141,6 +141,7 @@ proto/                  # Protobuf 定义
 ## Bot Worker 约定
 
 - 通过 `bot_worker.binary` 指定本机 Go mcbot，Worker 按需启动并管理各个分片。
+- 自定义引擎导入由控制面的 `mcbot_import_dir` 和节点的 `bot_worker.approved_sha256` 分别控制。两个配置默认为空。节点只信任本机配置，控制面和 MCP 都不能下发或修改批准值。文件名固定为小写 SHA-256 加 `.bin`，调用参数不得出现主机路径。
 - 命令和事件定义在 `proto/botworker.proto`，通过本机 gRPC 传输。标准输出与错误输出仅用于日志。
 
 ---
