@@ -125,6 +125,9 @@ func TestJarDeliveryAndHistoricalRollback(t *testing.T) {
 		t.Run(platform, func(t *testing.T) { testJarDelivery(t, "", platform) })
 	}
 }
+func TestJarReplayWithReference(t *testing.T) {
+	testJarDelivery(t, "reference", "paper")
+}
 func TestJarRecoveryWhileActivatingRollback(t *testing.T) {
 	testJarDelivery(t, "interrupted-rollback", "paper")
 }
@@ -151,12 +154,18 @@ spec:
 `
 	)
 	const companion = "config/paper-global.yml"
-	const yaml = "flags: true\n"
+	yaml := "flags: true\n"
+	reference := fault == "reference"
+	if reference {
+		yaml += "label: '${JM_GITOPS_VALUE_SAMPLE}'\n"
+	}
 	backend := platform != "velocity"
 	initial := "show-max-players = 19\n"
 	extraWrites := 0
 	if backend {
-		extraWrites = 1
+		if !reference {
+			extraWrites = 1
+		}
 		path = "server.properties"
 		initial = "max-players=19\nmotd=Initial\n"
 		a = "max-players=20\nmotd=Example\n"
@@ -382,7 +391,11 @@ spec:
 			expected = append(expected, model.ReleaseManifestItem{Path: companion, Digest: second.ExpectedHash})
 			raw, e := dir.ReadFile(companion)
 			require.NoError(t, e)
-			require.Equal(t, yaml, string(raw))
+			if reference {
+				require.Equal(t, "# before\n"+yaml, string(raw))
+			} else {
+				require.Equal(t, yaml, string(raw))
+			}
 			require.True(t, receipt.Runtime.MOTDVerified)
 			for _, fault := range []string{"missing", "changed-platform", "wrong-limit", "old-generation", "stale"} {
 				var changed model.JarReceipt
@@ -416,7 +429,7 @@ spec:
 	}
 	batchA := publish(first, 1, lockA)
 	require.Empty(t, disk.calls)
-	if fault != "" && fault != "interrupted-rollback" {
+	if !reference && fault != "" && fault != "interrupted-rollback" {
 		disk.fault = fault
 		switch fault {
 		case "missing_authorizer":
@@ -473,7 +486,11 @@ spec:
 	request := gitops.RollbackCreateRequest{Environment: "test", TargetManifestID: history.ID, HistoryDeliveryID: batchA.ID, TargetIDs: ids, IdempotencyKey: "return-to-first"}
 	_, _, err = rollback.Create(ctx, 7, request, allowed)
 	require.Error(t, err)
-	adopt(revert, 3)
+	if reference {
+		adopt(first, 3)
+	} else {
+		adopt(revert, 3)
+	}
 	order, _, err := rollback.Create(ctx, 7, request, allowed)
 	require.NoError(t, err)
 	require.Equal(t, lockA.ID, order.JarLockID)
@@ -530,7 +547,7 @@ spec:
 	require.Equal(t, restore.ID, again.DeliveryID)
 	calls := []string{"cache", "stop", "config", "install", "start", "probe"}
 	firstCalls := slices.Clone(calls)
-	if backend {
+	if backend && !reference {
 		firstCalls = slices.Insert(firstCalls, 2, "config")
 	}
 	require.Equal(t, append(append(firstCalls, calls...), calls...), disk.calls)

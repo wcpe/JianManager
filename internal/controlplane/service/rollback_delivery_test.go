@@ -549,3 +549,66 @@ func TestRollbackDeliveryDirectApprovalRefreshesActors(t *testing.T) {
 	require.ErrorIs(t, s.Execute(id), ErrDeliveryApprovalRequired)
 	require.Empty(t, f.disk.writes)
 }
+
+func TestRollbackReferenceReadback(t *testing.T) {
+	const path = "config/paper-world-defaults.yml"
+	const body = "label: '${JM_GITOPS_VALUE_SAMPLE}'\n"
+	for _, match := range []bool{true, false} {
+		f := newRollbackDeliveryFixture(t)
+		expected := gitops.ManifestDigest([]byte(body))
+		require.NoError(t, f.service.db.Model(&model.ReleaseManifestItem{}).Where("path = ?", path).Update("digest", expected).Error)
+		old := f.service.resolve
+		f.service.SetContentResolver(func(ctx context.Context, mid string, id uint, name string) ([]byte, error) {
+			if name == path {
+				return []byte(body), nil
+			}
+			return old(ctx, mid, id, name)
+		})
+		live := "# local\n" + body
+		if match {
+			require.NoError(t, f.disk.root.WriteFile(path, []byte(live), 0600))
+		}
+		id := f.queue(t)
+		err := f.service.StartRollback(id)
+		batch, e := f.service.Get(id)
+		require.NoError(t, e)
+		if !match {
+			require.NotEqual(t, model.DeliveryBatchSucceeded, batch.State)
+			require.Empty(t, f.disk.writes)
+			continue
+		}
+		require.NoError(t, err)
+		require.Equal(t, model.DeliveryBatchSucceeded, batch.State)
+		require.Equal(t, []string{"server.properties"}, f.disk.writes)
+		targets, _, e := f.service.Targets(id, "", 1, 10)
+		require.NoError(t, e)
+		target := targets[0]
+		r := deliveryRecord{job: model.Task{State: model.TaskStateSucceeded}, files: map[uint][]model.ReleaseManifestItem{}, steps: map[uint]map[string]model.DeliveryStep{target.ID: {}}}
+		var items []model.ReleaseManifestItem
+		require.NoError(t, f.service.db.Find(&items).Error)
+		r.files[f.target] = items
+		steps, e := f.service.Steps(id, target.ID)
+		require.NoError(t, e)
+		for _, s := range steps {
+			r.steps[target.ID][s.Name] = s
+		}
+		require.NoError(t, f.service.db.Where("batch_id=?", id).Find(&r.events).Error)
+		for _, ev := range r.events {
+			require.NotContains(t, ev.Payload, "JM_GITOPS_VALUE")
+			if ev.Kind == "delivery.file_readback" {
+				var record struct {
+					Path, Digest, ExpectedDigest string
+					Written                      bool
+				}
+				require.NoError(t, json.Unmarshal([]byte(ev.Payload), &record))
+				if record.Path == path {
+					require.False(t, record.Written)
+					require.Equal(t, gitops.ManifestDigest([]byte(live)), record.Digest)
+					require.Equal(t, expected, record.ExpectedDigest)
+				}
+			}
+		}
+		require.Nil(t, r.readbacks(target))
+		require.Equal(t, expected, r.checkedReadbacks(target, true)[path])
+	}
+}

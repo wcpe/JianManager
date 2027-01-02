@@ -41,7 +41,7 @@
 - 联合交付的 `RollbackCandidate` 和 `RollbackOrder` 增加 `historyDeliveryId,jarLockId,jarLockDigest`。原批次与回退生成的交付批次使用不同编号。
 
 - `RollbackCandidate` 含 `manifestId,revision,environment,sourceCommit,sourceTree,artifactLockId,digest,state,targetIds,createdAt,available`，不可用时可带 `unavailableReason`。可用性反映历史证据，申请时还要复核当前来源和目标。
-- `RollbackOrder` 含 `id,sourceManifestId,targetManifestId,targetRevision,gitCommit,environment,targetIds,state,approvalState,createdBy,createdAt,updatedAt`。前序清单无法确定时 `sourceManifestId` 为 0。按进度返回 `replayManifestId,deliveryId,approvalRevision,approvalComment,approvedBy,approvedAt,cancelReason,failureCode`。历史目标清单、新提交生成的重放清单和交付批次各有独立编号。
+- `RollbackOrder` 含 `id,sourceManifestId,targetManifestId,targetRevision,gitCommit,environment,targetIds,state,approvalState,createdBy,createdAt,updatedAt`。前序清单无法确定时 `sourceManifestId` 为 0。按进度返回 `replayManifestId,deliveryId,approvalRevision,approvalComment,approvedBy,approvedAt,cancelReason,failureCode`。历史目标清单、当前提交与新目标快照生成的重放清单和交付批次各有独立编号。
 - `RollbackTarget` 含 `id,orderId,instanceId,state,reason,failureCode,updatedAt`。单据状态取 `draft|awaiting_approval|approved|running|paused|succeeded|failed|cancelled`。检查每个目标的 `reason`，`disk_written_pending_restart` 表示磁盘核对通过、仍待生效，`activated` 表示交付已有激活回执。
 - `DELIVERY_NOT_STARTED` 表示批次已绑定但尚未启动。只有核实仍为待执行、全部目标均未开始并重新通过权限和清单检查，才可显式继续。遇到 `DELIVERY_INTERRUPTED` 或 `RECEIPT_UNCONFIRMED`，先人工核对原批次、目标和读回证据，`execute` 拒绝再次派发。
 - `DELIVERY_APPROVAL_REQUIRED` 时继续处理原交付批次的审批。审批请求可能已批准但后续调度失败。超时、连接中断或 `DISPATCH_UNCONFIRMED` 时先查原单和关联批次，确认进度后再用原单核验，避免用新键重复发起。

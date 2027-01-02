@@ -60,9 +60,10 @@ func (s *DeliveryService) jarApplicantAllowed(applicant uint, targets []uint) bo
 }
 
 type jarBaseline struct {
-	Plan    JarPlan
-	Process JarObservation
-	Config  map[string]string
+	Plan      JarPlan
+	Process   JarObservation
+	Config    map[string]string
+	Preserved map[string]preservedFile `json:"-"`
 }
 
 func (s *DeliveryService) pairSnapshot(ctx context.Context, b *model.DeliveryBatch, id uint, items []model.ReleaseManifestItem) (jarBaseline, error) {
@@ -94,6 +95,7 @@ func (s *DeliveryService) pairSnapshot(ctx context.Context, b *model.DeliveryBat
 		return base, ErrDeliveryManifestChanged
 	}
 	base.Config = map[string]string{}
+	base.Preserved = map[string]preservedFile{}
 	for _, item := range items {
 		if item.TargetID != id || item.Kind != "config" || item.ManifestID != items[0].ManifestID || base.Config[item.Path] != "" ||
 			(item.Path != runtimePath(base.Plan.Platform) && (base.Plan.Platform == "velocity" || !gitopsconfig.BackendCompanion(item.Path))) {
@@ -107,13 +109,13 @@ func (s *DeliveryService) pairSnapshot(ctx context.Context, b *model.DeliveryBat
 		if err != nil || !validSum(sum) {
 			return base, ErrDeliveryManifestChanged
 		}
+		want, e := s.resolve(ctx, b.ManifestID, id, item.Path)
+		if e != nil || gitops.ManifestDigest(want) != item.Digest || gitopsconfig.ValueReference.Match(want) && !gitopsconfig.BackendCompanion(item.Path) {
+			return base, ErrDeliveryManifestChanged
+		}
 		if base.Plan.Platform != "velocity" {
 			live, e := s.files.ReadFile(ctx, id, item.Path)
 			if e != nil || gitops.ManifestDigest(live) != sum {
-				return base, ErrDeliveryManifestChanged
-			}
-			want, e := s.resolve(ctx, b.ManifestID, id, item.Path)
-			if e != nil || gitops.ManifestDigest(want) != item.Digest {
 				return base, ErrDeliveryManifestChanged
 			}
 			if item.Path == gitopsconfig.Properties {
@@ -124,7 +126,13 @@ func (s *DeliveryService) pairSnapshot(ctx context.Context, b *model.DeliveryBat
 				base.Plan.Settings = expected
 				base.Plan.PreviousProperties = sum
 			} else {
-				if !sameConfig(item.Path, live, want) {
+				if gitopsconfig.ValueReference.Match(want) {
+					saved, e := preserveReference(item.Path, live, want, sum)
+					if e != nil {
+						return base, e
+					}
+					base.Preserved[item.Path] = saved
+				} else if !sameConfig(item.Path, live, want) {
 					return base, ErrDeliveryManifestChanged
 				}
 				semantic := gitopsconfig.SemanticDigest(item.Path, string(want))
@@ -300,7 +308,7 @@ func (s *DeliveryService) applyPair(ctx context.Context, b *model.DeliveryBatch,
 			}
 		}
 		for _, item := range items {
-			if base.Config[item.Path] == item.Digest {
+			if base.Config[item.Path] == base.Preserved[item.Path].expected(item.Digest) {
 				continue
 			}
 			if ctx.Err() != nil {
@@ -338,10 +346,10 @@ func (s *DeliveryService) applyPair(ctx context.Context, b *model.DeliveryBatch,
 	}
 	for _, item := range items {
 		hash, e := s.files.HashFile(ctx, id, item.Path)
-		if e != nil || hash != item.Digest {
+		if e != nil || hash != base.Preserved[item.Path].expected(item.Digest) {
 			return ErrDeliveryManifestChanged
 		}
-		s.event(b.ID, &t.ID, "delivery.file_readback", map[string]any{"path": item.Path, "digest": hash, "instanceId": id, "written": base.Config[item.Path] != hash}, b.CreatedBy)
+		s.event(b.ID, &t.ID, "delivery.file_readback", base.Preserved[item.Path].readback(id, item.Path, hash, item.Digest, base.Config[item.Path] != hash), b.CreatedBy)
 	}
 	s.markStep(t.ID, step, model.DeliveryStepSucceeded, "", "", t.ExpectedDigest)
 	step = "activate"

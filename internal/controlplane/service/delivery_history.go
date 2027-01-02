@@ -207,6 +207,11 @@ func (r *deliveryRecord) legacyShape() bool {
 
 // 读回必须是后续同实例、同路径、同字节的逐项证据，同时核对该次聚合摘要和终态。
 func (r *deliveryRecord) readbacks(t model.DeliveryTarget) map[string]string {
+	return r.checkedReadbacks(t, false)
+}
+
+// 运行核对还会独立验证进程内的附属配置语义。历史字节证明不能走该分支。
+func (r *deliveryRecord) checkedReadbacks(t model.DeliveryTarget, runtime bool) map[string]string {
 	files := r.files[t.TargetID]
 	digest := deliveryFilesDigest(files)
 	ss := r.steps[t.ID]
@@ -225,13 +230,20 @@ func (r *deliveryRecord) readbacks(t model.DeliveryTarget) map[string]string {
 		switch e.Kind {
 		case "delivery.file_readback":
 			var v struct {
-				InstanceID   uint
-				Path, Digest string
+				InstanceID                                   uint
+				Path, Digest, ExpectedDigest, SemanticDigest string
+				Written                                      *bool
 			}
 			if json.Unmarshal([]byte(e.Payload), &v) != nil || v.InstanceID != t.TargetID || out[v.Path] != "" || !validSum(v.Digest) {
 				return nil
 			}
 			out[v.Path] = v.Digest
+			if runtime && v.ExpectedDigest != "" && v.ExpectedDigest != v.Digest {
+				if !gitopsconfig.BackendCompanion(v.Path) || !validSum(v.ExpectedDigest) || !validSum(v.SemanticDigest) || v.Written == nil || *v.Written {
+					return nil
+				}
+				out[v.Path] = v.ExpectedDigest
+			}
 		case "delivery.target_readback":
 			var v struct {
 				Files              int

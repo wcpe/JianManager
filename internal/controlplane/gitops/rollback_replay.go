@@ -138,6 +138,31 @@ func (s *RollbackService) delivered(ctx context.Context, m model.ReleaseManifest
 	return nil
 }
 
+// 当前分支始终提供交付正文。跨修订时，历史只能作为同仓库已观测的
+// 对照样本，且仅允许配置回退。制品锁不能跨绑定沿用。
+func replaySource(db *gorm.DB, old model.ReleaseManifest, paired bool) (model.GitOpsSource, error) {
+	var src model.GitOpsSource
+	if db.First(&src, singletonID).Error != nil || !src.Enabled || src.State != "ready" || old.Revision == 0 || src.Revision < old.Revision {
+		return src, ErrSourceChanged
+	}
+	// 只切换 JAR 时允许沿用同一配置提交。仍然要求独立的新目标快照和全套审批。
+	if src.Commit == old.SourceCommit && (!paired || src.Tree != old.SourceTree) {
+		return src, ErrSourceChanged
+	}
+	if src.Revision == old.Revision {
+		return src, nil
+	}
+	if paired || strings.HasPrefix(old.ArtifactLockID, pluginLockPrefix) || src.Owner == "" || src.Repo == "" || src.Branch == "" {
+		return src, ErrSourceChanged
+	}
+	var seen model.GitOpsObservation
+	err := db.Where("owner = ? AND repo = ? AND commit_sha = ? AND tree_sha = ?", strings.ToLower(src.Owner), strings.ToLower(src.Repo), old.SourceCommit, old.SourceTree).Order("id").Take(&seen).Error
+	if err != nil || seen.Branch == "" || seen.ObservedAt.IsZero() || seen.ObservedAt.After(old.CreatedAt) {
+		return src, ErrSourceChanged
+	}
+	return src, nil
+}
+
 // Only replay through a real, reviewed Git revision whose managed projections
 // match the selected history exactly. Never synthesize a Git SHA from an order.
 func (s *RollbackService) planReplay(ctx context.Context, h model.ReleaseManifest, ids []uint, order *model.RollbackOrder) error {
@@ -154,9 +179,9 @@ func (s *RollbackService) planReplay(ctx context.Context, h model.ReleaseManifes
 	}
 	order.JarLockID, order.JarLockDigest = history.JarLockID, history.JarLockDigest
 	db := s.db.WithContext(ctx)
-	var src model.GitOpsSource
-	if db.First(&src, singletonID).Error != nil || !src.Enabled || src.State != "ready" || src.Revision != h.Revision || src.Commit == h.SourceCommit {
-		return ErrSourceChanged
+	src, err := replaySource(db, h, history.ID != 0)
+	if err != nil {
+		return err
 	}
 	var managed []model.GitOpsManagedFile
 	if err = db.Where("environment = ? AND instance_id IN ?", h.Environment, ids).Find(&managed).Error; err != nil {
@@ -226,8 +251,8 @@ func (s *RollbackService) checkReplay(ctx context.Context, o model.RollbackOrder
 	if err != nil || old.Digest != o.HistoryDigest || old.Environment != o.Environment {
 		return ErrTargetVersionUnavailable
 	}
-	var source model.GitOpsSource
-	if s.db.WithContext(ctx).First(&source, singletonID).Error != nil || !source.Enabled || source.State != "ready" || source.Commit != o.GitCommit || source.Revision != old.Revision {
+	source, err := replaySource(s.db.WithContext(ctx), old, o.HistoryDeliveryID != 0)
+	if err != nil || source.Commit != o.GitCommit {
 		return ErrSourceChanged
 	}
 	historical, err := s.manifests.replaySelection(ctx, old, ids)
@@ -247,7 +272,7 @@ func (s *RollbackService) checkReplay(ctx context.Context, o model.RollbackOrder
 		}
 	}
 	current, err := s.manifest(ctx, o.CreatedBy, o.ReplayManifestID)
-	if err != nil || current.Environment != o.Environment || current.Digest != o.ReplayDigest || current.SourceCommit != o.GitCommit || old.Revision != current.Revision {
+	if err != nil || current.Environment != o.Environment || current.Digest != o.ReplayDigest || current.SourceCommit != o.GitCommit || current.ID == old.ID || source.Revision != current.Revision || source.Tree != current.SourceTree {
 		return ErrApprovalStale
 	}
 	proof, err := s.manifests.Verify(ctx, o.CreatedBy, current.ID)
