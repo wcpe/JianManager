@@ -108,7 +108,11 @@ func TestUnixListenerRejectsUnsafeDirectoryAndSocket(t *testing.T) {
 }
 
 func TestUnixListenerRecoversOnlyStaleSocketAndKeepsReplacement(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "ipc")
+	// t.TempDir includes the full test name, which can exceed sockaddr_un.
+	root, err := os.MkdirTemp("", "jm-ipc-")
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, os.RemoveAll(root)) })
+	dir := filepath.Join(root, "ipc")
 	address := filepath.Join(dir, "test.sock")
 	require.NoError(t, os.Mkdir(dir, 0o700))
 	stale, err := net.ListenUnix("unix", &net.UnixAddr{Name: address, Net: "unix"})
