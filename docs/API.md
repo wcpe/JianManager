@@ -5314,20 +5314,28 @@ Agent 使用独立 Bearer Token（明文前缀 `jmat_`），与人类 JWT 分离
 
 ### 测试区租约（FR-616）
 
-Agent Token V2 用 `instance.read` 查询，用 `instance.read` 和 `instance.life` 取得、续期或释放。写操作还要有对应工具本身的能力和每个目标的授权。所有范围均按控制面的实例字段解析。开启开发模式只改变原有审批行为，租约始终校验。
+Agent Token V2 用 `instance.read` 查询，用 `instance.read` 和 `instance.life` 取得、恢复、续期或释放。写操作还要有对应工具本身的能力和每个目标的授权。所有范围均按控制面的实例字段解析。开启开发模式只改变原有审批行为，租约始终校验。
 
 | 操作 | MCP | HTTP |
 | --- | --- | --- |
 | 查看占用 | `test_lease_status` | `GET /api/v1/agent/instances/:id/test-lease` |
 | 申请 | `test_lease_acquire` | `POST /api/v1/agent/instances/:id/test-lease/acquire` |
+| 恢复 | `test_lease_recover` | `POST /api/v1/agent/instances/:id/test-lease/recover` |
 | 续期 | `test_lease_renew` | `POST /api/v1/agent/instances/:id/test-lease/renew` |
 | 释放 | `test_lease_release` | `POST /api/v1/agent/instances/:id/test-lease/release` |
 
 已发布拓扑生效后，`zone` 表示互斥范围。独立小区使用稳定编号，已合并的小区返回相同的 `route:<code>`，共享入口返回 `*`。调用方只能提供目标实例，不能指定分区键。发布新版本或执行回滚前应先释放正在进行的分区测试。
 
-1. 传实例 `id`。默认锁定所在小区。共享入口自动覆盖整个命名空间。可显式传 `namespaceWide=true` 申请全区租约。显式全区查询、申请和续期会核对环境内全部受管实例的相应权限，权限收窄后持有人仍可通过有权访问的原实例释放。HTTP 查询用查询参数，变更用 JSON。申请和续期的 `ttlSeconds` 范围 60–7200 秒，默认 1800 秒。
-2. 只有申请成功的响应带 `leaseKey`。同一令牌的其他会话无法从状态查询取得。MCP 变更传 `leaseKey`，HTTP 变更用请求头 `X-JM-Test-Lease`。上传签票和消费都校验，下载和普通状态查询不占用。保持会话私有，禁止写入仓库或日志。
+1. 传实例 `id`。默认锁定所在小区。共享入口自动覆盖整个命名空间。可显式传 `namespaceWide=true` 申请全区租约。显式全区查询、申请、恢复和续期会核对环境内全部受管实例的相应权限，权限收窄后持有人仍可通过有权访问的原实例释放。HTTP 查询用查询参数，变更用 JSON。申请和续期的 `ttlSeconds` 范围 60–7200 秒，默认 1800 秒。
+2. 只有申请或恢复成功的响应带 `leaseKey`。同一令牌的其他会话无法从状态查询取得。MCP 变更传 `leaseKey`，HTTP 变更用请求头 `X-JM-Test-Lease`。上传签票和消费都校验，下载和普通状态查询不占用。保持会话私有，禁止写入仓库或日志。
 3. 续租和释放使用相同范围。到期或换手需重新申请，旧审批不能复用。管理员可以通过登录会话查询 `GET /api/v1/gitops/test-leases`，用 `POST /api/v1/gitops/test-leases/:id/revoke` 和 JSON 字段 `namespace` 回收指定租约。这里的 `id` 是公开的 `leaseId`。已有操作进行中时需等待完成。
+
+**任务中断后恢复一次**
+
+- 在申请前，由调用客户端为本次任务生成 32 个随机字节，编码成 64 个小写十六进制字符，存入仅原任务可读、跨会话可用的密钥存储。申请和恢复时通过 HTTP 请求头 `X-JM-Test-Lease-Recovery` 注入，MCP 也使用该请求头。禁止放入工具参数、共用 Agent 配置、聊天、仓库、日志或代理请求头采集。未提供时仍可按旧流程申请，该租约不能自助恢复。
+- 中断后用原实例和范围查状态。占用时返回 `remainingSeconds`（按到期及在途保护较晚者向上取整，在途心跳或续租会改变估算）和 `adminRevokePath`（仅管理员登录会话可 POST）。没有任务凭证时等待或请管理员核对并回收，不能仅凭公开编号或同一 Agent 身份移交。
+- 使用原 Agent 令牌、实例和相同的 `namespaceWide`，MCP 参数为 `id`、`leaseId` 和可选的 `namespaceWide`，HTTP 则在路径给出实例 ID，JSON 体传 `leaseId` 和可选的 `namespaceWide`。不要传 `ttlSeconds` 或旧的 `leaseKey`。成功返回 200，结构与申请相同，保持原到期时间，换发新编号和密钥。旧密钥、旧审批及本次恢复凭证立即失效。恢复后如需再次绑定，请正常释放再申请。
+- 参数格式错误返回 400，当前授权不足返回 403，凭证缺失或不符、租约失效、在途占用和范围冲突返回 409，服务不可用返回 503。
 
 | 错误码 | 调用方处理 |
 | --- | --- |

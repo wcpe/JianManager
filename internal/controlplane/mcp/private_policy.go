@@ -39,7 +39,10 @@ func policyAllows(p *privateaccess.Manager, action string) bool {
 		return false
 	}
 
-	return ok && (d.OutputClass != "credential" || action == service.AgentActionTestLeaseAcquire) && (mode == privateaccess.Controlled || mode == privateaccess.ReadOnly && d.IsReadOnly())
+	if d.OutputClass == "credential" && action != service.AgentActionTestLeaseAcquire && action != service.AgentActionTestLeaseRecover {
+		return false
+	}
+	return ok && (mode == privateaccess.Controlled || mode == privateaccess.ReadOnly && d.IsReadOnly())
 }
 
 type AccessTool struct {

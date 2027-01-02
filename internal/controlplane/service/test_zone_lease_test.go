@@ -82,7 +82,10 @@ func TestTestLeaseZoneExclusionAndSharedEntrances(t *testing.T) {
 	require.ErrorIs(t, err, ErrTestLeaseLost)
 	var events []model.TestLeaseEvent
 	require.NoError(t, s.db.Find(&events).Error)
-	require.Len(t, events, 5)
+	require.Len(t, events, 6)
+	var denial model.TestLeaseEvent
+	require.NoError(t, s.db.Where("action = ? AND lease_id = ?", "revoke_denied", own.LeaseID).First(&denial).Error)
+	require.Equal(t, uint(9), denial.ActorID)
 	raw, err := json.Marshal(events)
 	require.NoError(t, err)
 	require.NotContains(t, string(raw), own.Key)

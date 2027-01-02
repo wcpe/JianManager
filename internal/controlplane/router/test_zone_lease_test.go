@@ -57,3 +57,45 @@ func TestTestLeaseHTTPAndAdminRevoke(t *testing.T) {
 	require.Equal(t, http.StatusNoContent, req("POST", revoke, `{"namespace":"test"}`, "").Code)
 	require.Equal(t, http.StatusConflict, req("POST", path+"/stop", "", grant.Key).Code)
 }
+
+func TestTestLeaseHTTPRecover(t *testing.T) {
+	db, _, ops, inst, _ := newAgentApprovalTestEnv(t)
+	require.NoError(t, db.AutoMigrate(&model.AgentToken{}, &model.TestLeaseNamespace{}, &model.TestZoneLease{}, &model.TestLeaseEvent{}))
+	require.NoError(t, db.Model(inst).Update("tags", `["environment:test","namespace:test","zone:a"]`).Error)
+	agent := service.NewAgentTokenService(db)
+	tok, plain, err := agent.Issue(service.IssueAgentTokenRequest{Name: "fixture", CreatedBy: 1, PolicyVersion: service.AgentPolicyVersionV2,
+		ScopedInstanceIDs: []uint{inst.ID}, CapabilitiesProvided: true, Capabilities: []string{service.AgentCapabilityInstanceLife, service.AgentCapabilityInstanceRead}})
+	require.NoError(t, err)
+	ops.testLeases = service.NewTestLeaseService(db)
+	engine := gin.New()
+	ops.RegisterOpsRoutes(engine.Group("/api/v1", middleware.AgentAuth(agent)))
+	proof := strings.Repeat("bd", 32)
+	post := func(op, body, key string, expected int) service.TestLeaseView {
+		t.Helper()
+		url := "/api/v1/agent/instances/" + itoa(inst.ID) + "/test-lease/" + op
+		r := httptest.NewRequest(http.MethodPost, url, strings.NewReader(body))
+		r.Header.Set("Authorization", "Bearer "+plain)
+		r.Header.Set(service.TestLeaseRecoveryHeader, key)
+		w := httptest.NewRecorder()
+		engine.ServeHTTP(w, r)
+		require.Equal(t, expected, w.Code)
+		require.NotContains(t, w.Body.String(), proof)
+		var v service.TestLeaseView
+		if expected == http.StatusOK {
+			require.Equal(t, "no-store", w.Header().Get("Cache-Control"))
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &v))
+		}
+		return v
+	}
+	post("acquire", "{}", "short", http.StatusBadRequest)
+	grant := post("acquire", "{}", proof, http.StatusOK)
+	body := `{"leaseId":"` + grant.LeaseID + `"}`
+	post("recover", body, "", http.StatusConflict)
+	post("recover", `{"leaseId":"`+grant.LeaseID+`","ttlSeconds":7200}`, proof, http.StatusBadRequest)
+	next := post("recover", body, proof, http.StatusOK)
+	require.Len(t, next.Key, 64)
+	require.NotEqual(t, grant.Key, next.Key)
+	post("recover", body, proof, http.StatusConflict)
+	require.NoError(t, agent.Revoke(tok.ID))
+	post("recover", body, proof, http.StatusUnauthorized)
+}

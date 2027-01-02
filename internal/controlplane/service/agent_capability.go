@@ -335,6 +335,7 @@ var agentActionCatalog = map[string]AgentActionDescriptor{
 var capabilityDomainActions = []AgentActionDescriptor{
 	{Action: AgentActionTestLeaseStatus, V2Capability: AgentCapabilityInstanceRead, ResourceType: AgentResourceInstance, Operation: AgentOperationRead, AgentSubjectOnly: true, Summary: "查看测试区占用"},
 	{Action: AgentActionTestLeaseAcquire, V2Capability: AgentCapabilityInstanceLife, ResourceType: AgentResourceInstance, Operation: AgentOperationWrite, AgentSubjectOnly: true, OutputClass: "credential", Summary: "申请测试区租约"},
+	{Action: AgentActionTestLeaseRecover, V2Capability: AgentCapabilityInstanceLife, ResourceType: AgentResourceInstance, Operation: AgentOperationWrite, AgentSubjectOnly: true, OutputClass: "credential", Summary: "恢复原任务的测试区租约"},
 	{Action: AgentActionTestLeaseRenew, V2Capability: AgentCapabilityInstanceLife, ResourceType: AgentResourceInstance, Operation: AgentOperationWrite, AgentSubjectOnly: true, Summary: "续租测试区"},
 	{Action: AgentActionTestLeaseRelease, V2Capability: AgentCapabilityInstanceLife, ResourceType: AgentResourceInstance, Operation: AgentOperationWrite, AgentSubjectOnly: true, Summary: "释放测试区"},
 	{Action: AgentActionNodeGet, V2Capability: AgentCapabilityNodeRead, ResourceType: AgentResourceNode, Operation: AgentOperationRead,

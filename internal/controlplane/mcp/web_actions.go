@@ -154,6 +154,7 @@ var operationPages = map[string]string{
 	"system_overview":               "/monitor",
 	"task_get":                      "/tasks",
 	"test_lease_acquire":            "/instances/:id",
+	"test_lease_recover":            "/instances/:id",
 	"test_lease_release":            "/instances/:id",
 	"test_lease_renew":              "/instances/:id",
 	"test_lease_status":             "/instances/:id",

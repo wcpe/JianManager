@@ -45,11 +45,15 @@ type TestLeaseInput struct {
 	ID            uint   `json:"id"`
 	TTLSeconds    int    `json:"ttlSeconds,omitempty"`
 	NamespaceWide bool   `json:"namespaceWide,omitempty"`
+	LeaseID       string `json:"leaseId,omitempty"`
+	RecoveryKey   string `json:"-"`
 	Key           string `json:"-"`
 }
 
-// TestLeaseView 的 Key 仅在申请成功时返回一次，由当前会话持有。
+// TestLeaseView 的 Key 仅在申请或恢复成功时返回一次，由当前会话持有。
 type TestLeaseView struct {
+	RemainingSeconds  int64      `json:"remainingSeconds,omitempty"`
+	AdminRevokePath   string     `json:"adminRevokePath,omitempty"`
 	ReconcileRequired bool       `json:"reconcileRequired,omitempty"`
 	Namespace         string     `json:"namespace"`
 	Zone              string     `json:"zone"`
@@ -166,12 +170,20 @@ func leaseView(scope testScope, slots []model.TestZoneLease, now time.Time) Test
 		if !activeSlot(l, now) || !scope.overlaps(l.Zone) {
 			continue
 		}
+		until := l.ExpiresAt
+		if leaseBusy(l, now) && l.BusyUntil.After(until) {
+			until = *l.BusyUntil
+		}
+		// 状态同时覆盖多个区时，按最后一个可能释放的范围估算等待时间。
+		seconds := int64((until.Sub(now) + time.Second - 1) / time.Second)
+		v.RemainingSeconds = max(v.RemainingSeconds, seconds)
 		v.Occupied = true
 		v.InFlight = v.InFlight || leaseBusy(l, now)
 		if v.ExpiresAt == nil || l.ExpiresAt.After(*v.ExpiresAt) {
 			at := l.ExpiresAt
 			v.ExpiresAt = &at
 			v.LeaseID = l.LeaseID
+			v.AdminRevokePath = "/api/v1/gitops/test-leases/" + l.LeaseID + "/revoke"
 		}
 	}
 	return v
@@ -199,12 +211,19 @@ func authorizeLeaseNamespace(db *gorm.DB, p *AgentPrincipal, ns, action string) 
 	return nil
 }
 
-func (s *TestLeaseService) Manage(ctx context.Context, p *AgentPrincipal, op string, in TestLeaseInput) (TestLeaseView, error) {
-	var out TestLeaseView
+func (s *TestLeaseService) Manage(ctx context.Context, p *AgentPrincipal, op string, in TestLeaseInput) (out TestLeaseView, err error) {
 	if p == nil || p.TokenID == 0 || p.PolicyVersion != AgentPolicyVersionV2 {
 		return out, ErrAgentForbidden
 	}
-	scope, err := s.target(ctx, p, in.ID, AgentActionTestLeaseStatus)
+	var scope testScope
+	if op == "recover" && s != nil && s.db != nil {
+		defer func() {
+			if err != nil {
+				err = s.auditLeaseDenial(ctx, scope, in.LeaseID, p, "recover_denied", err)
+			}
+		}()
+	}
+	scope, err = s.target(ctx, p, in.ID, AgentActionTestLeaseStatus)
 	if err != nil {
 		return out, err
 	}
@@ -227,12 +246,22 @@ func (s *TestLeaseService) Manage(ctx context.Context, p *AgentPrincipal, op str
 		}
 		return leaseView(scope, slots, s.now().UTC()), nil
 	}
-	if op != "acquire" && op != "release" && op != "renew" {
+	if op != "acquire" && op != "release" && op != "renew" && op != "recover" {
 		return out, ErrTestLeaseInput
 	}
 	action := "agent.test_lease_" + op
 	if _, err = s.target(ctx, p, in.ID, action); err != nil {
 		return out, err
+	}
+	if op == "recover" {
+		if in.Key != "" || in.TTLSeconds != 0 || !validLeaseID(in.LeaseID) {
+			return out, ErrTestLeaseInput
+		}
+	} else if in.LeaseID != "" {
+		return out, ErrTestLeaseInput
+	}
+	if in.RecoveryKey != "" && (op != "acquire" && op != "recover" || !validRecoveryKey(in.RecoveryKey)) {
+		return out, ErrTestLeaseInput
 	}
 	if in.TTLSeconds == 0 {
 		in.TTLSeconds = 1800
@@ -252,7 +281,7 @@ func (s *TestLeaseService) Manage(ctx context.Context, p *AgentPrincipal, op str
 				return err
 			}
 		}
-		if op == "acquire" && scope.pending && scope.zone != allTestZones {
+		if (op == "acquire" || op == "recover") && scope.pending && scope.zone != allTestZones {
 			return ErrTestLeaseReconcile
 		}
 		var current model.TestZoneLease
@@ -265,18 +294,35 @@ func (s *TestLeaseService) Manage(ctx context.Context, p *AgentPrincipal, op str
 			}
 		}
 		expires := now.Add(time.Duration(in.TTLSeconds) * time.Second)
-		if op == "acquire" {
+		if op == "recover" {
+			if err := s.checkRecovery(tx, current, p, in, source, now); err != nil {
+				return err
+			}
+			// 重新校验权限时可能等待令牌行锁，不能在等待期间过期后再换发。
+			now = s.now().UTC()
+			if !current.ExpiresAt.After(now) {
+				return ErrTestLeaseLost
+			}
+			expires = current.ExpiresAt
+			if err := leaseEvent(tx, current, p, "recover_from"); err != nil {
+				return err
+			}
+		}
+		if op == "acquire" || op == "recover" {
 			raw := make([]byte, 32)
 			if _, err := rand.Read(raw); err != nil {
 				return err
 			}
 			key := hex.EncodeToString(raw)
-			if current.ID != 0 && !current.Released {
+			if op == "acquire" && current.ID != 0 && !current.Released {
 				if err := leaseEvent(tx, current, &AgentPrincipal{TokenID: current.TokenID}, "expire"); err != nil {
 					return err
 				}
 			}
 			current = model.TestZoneLease{ID: current.ID, LeaseID: uuid.NewString(), Namespace: scope.namespace, Zone: scope.zone, KeyHash: testLeaseDigest(key), TokenID: p.TokenID, ExpiresAt: expires}
+			if op == "acquire" && in.RecoveryKey != "" {
+				current.RecoveryHash = recoveryDigest(current.LeaseID, p, in)
+			}
 			out.Key = key
 		} else {
 			if !activeSlot(current, now) || !current.ExpiresAt.After(now) || !validTestKey(current, p, in.Key) {
@@ -288,6 +334,7 @@ func (s *TestLeaseService) Manage(ctx context.Context, p *AgentPrincipal, op str
 				}
 				current.Released = true
 				current.KeyHash = ""
+				current.RecoveryHash = ""
 			} else {
 				current.ExpiresAt = expires
 			}
@@ -449,21 +496,28 @@ func (s *TestLeaseService) Revoke(ctx context.Context, actor uint, ns, id string
 	if actor == 0 || (ns != "test" && ns != "dev") || id == "" {
 		return ErrTestLeaseInput
 	}
-	return s.change(ctx, ns, func(tx *gorm.DB, slots []model.TestZoneLease, now time.Time) error {
+	p := &AgentPrincipal{ActAsUserID: actor}
+	scope := testScope{namespace: ns}
+	err := s.change(ctx, ns, func(tx *gorm.DB, slots []model.TestZoneLease, now time.Time) error {
 		for _, slot := range slots {
 			if slot.LeaseID != id || !activeSlot(slot, now) {
 				continue
 			}
+			scope.zone = slot.Zone
 			if leaseBusy(slot, now) {
 				return ErrTestLeaseBusy
 			}
-			if err := tx.Model(&slot).Updates(map[string]any{"released": true, "key_hash": ""}).Error; err != nil {
+			if err := tx.Model(&slot).Updates(map[string]any{"released": true, "key_hash": "", "recovery_hash": ""}).Error; err != nil {
 				return err
 			}
-			return leaseEvent(tx, slot, &AgentPrincipal{ActAsUserID: actor}, "revoke")
+			return leaseEvent(tx, slot, p, "revoke")
 		}
 		return ErrTestLeaseLost
 	})
+	if err != nil {
+		return s.auditLeaseDenial(ctx, scope, id, p, "revoke_denied", err)
+	}
+	return nil
 }
 
 // 进程等待命名空间锁时，目标可能已被移动。只信任事务内重新授权后的记录。

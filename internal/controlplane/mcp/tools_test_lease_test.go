@@ -121,11 +121,93 @@ func TestTestLeaseMCPDiscoveryAndSchema(t *testing.T) {
 			require.Contains(t, def.InputSchema["properties"], "leaseKey", def.Name)
 		}
 	}
-	for _, name := range []string{"test_lease_status", "test_lease_acquire", "test_lease_renew", "test_lease_release"} {
+	for _, name := range []string{"test_lease_status", "test_lease_acquire", "test_lease_recover", "test_lease_renew", "test_lease_release"} {
 		require.True(t, names[name], name)
 	}
 	p.TokenID = 0
 	for _, def := range ToolsForPrincipal(p) {
 		require.False(t, strings.HasPrefix(def.Name, "test_lease_"))
+	}
+}
+
+// 丢失原会话后，公开编号和相同的 Agent 身份只能用于查询，不能证明任务归属。
+func TestTestLeaseMCPLostSession(t *testing.T) {
+	_, deps, p := newTestLeaseTools(t)
+	call := func(op string) string {
+		return CallTool(context.Background(), deps, p, "test_lease_"+op, map[string]any{"id": 1}).Content[0].Text
+	}
+	require.Contains(t, call("acquire"), "leaseKey")
+	status := call("status")
+	require.Contains(t, status, `"occupied":true`)
+	require.Contains(t, status, `"inFlight":false`)
+	require.NotContains(t, status, "leaseKey")
+	require.Contains(t, call("acquire"), "TEST_LEASE_BUSY")
+	require.Contains(t, status, "remainingSeconds")
+	require.Contains(t, status, "/api/v1/gitops/test-leases/")
+}
+
+func TestTestLeaseMCPRecoverAfterDisconnect(t *testing.T) {
+	db, deps, p := newTestLeaseTools(t)
+	proof := strings.Repeat("a3", 32)
+	call := func(op, header string, args map[string]any) ToolResult {
+		t.Helper()
+		// 每次用独立的无状态处理器，模拟中断后的新客户端。
+		h := NewHandler(NewSSEConnRegistry(), deps, service.NewAgentCallLogService(db))
+		body, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": "test_lease_" + op, "arguments": args}})
+		require.NoError(t, err)
+		c, w := newMCPContext("POST", "/api/v1/mcp", string(body), "", p)
+		c.Request.Header.Set(service.TestLeaseRecoveryHeader, header)
+		h.HandleStreamablePOST(c)
+		require.Equal(t, 200, w.Code)
+		require.NotContains(t, w.Body.String(), proof)
+		if op == "recover" || op == "acquire" {
+			require.Equal(t, "no-store", w.Header().Get("Cache-Control"))
+		}
+		var rpc struct{ Result ToolResult }
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &rpc))
+		require.Len(t, rpc.Result.Content, 1)
+		return rpc.Result
+	}
+	read := func(result ToolResult) service.TestLeaseView {
+		t.Helper()
+		require.False(t, result.IsError, result.Content[0].Text)
+		var v service.TestLeaseView
+		require.NoError(t, json.Unmarshal([]byte(result.Content[0].Text), &v))
+		return v
+	}
+	args := map[string]any{"id": 1}
+	old := read(call("acquire", proof, args))
+	status := read(call("status", "", args))
+	require.Empty(t, status.Key)
+	require.Equal(t, old.LeaseID, status.LeaseID)
+	recoverArgs := map[string]any{"id": 1, "leaseId": status.LeaseID}
+	for _, key := range []string{"", strings.Repeat("47", 32), old.Key} {
+		require.Equal(t, "TEST_LEASE_EXPIRED_OR_INVALID", call("recover", key, recoverArgs).Content[0].Text)
+	}
+	require.True(t, call("recover", "", map[string]any{"id": 1, "leaseId": status.LeaseID, "recoveryKey": proof}).IsError)
+	next := read(call("recover", proof, recoverArgs))
+	require.Len(t, next.Key, 64)
+	require.NotEqual(t, old.Key, next.Key)
+	require.NotEqual(t, old.LeaseID, next.LeaseID)
+	require.True(t, old.ExpiresAt.Equal(*next.ExpiresAt))
+	require.True(t, call("recover", proof, recoverArgs).IsError)
+	require.True(t, call("recover", proof, map[string]any{"id": 1, "leaseId": next.LeaseID}).IsError)
+	require.True(t, call("renew", "", map[string]any{"id": 1, "leaseKey": old.Key}).IsError)
+	require.False(t, call("release", "", map[string]any{"id": 1, "leaseKey": next.Key}).IsError)
+	var logs []model.AgentCallLog
+	require.NoError(t, db.Find(&logs).Error)
+	require.NotEmpty(t, logs)
+	var events []model.TestLeaseEvent
+	require.NoError(t, db.Find(&events).Error)
+	var actions []string
+	for _, event := range events {
+		actions = append(actions, event.Action)
+	}
+	require.Contains(t, actions, "recover_denied")
+	require.Contains(t, actions, "recover")
+	b, err := json.Marshal([]any{logs, events})
+	require.NoError(t, err)
+	for _, secret := range []string{old.Key, next.Key, proof} {
+		require.NotContains(t, string(b), secret)
 	}
 }
