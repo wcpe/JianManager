@@ -16,6 +16,8 @@ export interface InstanceOverviewLatestLogsLinkArgs {
 
 export interface InstanceOverviewLatestLogsProps {
   logs: LogEntry[]
+  hours?: 1 | 24
+  onHoursChange?: (hours: 1 | 24) => void
   isLoading?: boolean
   isError?: boolean
   isIncomplete?: boolean
@@ -29,7 +31,7 @@ type LevelFilter = 'all' | 'error' | 'warn' | 'info'
  * 最近日志：紧凑高密度列表 + 关键信息优先，不再把内容锁在小高度滚动区里。
  * 搜索与级别筛选只作用于当前快照，完整查询仍由「查看日志」入口承接。
  */
-export function InstanceOverviewLatestLogs({ logs, isLoading, isError, isIncomplete, renderLink, onOpenLogs }: InstanceOverviewLatestLogsProps) {
+export function InstanceOverviewLatestLogs({ logs, hours = 1, onHoursChange, isLoading, isError, isIncomplete, renderLink, onOpenLogs }: InstanceOverviewLatestLogsProps) {
   const { t } = useTranslation()
   const [query, setQuery] = useState('')
   const [level, setLevel] = useState<LevelFilter>('all')
@@ -85,10 +87,19 @@ export function InstanceOverviewLatestLogs({ logs, isLoading, isError, isIncompl
             {rows.length}{rows.length !== sorted.length ? `/${sorted.length}` : ''}
           </span>
         </h2>
+        {onHoursChange && (
+          <div role="group" aria-label={t('opsDetail.logWindow')} className="ml-auto flex items-center gap-0.5">
+            {([1, 24] as const).map(h => (
+              <Button key={h} size="xs" variant={hours === h ? 'secondary' : 'ghost'}
+                aria-pressed={hours === h} onClick={() => onHoursChange(h)}>{h}h</Button>
+            ))}
+          </div>
+        )}
         {openLogs}
       </div>
 
       <div className="flex flex-wrap items-center gap-2 border-b bg-muted/20 px-3 py-1.5">
+        {onHoursChange && <span className="w-full text-[11px] text-muted-foreground">{t('opsDetail.logScope', { hours })}</span>}
         <div className="relative min-w-[140px] flex-1">
           <Search aria-hidden className="pointer-events-none absolute left-2 top-1/2 size-3 -translate-y-1/2 text-muted-foreground" />
           <input
@@ -140,7 +151,7 @@ export function InstanceOverviewLatestLogs({ logs, isLoading, isError, isIncompl
         )}
         {rows.length === 0 && !isLoading && !isError && (
           <p className="px-3 py-2 text-muted-foreground">
-            {sorted.length > 0 ? t('serverConsole.logFilterEmpty', '没有匹配的日志') : t('serverConsole.noLogs')}
+            {sorted.length > 0 ? t('serverConsole.logFilterEmpty', '没有匹配的日志') : onHoursChange ? t('opsDetail.noLogs', { hours }) : t('serverConsole.noLogs')}
           </p>
         )}
         <ol className="divide-y divide-border/35 font-mono">

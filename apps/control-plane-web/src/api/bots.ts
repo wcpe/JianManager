@@ -180,9 +180,10 @@ export function useBotBatch() {
 }
 
 /** 查询 Bot 压测会话列表。 */
-export function useBotStressSessions(params?: { page?: number; pageSize?: number; q?: string; instanceId?: number; runState?: string }) {
+export function useBotStressSessions(params?: { page?: number; pageSize?: number; q?: string; instanceId?: number; runState?: string }, options?: { enabled?: boolean }) {
   return useQuery({
     queryKey: ['bots', 'stress-sessions', params],
+    enabled: options?.enabled ?? true,
     refetchInterval: 10000,
     queryFn: async () => {
       const { data } = await api.get<BotStressSessionListResponse>('/bots/stress-sessions', { params })

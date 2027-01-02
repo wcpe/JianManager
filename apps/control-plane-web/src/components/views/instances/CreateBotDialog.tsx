@@ -2,6 +2,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { BehaviorFields } from '@/components/views/bots/BehaviorFields'
 import { normalizedTarget, validTarget } from '@/lib/bots/bot-control'
 import type { useBotEntry } from '@/lib/bot-load/use-bot-entry'
+import { customEndpoint, targetGate } from '@/lib/bot-load/target-gate'
+import { TargetNotice } from '@/components/bot-load/TargetNotice'
 import { BotEntry } from '@/components/bot-load/BotEntry'
 import { useState, type FormEvent, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -40,6 +42,7 @@ export interface CreateBotInstancePickerArgs {
 }
 
 export interface CreateBotDialogProps {
+  targetStatus?: string
   entry?: ReturnType<typeof useBotEntry>
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -81,6 +84,7 @@ export default function CreateBotDialog({
   open,
   onOpenChange,
   instanceName,
+  targetStatus,
   suggestedServer,
   suggestedPort,
   creating = false,
@@ -115,7 +119,8 @@ export default function CreateBotDialog({
     },
   )
 
-  const disabled = creating || wrongNode || entry?.blocked || !instanceSelected || hasErrors(errors)
+  const gate = targetGate(targetStatus, !entry?.proxyId && customEndpoint(server, Number(port), suggestedServer, suggestedPort))
+  const disabled = creating || (!!entry && (gate === 'blocked' || gate === 'unknown')) || wrongNode || entry?.blocked || !instanceSelected || hasErrors(errors)
     || !validTarget(behavior, target) || !/^[a-zA-Z0-9_]{1,16}$/.test(name)
 
   const resetForm = () => {
@@ -201,6 +206,7 @@ export default function CreateBotDialog({
               <FieldError error={errors.name || (name && !/^[a-zA-Z0-9_]{1,16}$/.test(name) ? t('botControl.invalidName') : undefined)} />
             </div>
 
+            {!!instanceId && entry && <TargetNotice gate={gate} />}
             {instanceId && entry && <BotEntry entry={entry} disabled={creating} onChange={() => setError('')} />}
             {wrongNode && <p role="alert" className="text-sm text-destructive">{t('botPath.wrongNode')}</p>}
             <div className="grid grid-cols-3 gap-3">

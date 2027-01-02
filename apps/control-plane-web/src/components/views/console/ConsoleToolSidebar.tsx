@@ -13,6 +13,7 @@ import {
   AlignRight,
   CornerDownLeft,
   History,
+  Star,
   Settings2,
   Type,
   X,
@@ -47,6 +48,8 @@ export interface ConsoleToolSidebarProps {
   onCloseAllTabs: () => void
   onClose: () => void
   history: readonly string[]
+  pinned?: readonly string[]
+  onPin?: (command: string) => void
   /** 普通点击只填入命令栏草稿，不直接下发。 */
   onFillCommand: (command: string) => void
   /** 右键菜单中的显式动作：立即执行历史命令。 */
@@ -79,6 +82,8 @@ export function ConsoleToolSidebar({
   onCloseAllTabs,
   onClose,
   history,
+  pinned = [],
+  onPin,
   onFillCommand,
   onExecuteCommand,
   fontSize,
@@ -88,6 +93,9 @@ export function ConsoleToolSidebar({
 }: ConsoleToolSidebarProps) {
   const { t } = useTranslation()
   const layout = useConsoleToolbarLayout()
+  const [search, setSearch] = useState('')
+  const recent = [...history].reverse().filter(cmd => !pinned.includes(cmd))
+  const commands = [...pinned, ...recent].filter(cmd => cmd.toLowerCase().includes(search.trim().toLowerCase()))
   const [tabMenu, setTabMenu] = useState<TabContextMenuState | null>(null)
   const menuRef = useRef<HTMLDivElement>(null)
   const [menuPos, setMenuPos] = useState<{ left: number; top: number } | null>(null)
@@ -247,18 +255,25 @@ export function ConsoleToolSidebar({
                 {t('instanceDetail.consoleToolHistoryList')}
               </span>
               <span className="rounded-full bg-muted px-1.5 font-mono text-[10px] text-muted-foreground">
-                {history.length}
+                {commands.length}
               </span>
             </div>
-            {history.length === 0 ? (
+            <input type="search" value={search} onChange={event => setSearch(event.target.value)}
+              aria-label={t('opsDetail.filterCommands')} placeholder={t('opsDetail.filterCommands')}
+              className="h-9 w-full rounded-md border bg-background px-2 text-xs" />
+            {commands.length === 0 ? (
               <div className="rounded-md border border-dashed border-border px-3 py-5 text-center text-[11px] text-muted-foreground">
                 {t('instanceDetail.terminalHistoryEmpty')}
               </div>
             ) : (
               <div className="space-y-1">
-                {[...history].reverse().map((cmd, index) => (
+                {commands.map((cmd, index) => (
+                  <div key={`${index}-${cmd}`} className="flex items-center gap-1">
+                  {onPin && <Button type="button" variant="ghost" size="icon-sm" aria-pressed={pinned.includes(cmd)}
+                    title={t('opsDetail.pinCommand')} aria-label={t('opsDetail.pinCommand')} onClick={() => onPin(cmd)}>
+                    <Star className={pinned.includes(cmd) ? 'size-4 fill-current text-status-warning' : 'size-4'} />
+                  </Button>}
                   <Button
-                    key={`${index}-${cmd}`}
                     type="button"
                     variant="invisible"
                     size="auto"
@@ -269,7 +284,7 @@ export function ConsoleToolSidebar({
                     }}
                     aria-label={cmd}
                     title={cmd}
-                    className="group flex w-full items-center gap-2 rounded-md border border-border bg-background/60 px-2 py-1.5 text-left text-[12px] font-normal transition-colors hover:border-primary/50 hover:bg-accent"
+                    className="group flex min-w-0 flex-1 items-center gap-2 rounded-md border border-border bg-background/60 px-2 py-1.5 text-left text-[12px] font-normal transition-colors hover:border-primary/50 hover:bg-accent"
                   >
                     <span className="w-4 shrink-0 text-right font-mono text-[10px] text-muted-foreground">
                       {index + 1}
@@ -279,6 +294,7 @@ export function ConsoleToolSidebar({
                     </span>
                     <CornerDownLeft className="size-3 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100" />
                   </Button>
+                  </div>
                 ))}
               </div>
             )}

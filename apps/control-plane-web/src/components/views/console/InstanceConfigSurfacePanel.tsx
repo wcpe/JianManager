@@ -1,4 +1,5 @@
 import { useMemo, useState, type ReactNode } from 'react'
+import { useInstanceDraft } from '@/lib/console/use-instance-draft'
 import { useTranslation } from 'react-i18next'
 import { ExternalLink, FileText, RotateCcw, Save, Search } from 'lucide-react'
 import type { ConfigSourceKind, ConfigSurfaceItem, ConfigSurfaceUpdateItem } from '@/lib/config-explorer/config-surface'
@@ -163,6 +164,7 @@ function SurfaceEditor({
 
   // 已改动项（来源、内联值或引用文件路径变化）。
   const changed = items.filter((it) => isItemChanged(it, draftOf(it)))
+  useInstanceDraft('settings-config', changed.length > 0)
   const changedKeys = new Set(changed.map((it) => it.itemKey))
   const startupLaunchSpec = items.find((it) => it.itemKey === 'startup.launchSpec')
   const startupLaunchSpecInvalid = !!startupLaunchSpec

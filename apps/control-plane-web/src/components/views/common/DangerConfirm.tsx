@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from 'react'
+import { useEffect, useId, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { AlertTriangle, ShieldAlert } from 'lucide-react'
 import {
@@ -38,6 +38,7 @@ export interface DangerConfirmProps {
   title: string
   /** 描述（说明影响与不可逆性）。可选，缺省回落到 common.irreversible。 */
   description?: string
+  details?: ReactNode
   /** 确认按钮文案，缺省 common.delete。 */
   confirmLabel?: string
   /** 
@@ -65,6 +66,7 @@ export default function DangerConfirm({
   open,
   title,
   description,
+  details,
   confirmLabel,
   confirmText,
   scope,
@@ -107,6 +109,7 @@ export default function DangerConfirm({
             <DialogDescription className="text-left">{description ?? t('common.irreversible')}</DialogDescription>
           </DialogHeader>
 
+          {!denied && details}
           {denied ? (
             // 越权提示：原为手写 `border-destructive/40 bg-destructive/10` 块，改用包的 destructive 档。
             //

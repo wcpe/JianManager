@@ -1,4 +1,5 @@
 import { useContext, useEffect, useState, type ReactNode } from 'react'
+import { useInstanceDraft } from '@/lib/console/use-instance-draft'
 import { useTranslation } from 'react-i18next'
 import { Save, Terminal } from 'lucide-react'
 
@@ -91,6 +92,7 @@ export function LaunchParamsPanel({ startCommand, loaded = true, saving = false,
   }, [savedNotice])
 
   const dirty = loaded && command !== baseline
+  useInstanceDraft('launch', dirty)
   // 结构化编辑承接条件：java -jar 形态且解析重建与原串逐字相等（无损往返）。
   // 带引号/非标准形态一律回退原始编辑——宁可少结构化，不吞用户任何 token。
   const structuredAvailable = canLosslesslyEdit(command)

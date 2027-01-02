@@ -237,6 +237,8 @@ export function InstanceConsoleView({
   // 命令历史按实例持久化：初值从 localStorage 取，故刷新/重挂载后仍在。
   // 用 useState 惰性初值而非 effect 回填——effect 回填会先渲染一帧空历史，↑ 在那一帧按下即无效。
   const [history, setHistory] = useState<string[]>(() => loadCommandHistory(instanceId))
+  // 常用指令只在这台实例当前的保活会话内置顶，不额外持久化命令原文。
+  const [pinned, setPinned] = useState<string[]>([])
   const [toolSidebarOpen, setToolSidebarOpen] = useState(false)
   const [toolTabs, setToolTabs] = useState<ConsoleToolTabId[]>([...DEFAULT_CONSOLE_TOOL_TABS])
   const [activeToolTab, setActiveToolTab] = useState<ConsoleToolTabId>('history')
@@ -1346,6 +1348,8 @@ export function InstanceConsoleView({
             onCloseAllTabs={closeAllToolTabs}
             onClose={() => setToolSidebarOpen(false)}
             history={history}
+            pinned={pinned}
+            onPin={cmd => setPinned(prev => prev.includes(cmd) ? prev.filter(v => v !== cmd) : [cmd, ...prev])}
             onFillCommand={fillCommandDraft}
             onExecuteCommand={commandDisabled ? undefined : submitCommand}
             fontSize={fontSize}

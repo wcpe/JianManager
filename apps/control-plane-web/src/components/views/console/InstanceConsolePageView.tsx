@@ -73,7 +73,8 @@ import type { LogEntry } from '@/lib/console/console-log-types'
 import { instanceStatusGlowClass } from '@/lib/instances/instance-glow'
 import { isInstanceProcessStopped } from '@/lib/metrics/metrics-source'
 import { instanceLifecycleControls, instanceLifecyclePresentation } from '@/lib/instances/instance-lifecycle-status'
-import { usePhoneScreen } from '@/lib/hooks/use-narrow-workspace'
+import { readLayout, rememberLayout } from '@/lib/instances/instance-layout'
+import { useNarrowWorkspace, usePhoneScreen } from '@/lib/hooks/use-narrow-workspace'
 import { isInstanceToolTab } from '@/lib/instances/instance-console-tabs'
 import type { TabKey } from '@/lib/instances/instance-console-tabs'
 import { readInstanceCpu, readTickMetrics, type InstanceMetricsData } from '@/lib/instances/instance-metrics'
@@ -167,7 +168,7 @@ export interface InstanceConsolePageViewProps extends InstanceTaskProps, PaneCon
   /** 实例详情（页头标题/状态/端口/节点归属，以及操作按钮可用态的派生源）。 */
   instance: InstanceInfo
   /** 节点归属展示信息（缺 `name` 时回落「未知节点」文案）。 */
-  node?: { name?: string; diskUsage?: number; offline?: boolean }
+  node?: { name?: string; diskUsage?: number; memoryUsage?: number; cpuUsage?: number; offline?: boolean }
   /** 实例实时指标一拍（页头指标条与概览 KPI 共用）。 */
   metrics?: InstanceMetricsData
   /** 在线人数四元组（页头指标条 vitals 共用同一合并口径）。 */
@@ -235,6 +236,7 @@ export function InstanceConsolePageView({
   mcSemantics,
   visibleTabs,
   activeTab,
+  layoutId,
   sideTabs = [],
   onMoveTab,
   onActiveTabChange,
@@ -263,10 +265,17 @@ export function InstanceConsolePageView({
   // 热缓存中的其他实例也保留在 DOM 中，开关必须只关联当前面板的指标条。
   const metricStripId = useId()
   const stopped = isInstanceProcessStopped(instance.status)
-  // 停机时只显示启动摘要，运行时默认展示图表。每个缓存实例独立保存本次选择。
-  const [statusBarState, setStatusBarState] = useState<{ instanceId: number; stopped: boolean; expanded: boolean }>()
-  const statusBarExpanded = statusBarState?.instanceId === instance.id && statusBarState.stopped === stopped
-    ? statusBarState.expanded : !stopped
+  // 小屏和横持手机优先为操作留空间，手动偏好与桌面分别保存。停机摘要不覆盖运行时偏好。
+  const compact = useNarrowWorkspace()
+  const mode = compact ? 'compact' : 'desktop'
+  const identity = [layoutId, instance.id, mode, stopped].join(':')
+  const [statusBarState, setStatusBarState] = useState<{ identity: string; expanded: boolean }>()
+  const statusBarExpanded = statusBarState?.identity === identity ? statusBarState.expanded
+    : !stopped && (layoutId ? readLayout(layoutId)[mode] ?? !compact : !compact)
+  const toggleMetrics = () => {
+    setStatusBarState({ identity, expanded: !statusBarExpanded })
+    if (layoutId && !stopped) rememberLayout(layoutId, { [mode]: !statusBarExpanded })
+  }
   // 页签保活缓存：仅两栏可见页签随父层更新重渲染，已隐藏页签复用上次节点引用，
   // 避免每次切页都把已访问过的重型页签树重新协调一遍导致卡顿。
   const tabPanelCacheRef = useRef(new Map<TabKey, ReactNode>())
@@ -315,6 +324,13 @@ export function InstanceConsolePageView({
   const linkTo = (args: InstanceConsoleLinkArgs) =>
     renderLink ? renderLink(args) : <a href={args.to} className={args.className}>{args.children}</a>
 
+  const pressures = [
+    [t('opsDetail.disk'), node?.diskUsage],
+    [t('opsDetail.ram'), node?.memoryUsage],
+    ['CPU', node?.cpuUsage],
+  ] as const
+  const warnings = pressures.flatMap(([name, usage]) =>
+    usage != null && usage >= 0.9 ? [name + ' ' + (usage * 100).toFixed(1) + '%'] : [])
   const secondary = sideTabs[0]
   const activeTabIsTool = isInstanceToolTab(activeTab) || !!secondary
   const inlineIdentity = !stopped && !showLifecycleBanner
@@ -326,7 +342,7 @@ export function InstanceConsolePageView({
     visible.memory && [t('serverConsole.memory'), memory == null || memory < 0 ? '—' : memory < 1024 ? Math.round(memory) + 'M' : formatGb(memory)],
     visible.tps && mcSemantics && ['TPS', tps === null ? '—' : tps.toFixed(1)],
     visible.mspt && mcSemantics && ['MSPT', msptMillis === null ? '—' : msptMillis.toFixed(0) + 'ms'],
-    (netRx || netTx) && [t('serverConsole.network'), networkReading(formatNetRateCompact)],
+    (netRx || netTx) && [t('opsDetail.nodeNetwork'), networkReading(formatNetRateCompact)],
   ].filter((entry): entry is string[] => !!entry)
   const badge = (
     <StatusBadge
@@ -427,7 +443,7 @@ export function InstanceConsolePageView({
               }}
               className={cn('@container min-w-0 flex-none gap-0 px-2.5 py-1.5 sm:px-3', instanceStatusGlowClass(instance.status))}
             >
-              <div data-testid={!stopped && statusBarExpanded ? 'instance-runtime-summary' : undefined}
+              <div data-testid={!stopped ? 'instance-runtime-summary' : undefined}
                 className={cn('min-w-0', inlineIdentity && '@5xl:flex @5xl:items-center @5xl:gap-3')}>
               <div className={cn('flex min-w-0 items-center gap-2 max-sm:min-h-10 max-sm:gap-1', inlineIdentity && '@5xl:contents')}>
                 {!phone && badge}
@@ -522,13 +538,19 @@ export function InstanceConsolePageView({
                     aria-expanded={statusBarExpanded} aria-controls={metricStripId}
                     aria-label={toggleLabel} title={toggleLabel} data-testid="instance-metric-toggle"
                     className="h-8 gap-1.5 px-2 text-xs"
-                    onClick={() => setStatusBarState({ instanceId: instance.id, stopped, expanded: !statusBarExpanded })}
+                    onClick={toggleMetrics}
                   >
                     {statusBarExpanded ? <ChevronUp className="size-4" /> : <ChevronDown className="size-4" />}
                     <span className="hidden sm:inline">{toggleLabel}</span>
                   </Button>
                 </div>
               </div>
+              {node && (node.offline || warnings.length > 0) && (
+                <div aria-live="polite" data-testid="instance-node-warning"
+                  className="flex flex-wrap items-center gap-x-2 rounded-md bg-status-warning/10 px-2 py-1 text-xs font-medium text-status-warning">
+                  {node.offline ? t('opsDetail.nodeOffline') : t('opsDetail.nodeWarning', { details: warnings.join(' · ') })}
+                </div>
+              )}
               <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 text-xs">
                 <div className="flex h-8 min-w-0 flex-1 items-center gap-1.5 whitespace-nowrap text-muted-foreground @3xl:flex-none">
                   {phone && badge}
@@ -667,9 +689,9 @@ export function InstanceConsolePageView({
                   {(netRx || netTx) && (
                     <InstanceMetricCard
                       metric="network"
-                      label={t('serverConsole.network', '网络')}
+                      label={t('opsDetail.nodeNetwork')}
                       value={networkReading(formatNetRateCompact)}
-                      hint={`${t('serverConsole.network', '网络')} ${networkReading(formatNetRate, ' ')}`}
+                      hint={`${t('opsDetail.nodeNetwork')} ${networkReading(formatNetRate, ' ')}`}
                       points={netRx ? metricSeries?.netRx : metricSeries?.netTx}
                       style={metricPreferences.style}
                       color="var(--chart-2)"
@@ -704,6 +726,7 @@ export function InstanceConsolePageView({
         </Popover>
 
         <InstancePaneLayout
+          layoutId={layoutId}
           sideTabs={sideTabs}
           onMoveTab={onMoveTab}
           visibleTabs={visibleTabs}
@@ -815,6 +838,8 @@ export interface InstanceConsoleOverviewPanelProps {
   metrics?: InstanceMetricsData
   /** 最近日志快照；视图按时间倒序且最多显示30条。 */
   logs: LogEntry[]
+  logHours?: 1 | 24
+  onLogHoursChange?: (hours: 1 | 24) => void
   logsLoading?: boolean
   logsIncomplete?: boolean
   logsError?: boolean
@@ -846,6 +871,8 @@ export const InstanceConsoleOverviewPanel = memo(function InstanceConsoleOvervie
   instanceId,
   metrics,
   logs,
+  logHours,
+  onLogHoursChange,
   logsLoading,
   logsIncomplete,
   logsError,
@@ -955,6 +982,8 @@ export const InstanceConsoleOverviewPanel = memo(function InstanceConsoleOvervie
           </InstancePanelFrame>
           <InstanceOverviewLatestLogs
             logs={logs}
+            hours={logHours}
+            onHoursChange={onLogHoursChange}
             isLoading={logsLoading}
             isIncomplete={logsIncomplete}
             isError={logsError}

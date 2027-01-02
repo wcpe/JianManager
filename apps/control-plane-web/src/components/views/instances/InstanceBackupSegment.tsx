@@ -289,6 +289,9 @@ function BackupsPanel({
   const list = useMemo(() => backups, [backups])
   const backupById = useMemo(() => new Map(list.map((b) => [b.id, b])), [list])
 
+  const latest = list.reduce<BackupInfo | undefined>((last, item) =>
+    item.status === BACKUP_COMPLETED && (!last || item.createdAt > last.createdAt) ? item : last, undefined)
+  const restoringBackup = restoreTarget == null ? undefined : backupById.get(restoreTarget)
   const storageName = (id?: number) =>
     id ? (storages.find((s) => s.id === id)?.name ?? `#${id}`) : t('backups.localStorage')
   const parentName = (b: BackupInfo) =>
@@ -392,6 +395,13 @@ function BackupsPanel({
       title={t('backups.title')}
       actions={createActions}
     >
+      {latest && !backupsError && !backupsLoading && (
+        <div data-testid="backup-last-success" className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b px-3 py-2 text-xs">
+          <span className="font-medium">{t('opsDetail.latestBackup')}</span>
+          <time>{new Date(latest.createdAt).toLocaleString()}</time>
+          <span className="text-muted-foreground">{formatSizeMb(latest.fileSizeMb)} · {storageName(latest.storageId)}</span>
+        </div>
+      )}
       <div className="grid shrink-0 grid-cols-4 gap-1 border-b px-2 py-2" aria-label={t('backups.summary', '备份概览')}>
         {[
           [t('backups.summaryCount', '备份份数'), String(list.length)],
@@ -494,10 +504,19 @@ function BackupsPanel({
         open={restoreTarget !== null}
         title={t('backups.confirmRestore')}
         description={t('backups.restoreWarning')}
+        details={restoringBackup && (
+          <div className="space-y-1 rounded-md border p-3 text-xs">
+            <p className="break-all font-medium">{restoringBackup.name}</p>
+            <p>{new Date(restoringBackup.createdAt).toLocaleString()} · {formatSizeMb(restoringBackup.fileSizeMb)}</p>
+            <p>{storageName(restoringBackup.storageId)}{restoringBackup.parentId ? ' · ' + parentName(restoringBackup) : ''}</p>
+            <p className="text-muted-foreground">{t('opsDetail.restoreSpace')}</p>
+          </div>
+        )}
         confirmLabel={t('backups.restore')}
         scope="group"
         pending={restoring}
-        onConfirm={() => { if (restoreTarget) void handleRestore(restoreTarget) }}
+        disabled={!!instanceLive || restoringBackup?.status !== BACKUP_COMPLETED}
+        onConfirm={() => { if (restoreTarget && !instanceLive && restoringBackup?.status === BACKUP_COMPLETED) void handleRestore(restoreTarget) }}
         onCancel={() => setRestoreTarget(null)}
       />
 

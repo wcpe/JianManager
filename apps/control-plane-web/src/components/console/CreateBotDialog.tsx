@@ -35,6 +35,7 @@ export default function CreateBotDialog({
   return (
     <CreateBotDialogView
       entry={entry}
+      targetStatus={instance?.id === instanceId ? instance.status : undefined}
       open={open}
       onOpenChange={onOpenChange}
       instanceId={instanceId}

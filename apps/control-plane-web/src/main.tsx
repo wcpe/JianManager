@@ -1,6 +1,7 @@
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
-import { BrowserRouter } from 'react-router'
+import { createBrowserRouter, RouterProvider } from 'react-router'
+import InstanceDraftGuard from '@/components/console/InstanceDraftGuard'
 import { QueryClientProvider } from '@tanstack/react-query'
 // 在任何页面挂载之前注册主语言包，其中包含联邦日志文案。
 import '@/i18n'
@@ -67,15 +68,15 @@ if (mockEnabled) {
 
 async function mount() {
   const initial = await prepareInitialRoute(window.location.pathname, useAuthStore.getState().isAuthenticated)
+  // 保留现有的子路由树。数据路由器可在 push、replace 和浏览器前进后退之前统一询问。
+  const router = createBrowserRouter([{ path: '*', element: <><InstanceDraftGuard /><App /></> }])
   createRoot(document.getElementById('root')!).render(
     <StrictMode>
-      <BrowserRouter>
-        <QueryClientProvider client={queryClient}>
-          <InitialRoute.Provider value={initial}>
-            <App />
-          </InitialRoute.Provider>
-        </QueryClientProvider>
-      </BrowserRouter>
+      <QueryClientProvider client={queryClient}>
+        <InitialRoute.Provider value={initial}>
+          <RouterProvider router={router} />
+        </InitialRoute.Provider>
+      </QueryClientProvider>
     </StrictMode>,
   )
 }
