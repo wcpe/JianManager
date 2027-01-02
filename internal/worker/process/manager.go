@@ -687,8 +687,17 @@ func (m *Manager) emitObservedState(uuid string, oldState, newState InstanceStat
 
 // 托管进程由 jmctl 读取本机清单。人工恢复和正常启停完成时也要取代上次复核的结论。
 func (m *Manager) emitActionResult(uuid string, strategy IProcessCommand, oldState, newState InstanceState) {
-	_, docker := strategy.(*dockerStrategy)
-	if _, managed := strategy.(daemonObserver); managed || docker {
+	if _, docker := strategy.(*dockerStrategy); docker && oldState != newState {
+		// 返回后调用方可能立即关闭 Worker 或导入该目录。复用单飞写盘并在锁外有界等待，
+		// 已确认的容器结果不因旁路快照超时而改判。保留未确认启动的过渡态。
+		m.refreshInstanceIndexAsync("docker:" + string(newState))
+		if !m.waitInstanceIndexIdle(3 * time.Second) {
+			slog.Warn("Docker 实例清单仍在写入，请在离线维护前复核状态", "instanceId", uuid, "state", newState)
+		}
+		m.emitStateChange(uuid, oldState, newState)
+		return
+	}
+	if _, managed := strategy.(daemonObserver); managed {
 		m.emitObservedState(uuid, oldState, newState)
 		return
 	}

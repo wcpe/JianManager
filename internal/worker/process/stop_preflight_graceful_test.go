@@ -324,6 +324,10 @@ func TestManagedStopDocker(t *testing.T) {
 				require.NoError(t, err)
 				require.True(t, target.ContainerStopped)
 				require.Equal(t, StateStopped, inst.State)
+				d.mgr.indexMu.Lock()
+				pending := d.mgr.indexDone != nil
+				d.mgr.indexMu.Unlock()
+				require.False(t, pending, "确认停机返回前应已完成清单写入")
 			} else {
 				require.Error(t, err)
 				require.False(t, target.ContainerStopped)

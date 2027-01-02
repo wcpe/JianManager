@@ -43,7 +43,11 @@ func TestDockerFirstFailureSnapshotTiming(t *testing.T) {
 			if when == "after" {
 				snapshot()
 			}
-			require.True(t, m.waitInstanceIndexIdle(4*time.Second))
+			// 操作返回后随时可能重启 Worker，不能靠测试先等后台写盘才能得到终态。
+			m.indexMu.Lock()
+			pending := m.indexDone != nil
+			m.indexMu.Unlock()
+			require.False(t, pending)
 			raw, err := os.ReadFile(filepath.Join(m.pidDir, InstanceIndexFilename))
 			require.NoError(t, err)
 			idx, err := DecodeInstanceIndex(raw, false)
