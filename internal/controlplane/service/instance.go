@@ -2828,6 +2828,8 @@ func (s *InstanceService) UpdateStatus(id uint, status model.InstanceStatus) err
 
 // MetricsData 实例指标数据。
 type MetricsData struct {
+	// DirectOnlinePlayers 仅供显式要求直探人数的调用使用，不改变默认响应。
+	DirectOnlinePlayers *int32 `json:"-"`
 	// 仅监控页显式请求时投影额外字段，普通指标和自动化调用保持原响应。
 	*ObservedRegionsData
 	TPS           float32 `json:"tps"`
@@ -2949,14 +2951,15 @@ func (s *InstanceService) GetMetricsWithObservedRegions(parent context.Context, 
 	}
 
 	data := &MetricsData{
-		TPS:            resp.Tps,
-		OnlinePlayers:  resp.OnlinePlayers,
-		MemoryMB:       resp.MemoryMb,
-		MSPTMillis:     resp.MsptMillis,
-		Threads:        resp.Threads,
-		HeapMaxMB:      resp.HeapMaxMb,
-		UptimeSeconds:  resp.UptimeSeconds,
-		ProbeAvailable: resp.ProbeAvailable,
+		TPS:                 resp.Tps,
+		OnlinePlayers:       resp.OnlinePlayers,
+		DirectOnlinePlayers: resp.DirectOnlinePlayers,
+		MemoryMB:            resp.MemoryMb,
+		MSPTMillis:          resp.MsptMillis,
+		Threads:             resp.Threads,
+		HeapMaxMB:           resp.HeapMaxMb,
+		UptimeSeconds:       resp.UptimeSeconds,
+		ProbeAvailable:      resp.ProbeAvailable,
 		// 447：直探补充字段与显式可用性位（清除 -1/-- 占位）。
 		PlayersAvailable:     resp.PlayersAvailable,
 		Motd:                 resp.Motd,

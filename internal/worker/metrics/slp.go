@@ -3,6 +3,7 @@ package metrics
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
@@ -45,24 +46,41 @@ const (
 // PingSLP 面向 server-port 做一次 SLP 状态探测并解析结果。
 // 超时/连接拒绝/协议不符 → 返回 error，调用方据此降级（不 panic、不阻塞其它来源）。
 func PingSLP(host string, port int, timeout time.Duration) (*SLPSnapshot, error) {
+	return PingSLPContext(context.Background(), host, port, timeout)
+}
+
+// PingSLPContext 允许上层用同一截止时间限制拨号和读取。其他采集入口保留原有超时。
+func PingSLPContext(ctx context.Context, host string, port int, timeout time.Duration) (*SLPSnapshot, error) {
 	if port <= 0 {
 		port = slpDefaultPort
 	}
 	if timeout <= 0 {
 		timeout = defaultDirectProbeTimeout
 	}
+	deadline := time.Now().Add(timeout)
 	addr := net.JoinHostPort(host, strconv.Itoa(port))
-	conn, err := net.DialTimeout("tcp", addr, timeout)
+	conn, err := (&net.Dialer{Timeout: timeout}).DialContext(ctx, "tcp", addr)
 	if err != nil {
 		return nil, fmt.Errorf("SLP 连接 %s 失败: %w", addr, err)
 	}
 	defer conn.Close()
-	return PingSLPConn(conn, host, port, timeout)
+	if ctx.Done() != nil {
+		stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+		defer stop()
+	}
+	if end, ok := ctx.Deadline(); ok && end.Before(deadline) {
+		deadline = end
+	}
+	return pingSLPDeadline(conn, host, port, deadline)
 }
 
 // PingSLPConn 用调用方已核验归属的同一条连接发送状态查询。
 func PingSLPConn(conn net.Conn, host string, port int, timeout time.Duration) (*SLPSnapshot, error) {
-	if err := conn.SetDeadline(time.Now().Add(timeout)); err != nil {
+	return pingSLPDeadline(conn, host, port, time.Now().Add(timeout))
+}
+
+func pingSLPDeadline(conn net.Conn, host string, port int, deadline time.Time) (*SLPSnapshot, error) {
+	if err := conn.SetDeadline(deadline); err != nil {
 		return nil, err
 	}
 
@@ -72,7 +90,33 @@ func PingSLPConn(conn net.Conn, host string, port int, timeout time.Duration) (*
 	if _, err := conn.Write(buildSLPStatusRequest()); err != nil {
 		return nil, fmt.Errorf("SLP 发送状态请求失败: %w", err)
 	}
-	return readSLPStatusResponse(conn)
+	snap, err := readSLPStatusResponse(conn)
+	if err != nil {
+		return nil, err
+	}
+	finishSLPPing(conn, deadline)
+	return snap, nil
+}
+
+// BungeeCord 收到状态查询后的 Ping 才释放本次连接计数。沿用原连接和总截止时间，
+// 仅短暂等待 Pong，兼容发完状态立即断开的服务端，不影响已取得的指标。
+func finishSLPPing(conn net.Conn, deadline time.Time) {
+	now := time.Now()
+	if !now.Before(deadline) {
+		return
+	}
+	if cutoff := now.Add(50 * time.Millisecond); cutoff.Before(deadline) {
+		if err := conn.SetDeadline(cutoff); err != nil {
+			return
+		}
+	}
+	// 9 字节包体，包号 0x01，随后是大端 64 位时间戳。
+	packet := [10]byte{9, 1}
+	binary.BigEndian.PutUint64(packet[2:], uint64(now.UnixMilli()))
+	if n, err := conn.Write(packet[:]); err != nil || n != len(packet) {
+		return
+	}
+	_, _ = io.ReadFull(conn, packet[:])
 }
 
 // buildSLPHandshake 构造 SLP 握手包（含长度前缀）。

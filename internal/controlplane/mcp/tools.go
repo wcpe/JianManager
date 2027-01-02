@@ -166,8 +166,8 @@ var allToolSpecs = []toolSpec{
 	{
 		Def: ToolDef{
 			Name:        "agent_get_instance_metrics",
-			Description: "获取指定实例运行指标（须在 scope 内）",
-			InputSchema: idSchema("实例 ID"),
+			Description: "获取指定实例运行指标。livePlayers=true 时用本次 SLP 或 Query 的在线人数，不使用缓存（须在 scope 内）",
+			InputSchema: objectSchema(map[string]any{"id": resourceIDProp("实例 ID"), "livePlayers": map[string]any{"type": "boolean", "description": "使用实时直探人数，缺测明确返回不可用"}}, []string{"id"}),
 		},
 		Action: service.AgentActionGetInstanceMetrics,
 	},
@@ -556,14 +556,15 @@ func dispatchTool(ctx context.Context, deps ToolDeps, p *service.AgentPrincipal,
 		if deps.Instance == nil {
 			return toolErr("实例服务不可用")
 		}
-		m, err := deps.Instance.GetMetrics(id)
+		live, argErr := optionalBoolArg(args, "livePlayers")
+		if argErr != nil {
+			return toolErr(argErr.Error())
+		}
+		m, err := deps.Instance.GetMetricsWithObservedRegions(ctx, id, false)
 		if err != nil {
 			return toolErr("查询指标失败: " + err.Error())
 		}
-		if deps.PrivateAccess.SummaryOnly() {
-			return toolOK(map[string]any{"onlinePlayers": m.OnlinePlayers, "playersAvailable": m.PlayersAvailable, "memoryMb": m.MemoryMB, "tps": m.TPS})
-		}
-		return toolOK(m)
+		return projectInstanceMetrics(m, live, deps.PrivateAccess.SummaryOnly())
 
 	case "agent_get_instance_logs":
 		id, e := requireID(args)
@@ -1079,4 +1080,25 @@ func toolForbidden(err error) ToolResult {
 		msg = err.Error()
 	}
 	return toolErr(msg)
+}
+
+func projectInstanceMetrics(m *service.MetricsData, live, summaryOnly bool) ToolResult {
+	if m == nil || (live && (m.DirectOnlinePlayers == nil || *m.DirectOnlinePlayers < 0)) {
+		return toolErr("当前节点未返回 SLP 或 Query 实时人数，请确认 Worker 版本和游戏端口")
+	}
+	data := *m
+	if live {
+		data.OnlinePlayers = *m.DirectOnlinePlayers
+		data.PlayersAvailable = true
+	}
+	if summaryOnly {
+		return toolOK(map[string]any{"onlinePlayers": data.OnlinePlayers, "playersAvailable": data.PlayersAvailable, "memoryMb": data.MemoryMB, "tps": data.TPS})
+	}
+	if !live {
+		return toolOK(m)
+	}
+	return toolOK(struct {
+		*service.MetricsData
+		Source string `json:"onlinePlayersSource"`
+	}{&data, "direct"})
 }

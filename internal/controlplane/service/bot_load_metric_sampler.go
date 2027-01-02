@@ -20,7 +20,7 @@ import (
 const botLoadMetricSampleInterval = 5 * time.Second
 
 // BotLoadMetricSampler 每 5s 为活跃压测会话写入一条聚合样本。
-// 首版只聚合 Bot 状态计数与命令 checkpoint 终态计数；延迟百分位/探针 targetLegacy 后续迭代。
+// 每轮只对活跃压测的代理目标读取现场人数，常规节点心跳仍按原周期采集。
 type BotLoadMetricSampler struct {
 	db              *gorm.DB
 	clock           BotLoadClock
@@ -39,14 +39,17 @@ func NewBotLoadMetricSampler(db *gorm.DB, clock BotLoadClock) *BotLoadMetricSamp
 
 // BotLoadTargetProcessResource 是目标实例根进程及子进程树的 Worker 采样快照。
 type BotLoadTargetProcessResource struct {
-	ProcessRSSBytes *int64
-	CPUPercent      *float64
-	UptimeSeconds   *float64
+	ProxyPlayersSupported  bool
+	ProxyPlayers           *int64
+	ProxyPlayersObservedAt *time.Time
+	ProcessRSSBytes        *int64
+	CPUPercent             *float64
+	UptimeSeconds          *float64
 }
 
 // BotLoadTargetResourceProvider 隔离目标实例资源 gRPC，采样器不直接访问 Worker。
 type BotLoadTargetResourceProvider interface {
-	GetTargetProcessResource(ctx context.Context, nodeUUID, instanceUUID string) (BotLoadTargetProcessResource, error)
+	GetTargetProcessResource(ctx context.Context, nodeUUID, instanceUUID string, includeProxyPlayers bool) (BotLoadTargetProcessResource, error)
 }
 
 type grpcBotLoadTargetResourceProvider struct {
@@ -58,7 +61,7 @@ func NewGRPCBotLoadTargetResourceProvider(pool *cpgrpc.ClientPool) BotLoadTarget
 	return grpcBotLoadTargetResourceProvider{pool: pool}
 }
 
-func (p grpcBotLoadTargetResourceProvider) GetTargetProcessResource(ctx context.Context, nodeUUID, instanceUUID string) (BotLoadTargetProcessResource, error) {
+func (p grpcBotLoadTargetResourceProvider) GetTargetProcessResource(ctx context.Context, nodeUUID, instanceUUID string, includeProxyPlayers bool) (BotLoadTargetProcessResource, error) {
 	if p.pool == nil {
 		return BotLoadTargetProcessResource{}, errBotLoadWorkerMissing
 	}
@@ -68,14 +71,23 @@ func (p grpcBotLoadTargetResourceProvider) GetTargetProcessResource(ctx context.
 	}
 	resourceCtx, cancel := context.WithTimeout(ctx, botLoadCapacityNodeTimeout)
 	defer cancel()
-	response, err := client.Worker.GetInstanceResourceSnapshot(resourceCtx, &workerpb.GetInstanceResourceSnapshotRequest{InstanceUuid: instanceUUID, OmitWorkDir: true})
+	response, err := client.Worker.GetInstanceResourceSnapshot(resourceCtx, &workerpb.GetInstanceResourceSnapshotRequest{
+		InstanceUuid: instanceUUID, IncludeProxyPlayers: includeProxyPlayers, OmitWorkDir: true,
+	})
 	if err != nil || response == nil {
 		if err != nil {
 			return BotLoadTargetProcessResource{}, err
 		}
 		return BotLoadTargetProcessResource{}, errors.New("目标实例资源快照为空")
 	}
-	resource := BotLoadTargetProcessResource{}
+	resource := BotLoadTargetProcessResource{ProxyPlayersSupported: response.ProxyPlayersSupported}
+	if includeProxyPlayers && response.OnlinePlayers != nil && *response.OnlinePlayers >= 0 {
+		resource.ProxyPlayers = ptrInt64(int64(*response.OnlinePlayers))
+		if response.OnlinePlayersObservedAtUnixMs > 0 {
+			at := time.UnixMilli(response.OnlinePlayersObservedAtUnixMs).UTC()
+			resource.ProxyPlayersObservedAt = &at
+		}
+	}
 	if response.RssAvailable {
 		resource.ProcessRSSBytes = ptrInt64(response.ProcessRssBytes)
 	}
@@ -155,8 +167,10 @@ func (s *BotLoadMetricSampler) sampleActive(ctx context.Context) {
 		slog.Warn("压测指标采样：列举活跃会话失败", "error", err)
 		return
 	}
+	// 同一轮多场压测命中相同代理时共用一次直探，避免同来源并发连接占用代理的节流额度。
+	proxies := make(map[uint]proxySample)
 	for _, id := range ids {
-		if err := s.SampleSession(ctx, id); err != nil {
+		if err := s.sampleSession(ctx, id, proxies); err != nil {
 			slog.Debug("压测指标采样失败", "sessionId", id, "error", err)
 		}
 	}
@@ -175,8 +189,18 @@ func (s *BotLoadMetricSampler) listActiveSessionIDs(ctx context.Context) ([]uint
 	return ids, err
 }
 
-// SampleSession 对单会话写一条 5s 对齐样本（同秒幂等 upsert）。
+// proxySample 的生命周期仅限一次定时轮询。
+type proxySample struct {
+	window  time.Time
+	encoded string
+}
+
+// SampleSession 对单会话写一条 5 秒对齐样本，独立调用时不复用其他轮次的代理人数。
 func (s *BotLoadMetricSampler) SampleSession(ctx context.Context, sessionID uint) error {
+	return s.sampleSession(ctx, sessionID, nil)
+}
+
+func (s *BotLoadMetricSampler) sampleSession(ctx context.Context, sessionID uint, proxies map[uint]proxySample) error {
 	if s == nil || s.db == nil {
 		return errors.New("指标采样器未初始化")
 	}
@@ -194,6 +218,11 @@ func (s *BotLoadMetricSampler) SampleSession(ctx context.Context, sessionID uint
 		stage = *sess.CurrentStage
 	}
 
+	// 紧接着代理的现场读数获取会话状态。避免把命令和执行节点采集的耗时夹在两次观测之间。
+	targetLegacyJSON, err := s.collectTargetLegacy(ctx, sess.InstanceID, observedAt, proxies)
+	if err != nil {
+		return err
+	}
 	counts, err := s.aggregateBotCounts(ctx, sessionID, sess.BotCount)
 	if err != nil {
 		return err
@@ -211,10 +240,6 @@ func (s *BotLoadMetricSampler) SampleSession(ctx context.Context, sessionID uint
 		return err
 	}
 	executorJSON, err := s.collectExecutorResources(ctx, sessionID, observedAt)
-	if err != nil {
-		return err
-	}
-	targetLegacyJSON, err := s.collectTargetLegacy(ctx, sess.InstanceID, observedAt)
 	if err != nil {
 		return err
 	}
@@ -273,17 +298,19 @@ type botLoadExecutorMetric struct {
 }
 
 type botLoadTargetResourceMetric struct {
-	ProcessRSSBytes   *int64   `json:"processRssBytes"`
-	HeapUsedBytes     *int64   `json:"heapUsedBytes"`
-	HeapMaxBytes      *int64   `json:"heapMaxBytes"`
-	CPUPercent        *float64 `json:"cpuPercent"`
-	UptimeSeconds     *float64 `json:"uptimeSeconds"`
-	HostMemUsedBytes  *int64   `json:"hostMemUsedBytes"`
-	HostMemTotalBytes *int64   `json:"hostMemTotalBytes"`
-	TPS               *float64 `json:"tps"`
-	MSPT              *float64 `json:"mspt"`
-	OnlinePlayers     *int64   `json:"onlinePlayers"`
-	Unavailable       []string `json:"unavailable"`
+	ProcessRSSBytes         *int64     `json:"processRssBytes"`
+	HeapUsedBytes           *int64     `json:"heapUsedBytes"`
+	HeapMaxBytes            *int64     `json:"heapMaxBytes"`
+	CPUPercent              *float64   `json:"cpuPercent"`
+	UptimeSeconds           *float64   `json:"uptimeSeconds"`
+	HostMemUsedBytes        *int64     `json:"hostMemUsedBytes"`
+	HostMemTotalBytes       *int64     `json:"hostMemTotalBytes"`
+	TPS                     *float64   `json:"tps"`
+	MSPT                    *float64   `json:"mspt"`
+	OnlinePlayers           *int64     `json:"onlinePlayers"`
+	OnlinePlayersSource     string     `json:"onlinePlayersSource,omitempty"`
+	OnlinePlayersObservedAt *time.Time `json:"onlinePlayersObservedAt,omitempty"`
+	Unavailable             []string   `json:"unavailable"`
 }
 
 type botLoadMetricValue struct {
@@ -485,7 +512,11 @@ func metricUnavailableReason(found bool, value botLoadMetricValue, sampledAt tim
 	return "METRIC_UNAVAILABLE"
 }
 
-func (s *BotLoadMetricSampler) collectTargetLegacy(ctx context.Context, instanceID uint, sampledAt time.Time) (*string, error) {
+func (s *BotLoadMetricSampler) collectTargetLegacy(ctx context.Context, instanceID uint, sampledAt time.Time, proxies map[uint]proxySample) (*string, error) {
+	window := sampledAt.Truncate(botLoadMetricSampleInterval)
+	if hit, ok := proxies[instanceID]; ok && hit.window.Equal(window) {
+		return &hit.encoded, nil
+	}
 	var instance model.Instance
 	if err := s.db.WithContext(ctx).Preload("Node").First(&instance, instanceID).Error; err != nil {
 		return nil, fmt.Errorf("查询压测目标实例失败: %w", err)
@@ -495,9 +526,18 @@ func (s *BotLoadMetricSampler) collectTargetLegacy(ctx context.Context, instance
 		return nil, err
 	}
 	resource := botLoadTargetResourceMetric{Unavailable: []string{}}
-	s.applyTargetProcessResource(ctx, &resource, instance)
+	// 历史记录中的 kind 可能仍为 plugin。以显式代理角色为准，兼容仅登记类别的实例。
+	proxy := instance.Role == model.InstanceRoleProxy || instance.Kind == model.InstanceKindProxy
+	requireFresh := s.applyTargetProcessResource(ctx, &resource, instance, proxy)
 	s.applyTargetNodeResourceMetrics(&resource, instance.Node, values, sampledAt)
-	s.applyTargetInstanceMetricValues(&resource, instance.Node.UUID, instance.UUID, values, sampledAt)
+	s.applyTargetInstanceMetricValues(&resource, instance.Node.UUID, instance.UUID, values, sampledAt, requireFresh)
+	if proxy && resource.OnlinePlayersSource == "" && resource.OnlinePlayers != nil {
+		// 旧节点、超时或本轮直探缺测时保留既有时序回退，明确标记来源和原时间。
+		last := values[metricValueMapKey(instance.Node.UUID, instance.UUID, model.MetricInstPlayersOnline)]
+		observed := last.TS.UTC()
+		resource.OnlinePlayersSource = "heartbeat"
+		resource.OnlinePlayersObservedAt = &observed
+	}
 	payload := map[string]any{
 		"tps": resource.TPS, "mspt": resource.MSPT, "msptP95": resource.MSPT, "onlinePlayers": resource.OnlinePlayers,
 		"targetResource": resource,
@@ -507,22 +547,30 @@ func (s *BotLoadMetricSampler) collectTargetLegacy(ctx context.Context, instance
 		return nil, err
 	}
 	encoded := string(raw)
+	if proxy && proxies != nil {
+		proxies[instanceID] = proxySample{window: window, encoded: encoded}
+	}
 	return &encoded, nil
 }
 
-func (s *BotLoadMetricSampler) applyTargetProcessResource(ctx context.Context, resource *botLoadTargetResourceMetric, instance model.Instance) {
+func (s *BotLoadMetricSampler) applyTargetProcessResource(ctx context.Context, resource *botLoadTargetResourceMetric, instance model.Instance, proxy bool) bool {
 	if s.targetResources == nil {
 		resource.Unavailable = append(resource.Unavailable,
 			"processRssBytes:TARGET_RESOURCE_UNAVAILABLE", "cpuPercent:TARGET_RESOURCE_UNAVAILABLE", "uptimeSeconds:TARGET_RESOURCE_UNAVAILABLE")
-		return
+		return proxy
 	}
-	value, err := s.targetResources.GetTargetProcessResource(ctx, instance.Node.UUID, instance.UUID)
+	value, err := s.targetResources.GetTargetProcessResource(ctx, instance.Node.UUID, instance.UUID, proxy)
 	if err != nil {
 		resource.Unavailable = append(resource.Unavailable,
 			"processRssBytes:TARGET_RESOURCE_UNAVAILABLE", "cpuPercent:TARGET_RESOURCE_UNAVAILABLE", "uptimeSeconds:TARGET_RESOURCE_UNAVAILABLE")
-		return
+		return proxy
 	}
 	resource.ProcessRSSBytes, resource.CPUPercent, resource.UptimeSeconds = value.ProcessRSSBytes, value.CPUPercent, value.UptimeSeconds
+	if proxy && value.ProxyPlayers != nil && *value.ProxyPlayers >= 0 {
+		resource.OnlinePlayers = value.ProxyPlayers
+		resource.OnlinePlayersSource = "proxy_live"
+		resource.OnlinePlayersObservedAt = value.ProxyPlayersObservedAt
+	}
 	if value.ProcessRSSBytes == nil {
 		resource.Unavailable = append(resource.Unavailable, "processRssBytes:TARGET_RESOURCE_UNAVAILABLE")
 	}
@@ -532,6 +580,7 @@ func (s *BotLoadMetricSampler) applyTargetProcessResource(ctx context.Context, r
 	if value.UptimeSeconds == nil {
 		resource.Unavailable = append(resource.Unavailable, "uptimeSeconds:TARGET_RESOURCE_UNAVAILABLE")
 	}
+	return proxy && value.ProxyPlayersSupported
 }
 
 func (s *BotLoadMetricSampler) applyTargetNodeResourceMetrics(resource *botLoadTargetResourceMetric, node model.Node, values map[string]botLoadMetricValue, sampledAt time.Time) {
@@ -547,12 +596,21 @@ func (s *BotLoadMetricSampler) applyTargetNodeResourceMetrics(resource *botLoadT
 	}
 }
 
-func (s *BotLoadMetricSampler) applyTargetInstanceMetricValues(resource *botLoadTargetResourceMetric, nodeUUID, instanceUUID string, values map[string]botLoadMetricValue, sampledAt time.Time) {
+func (s *BotLoadMetricSampler) applyTargetInstanceMetricValues(resource *botLoadTargetResourceMetric, nodeUUID, instanceUUID string, values map[string]botLoadMetricValue, sampledAt time.Time, requireFresh bool) {
 	resource.HeapUsedBytes = metricInt64(values, nodeUUID, instanceUUID, model.MetricInstHeapUsed, sampledAt, "heapUsedBytes", &resource.Unavailable)
 	resource.HeapMaxBytes = metricInt64(values, nodeUUID, instanceUUID, model.MetricInstHeapMax, sampledAt, "heapMaxBytes", &resource.Unavailable)
 	resource.TPS = metricFloat64(values, nodeUUID, instanceUUID, model.MetricInstTPS, sampledAt, "tps", &resource.Unavailable)
 	resource.MSPT = metricFloat64(values, nodeUUID, instanceUUID, model.MetricInstMSPT, sampledAt, "mspt", &resource.Unavailable)
-	resource.OnlinePlayers = metricInt64(values, nodeUUID, instanceUUID, model.MetricInstPlayersOnline, sampledAt, "onlinePlayers", &resource.Unavailable)
+	if resource.OnlinePlayers == nil {
+		// 新节点探测失败或 RPC 超时，只能接纳最近一个周期的备用读数。
+		// 旧节点不支持这条链路，仍走带来源和原始时间的兼容回退。
+		heartbeat, ok := values[metricValueMapKey(nodeUUID, instanceUUID, model.MetricInstPlayersOnline)]
+		if requireFresh && ok && heartbeat.TS.Before(s.clock.Now().UTC().Add(-botLoadMetricSampleInterval)) {
+			resource.Unavailable = append(resource.Unavailable, "onlinePlayers:METRIC_STALE")
+			return
+		}
+		resource.OnlinePlayers = metricInt64(values, nodeUUID, instanceUUID, model.MetricInstPlayersOnline, sampledAt, "onlinePlayers", &resource.Unavailable)
+	}
 }
 
 func (s *BotLoadMetricSampler) latestInstanceMetricValues(ctx context.Context, nodeUUID, instanceUUID string, sampledAt time.Time) (map[string]botLoadMetricValue, error) {

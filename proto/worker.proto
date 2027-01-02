@@ -1552,13 +1552,17 @@ message GetInstanceMetricsResponse {
   ObservedRegionSnapshot observed_region_snapshot = 30;
   // JVM、进程或容器近期 CPU 占总容量的比例（0..1）。旧节点或缺测时省略。
   optional double process_cpu_fraction = 31;
+  // 复用本次 SLP / Query 返回的实际人数。默认 online_players 仍按原优先级选择。
+  optional int32 direct_online_players = 32;
 }
 
 // GetInstanceResourceSnapshotRequest 查询实例根进程及其完整子进程树的资源快照。
 message GetInstanceResourceSnapshotRequest {
+  string instance_uuid = 1;
+  // 仅代理压测样本开启，从本机登记的游戏端口读取实际在线人数。
+  bool include_proxy_players = 2;
   // 压测采样不消费目录大小，允许显式跳过磁盘遍历。默认仍为配额等调用方采集。
   bool omit_work_dir = 3;
-  string instance_uuid = 1;
 }
 
 // GetInstanceResourceSnapshotResponse 中每个指标均有独立可用标记，避免以零值伪造不可用数据。
@@ -1577,6 +1581,12 @@ message GetInstanceResourceSnapshotResponse {
   int64 work_dir_bytes = 10;
   // work_dir_available 工作目录大小是否可用于配额判定（目录不存在/统计失败时为 false）。
   bool work_dir_available = 11;
+  // 代理直探成功时即使为零也显式返回，旧节点或直探失败时省略。
+  optional int32 online_players = 12;
+  // 与人数一起采集的原始观测时间，便于区分当次直探与心跳回退。
+  int64 online_players_observed_at_unix_ms = 13;
+  // 区分支持代理直探但本次没有结果的 Worker 与尚未升级的节点。
+  bool proxy_players_supported = 14;
 }
 
 // WorldMetric 单个世界的负载（来自 ServerProbe serverprobe_world_*）。

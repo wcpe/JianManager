@@ -1010,6 +1010,7 @@ Bot 场景保持 **Control Plane 单点解析**（FR-274/352/404）：新会话�
 - `POST .../:id/start` 校验 planToken、容量世代和即时节点可用性，在单事务中创建/恢复 `bot_load_batches` 与 Bot desired 记录；事务提交后才异步 dispatch，HTTP 返回 202，不等待 accepted 或 connected。各批独立回写，单节点失败不回滚其他成功批次，也不会把未获准入回执的 Bot 计为 accepted；`connected_count` 只随可信 Fleet runtime 的 connected 进入/退出原子增减，并在完整 baseline 后按 Bot 真状态重算。
 - 新会话订阅的第一帧只接收已观测成员，避免与首次派发重复创建。恢复订阅仍按快照补建缺失成员。单体 Bot 超过 10 秒未刷新判过期，批次成员使用 25 秒以容纳 10 秒的上报周期，明确的离线事件立即生效。批次在线计数随状态在同一事务中更新，详情与报告按同一组成员汇总。
 - FR-399 的 `BotLoadMetricSampler` 每 5 秒以 `bot_load_batches` 确定本会话执行节点，写入 executor 与 `targetLegacy.targetResource` 资源样本；容量目录只提供当次 Worker 读取，历史曲线只以样本表为真源。资源未知统一写 JSON `null` 与 `unavailable` 原因。终态报告按阶段跳过前三帧、以第 4 帧为 baseline，分别给出实测峰值和 25% 安全余量建议。目标 SSH 主机为 64 GiB 时，报告要求保留 8 GiB 系统内存；不满足该约束、500 connected Bot、10 个实际执行节点或既有 verdict 时，只能声明最大稳定实测规模。
+- 压测目标为代理时，`GetInstanceResourceSnapshot` 按需设置 `include_proxy_players`。Worker 在锁外用一秒总预算读取登记端口，采集期间实例或端口变化则丢弃结果。每轮同一代理只采一次。新节点缺测仅可回退到最近 5 秒内的心跳，旧节点沿用原时效，保留实际采集时间。普通 `GetInstanceMetrics` 另以可选字段 `direct_online_players` 传递本次直探值，不改变默认来源优先级。
 - `POST .../:id/stop` 先持久化 stopped desired generation，再按实际执行节点分组、每 50 条异步停止并返回 202。响应与逐项 accepted 都只表示停止意图/命令已接受，不伪造 Bot runtime `stopped`；会话保持 `waiting_runtime`，直到 `StreamBotFleetEvents` 的 stopped/not-found 事件或完整 baseline 缺失项收敛确认真实退出，才将批次/会话标为 stopped。RPC 拒绝或归真失败保留错误态和可诊断原因，不伪报完成。
 - 旧 V1 会话仅在 count≤50、仍是旧字段形态且目标节点即时容量足够时，允许空 body start 由服务端内部生成单节点计划；旧配置可继续显式使用 `auth=offline`。只要出现 scenario/loadProfile/cohorts/executor pool 等 V2 专属字段，就不再属于 V1 兼容形态，缺 `planToken` 返回容量计划已变化并要求重新预检。
 
