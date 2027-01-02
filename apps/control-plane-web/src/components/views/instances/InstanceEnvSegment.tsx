@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { useInstanceDraft } from '@/lib/console/use-instance-draft'
 import { useTranslation } from 'react-i18next'
 import { Braces, Info, Plus, RotateCcw, Save, Search, Trash2 } from 'lucide-react'
 import { cn } from '@jianmanager/ui'
@@ -194,6 +195,7 @@ function EnvEditor({
   const baseline = JSON.stringify(Object.entries(initial))
   const current = JSON.stringify(rows.map(({ k, v }) => [k, v]))
   const dirty = current !== baseline
+  useInstanceDraft('env', dirty)
   const configuredCount = rows.filter((row) => row.k.trim() !== '').length
   const firstIndexByKey = new Map<string, number>()
   rows.forEach((row, index) => {

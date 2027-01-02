@@ -744,6 +744,7 @@ git show origin/master:docs/PRD.md | grep -c '^| FR-XXX |'   # >0 ⇒ 只能标�
 | FR-639 | 为专用测试入口提供维护、排空、快照、联合发布、运行核验和失败自动恢复 [规格](specs/private-operations/spec.md) | P0 | 🔨 开发中 |
 | FR-640 | 跨节点有序发布、预约、外部核心接入与签名晋级 [规格](specs/private-operations/spec.md) | P0 | 🔨 开发中 |
 | FR-641 | 多入口维护、退役留档、跨节点重建、智能体委托和外发限制 [规格](specs/private-operations/spec.md) | P0 | 🔨 开发中 |
+| FR-642 | 实例详情支持跨页草稿保护、分栏及紧凑布局记忆、资源与日志范围提示、停机影响核对及 Bot 目标检查 [规格](specs/instance-console-redesign/spec.md) | P1 | ✅ 已交付 |
 
 ### 范围外（后续版本，暂不纳入 V1）
 

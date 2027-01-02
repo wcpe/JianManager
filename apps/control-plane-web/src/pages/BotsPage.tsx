@@ -8,6 +8,7 @@ import { useNavigate, useSearchParams } from 'react-router'
 import { toast } from 'sonner'
 import { useBots, useBotSummary, useBotBatch, useCreateBot, useCreateBotStressSession, type BotBatchAction, type BotListParams, type BotSummaryGroup } from '@/api/bots'
 import { parseBotConfig, suggestBotServer } from '@/lib/bots/bot-list'
+import { useInstance } from '@/api/instances'
 import { useNodes } from '@/api/nodes'
 import { useDebounced } from '@/lib/hooks/use-debounced'
 import { parseBotsTab } from '@/lib/bot-load/bot-load-url-state'
@@ -335,7 +336,8 @@ function CreateBotDialogContainer({ open, onOpenChange }: { open: boolean; onOpe
   const { t } = useTranslation()
   const create = useCreateBot()
   const [instanceId, setInstanceId] = useState<number | null>(null)
-  const [target, setTarget] = useState<{ nodeId?: number; serverPort?: number }>()
+  const { data, isError } = useInstance(open && instanceId ? instanceId : 0)
+  const target = !isError && data?.id === instanceId ? data : undefined
   const { data: nodes } = useNodes()
   const entry = useBotEntry(instanceId, open)
   const suggested = suggestBotServer(nodes?.find(node => node.id === target?.nodeId), target?.serverPort)
@@ -345,15 +347,13 @@ function CreateBotDialogContainer({ open, onOpenChange }: { open: boolean; onOpe
       entry={entry}
       open={open}
       onOpenChange={onOpenChange}
+      targetStatus={target?.status}
       suggestedServer={instanceId ? suggested.server : ''}
       suggestedPort={suggested.port}
       creating={create.isPending}
       instanceId={instanceId}
       instanceSelected={instanceId !== null}
-      onInstancePick={(id, inst) => {
-        setInstanceId(id)
-        setTarget(inst)
-      }}
+      onInstancePick={setInstanceId}
       renderInstancePicker={(args) => (
         <InstancePicker {...args} enabled={open} placeholder={t('bots.selectInstance')} />
       )}

@@ -9,6 +9,7 @@ import {
   type ReactNode,
 } from 'react'
 import { usePhoneScreen } from '@/lib/hooks/use-narrow-workspace'
+import { useInstanceDraft } from '@/lib/console/use-instance-draft'
 import { useTranslation } from 'react-i18next'
 import { CornerDownLeft, History, Terminal as TerminalIcon, User } from 'lucide-react'
 
@@ -133,6 +134,8 @@ export function ConsoleCommandBar({
   /** 模态框接管焦点前固定替换区间，编辑粘贴内容时只更新文本。 */
   const [paste, setPaste] = useState<{ text: string; start: number; end: number } | null>(null)
   const pastedText = paste?.text ?? ''
+  const dirty = !!(value.trim() || pastedText.trim())
+  useInstanceDraft('command', dirty)
   const pastedLines = paste ? splitCommandLines(pastedText) : []
 
   useEffect(() => {

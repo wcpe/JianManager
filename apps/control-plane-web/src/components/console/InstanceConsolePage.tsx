@@ -16,6 +16,8 @@ import { useNodeJDKs } from '@/api/jdks'
 import { usePermissionsStore } from '@/stores/permissions'
 import { useAuthStore } from '@/stores/auth'
 import { runtimeDriftOf } from '@/lib/runtime-assets/runtime-drift'
+import { InstancePlayerTrail } from './InstancePlayerTrail'
+import InstanceImpact from './InstanceImpact'
 import DangerConfirm from '@/components/views/common/DangerConfirm'
 import { useInstanceMetrics, useMetricSeries, type InstanceMetricsData, type MetricSeriesResponse } from '@/api/metrics'
 import { useLogsFederation } from '@/api/logFederation'
@@ -101,6 +103,8 @@ import {
   type InstanceMetricPreferences,
 } from '@/lib/instances/instance-metric-prefs'
 
+import { layoutKey, readLayout, rememberLayout } from '@/lib/instances/instance-layout'
+
 interface InstanceConsolePageProps {
   instanceId: number
 }
@@ -159,6 +163,7 @@ export default function InstanceConsolePage({ instanceId }: InstanceConsolePageP
     : 'overview'
 
   const narrow = useNarrowWorkspace()
+  const layoutId = layoutKey(claimsUserId, instanceId)
   const sideTabs = useMemo(() => narrow ? [] : readSideTabs(searchParams, activeTab, visibleTabs),
     [activeTab, narrow, searchParams, visibleTabs])
   const secondary = sideTabs[0]
@@ -171,11 +176,14 @@ export default function InstanceConsolePage({ instanceId }: InstanceConsolePageP
 
   // 裸实例入口补回显式 tab，避免刷新后偏好再次参与解析；概览保持旧的无 query URL。
   useEffect(() => {
-    if (!instance || hasExplicitTab || activeTab === 'overview') return
+    if (!instance || hasExplicitTab) return
     const next = new URLSearchParams(searchParams)
+    const saved = readLayout(layoutId).side.filter(tab => visibleTabs.includes(tab) && tab !== activeTab)
+    if (!next.has('side') && saved.length) next.set('side', saved.join(','))
+    if (activeTab === 'overview' && !next.has('side')) return
     next.set('tab', activeTab)
     setSearchParams(next, { replace: true })
-  }, [activeTab, hasExplicitTab, instance, searchParams, setSearchParams])
+  }, [activeTab, hasExplicitTab, instance, layoutId, searchParams, setSearchParams, visibleTabs])
 
   // 旧资源分段归入设置页，显式的结构化配置入口保持原样。
   // 原 metrics/process/health 三个顶级页签收拢到「监控」并保留二级锚点。
@@ -257,6 +265,7 @@ export default function InstanceConsolePage({ instanceId }: InstanceConsolePageP
   // 原因：CP `logs` 表正在废弃（正文与业务数据混库、关键词检索全表扫），
   // 而实例日志的权威副本本就在 Worker 的 VL 里。
   // 注意：实例停机不影响本查询——Worker 仍在跑、VL 数据仍在。
+  const [logHours, setLogHours] = useState<1 | 24>(1)
   const [overviewLogTime, setOverviewLogTime] = useState(() => Date.now())
   useEffect(() => {
     if (!overviewVisible) return
@@ -266,9 +275,9 @@ export default function InstanceConsolePage({ instanceId }: InstanceConsolePageP
   const overviewLogWindow = useMemo(() => ({
     instanceId,
     limit: 40,
-    from: new Date(overviewLogTime - 3_600_000).toISOString(),
+    from: new Date(overviewLogTime - logHours * 3_600_000).toISOString(),
     to: new Date(overviewLogTime).toISOString(),
-  }), [instanceId, overviewLogTime])
+  }), [instanceId, overviewLogTime, logHours])
   const { data: logFederation, isLoading: logsLoading, isError: logsError } = useLogsFederation(
     overviewLogWindow,
     { enabled: overviewVisible, refetchInterval: false },
@@ -520,6 +529,9 @@ export default function InstanceConsolePage({ instanceId }: InstanceConsolePageP
   const moveTab = (direction: 'left' | 'right' | 'merge', tab?: TabKey) => {
     const { params, primary, side } = paneLocation()
     const next = changePane(params, primary, side, visibleTabs, direction, tab)
+    const left = readActiveTab(next)
+    rememberLayout(layoutId, { side: readSideTabs(next, left, visibleTabs) })
+    rememberLastTabForInstance(claimsUserId, instanceId, left)
     if (tab === 'overview') setOverviewLogTime(Date.now())
     setSearchParams(next, { state: { instanceTabManual: instanceId } })
   }
@@ -530,14 +542,12 @@ export default function InstanceConsolePage({ instanceId }: InstanceConsolePageP
     if (side.includes(tab)) {
       const right = changePane(next, primary, side, visibleTabs, 'right', tab)
       if (section) right.set('sideSection', section)
+      rememberLayout(layoutId, { side: readSideTabs(right, primary, visibleTabs) })
       setSearchParams(right, { state: { instanceTabManual: instanceId } })
       return
     }
-    if (narrow) {
-      next.delete('side')
-      next.delete('sideSection')
-    }
-    if (tab === 'overview' && !side.length) next.delete('tab')
+    // 窄屏只暂时隐藏副栏。切换主栏时保留地址里的副栏，放宽窗口后恢复。
+    if (tab === 'overview' && !next.has('side')) next.delete('tab')
     else next.set('tab', tab)
     // 离开监控页时清理二级分区参数，避免回到其它页签后 URL 残留。
     // 进入设置页时保留合法分区，缺省时使用设置页的默认分区。
@@ -594,6 +604,8 @@ export default function InstanceConsolePage({ instanceId }: InstanceConsolePageP
             instanceId={instance.id}
             metrics={metrics}
             logs={overviewLogs}
+            logHours={logHours}
+            onLogHoursChange={hours => { setLogHours(hours); setOverviewLogTime(Date.now()) }}
             logsLoading={logsLoading}
             logsIncomplete={!!logFederation && logFederation.response.coverage?.complete !== true}
             logsError={logsError || !!logFederation?.degraded || !!logFederation?.failure || !!logFederation?.federatedNotReady}
@@ -618,9 +630,14 @@ export default function InstanceConsolePage({ instanceId }: InstanceConsolePageP
       /* 玩家分区（§2.3 按角色语义）：backend = 本实例单服实名名单；
          proxy 语义（画像含 bcTopology）= 跨服玩家分布（§2.2.2）。
          Tab 显隐仍只由 capabilities 决定，此处仅决定同一 Tab 内的呈现形态。 */
-      return hasCapability(profile, 'bcTopology')
-        ? <BcPlayersPanel instanceId={instance.id} />
-        : <InstancePlayersSegment instanceId={instance.id} />
+      return (
+        <>
+          <InstancePlayerTrail instanceId={instance.id} instanceName={instance.name} running={instance.status === 'RUNNING'} />
+          {hasCapability(profile, 'bcTopology')
+            ? <BcPlayersPanel instanceId={instance.id} />
+            : <InstancePlayersSegment instanceId={instance.id} />}
+        </>
+      )
     }
     if (tab === 'backup') {
       /* 备份·定时分区接真：本实例定时任务启停/删 + 备份创建/恢复/删除。
@@ -786,7 +803,7 @@ export default function InstanceConsolePage({ instanceId }: InstanceConsolePageP
   return (
     <InstanceConsolePageView
       instance={jdk?.majorVersion ? { ...instance, javaMajorVersion: jdk.majorVersion } : instance}
-      node={{ name: node?.name, diskUsage: node?.diskUsage, offline: node?.status === 0 }}
+      node={{ name: node?.name, diskUsage: node?.diskUsage, memoryUsage: node?.memoryUsage, cpuUsage: node?.cpuUsage, offline: node?.status === 0 }}
       metrics={metrics}
       players={{ online, maxPlayers, onlineAvailable: playersAvailable, maxAvailable: maxPlayersAvailable }}
       alertCount={watchItems.length}
@@ -796,6 +813,7 @@ export default function InstanceConsolePage({ instanceId }: InstanceConsolePageP
       visibleTabs={visibleTabs}
       activeTab={activeTab}
       onActiveTabChange={setActiveTab}
+      layoutId={layoutId}
       sideTabs={sideTabs}
       onMoveTab={narrow ? undefined : moveTab}
       tabPreferenceMode={tabPreferences.mode}
@@ -834,6 +852,7 @@ export default function InstanceConsolePage({ instanceId }: InstanceConsolePageP
         <>
           <DangerConfirm
             open={killConfirmOpen}
+            details={killConfirmOpen && <InstanceImpact instanceId={instanceId} />}
             title={t('danger.killInstanceTitle', { name: instance.name })}
             description={t('danger.killInstanceDesc')}
             confirmLabel={t('instances.kill')}
@@ -856,6 +875,7 @@ export default function InstanceConsolePage({ instanceId }: InstanceConsolePageP
           {/* 启/停/重启确认：与列表页同一口径（提示服务会下线/重启、玩家会掉线）。 */}
           <DangerConfirm
             open={lifecycleConfirm !== null}
+            details={(lifecycleConfirm === 'restart' || lifecycleConfirm === 'stop') && <InstanceImpact instanceId={instanceId} />}
             title={t('danger.instanceLifecycleTitle', {
               name: instance.name,
               action: lifecycleConfirm ? t(`instances.${lifecycleConfirm}`) : '',

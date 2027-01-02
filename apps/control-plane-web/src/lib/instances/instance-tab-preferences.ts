@@ -117,11 +117,19 @@ export function resolveInstanceTab(args: {
   return visibleTabs.includes(preferred) ? preferred : 'overview'
 }
 
-/** 从当前实例路径构造跨实例入口，只继承实例控制台的 tab/seg 查询。 */
-export function buildInstanceConsolePath(instanceId: number, currentPath: string, search: string): string {
+/** 保留当前任务的主页签，但不把本服副栏和二级分区带给另一台服务器。 */
+export function buildInstanceConsolePath(
+  instanceId: number, currentPath: string, search: string, savedSide: readonly TabKey[] = [],
+): string {
   const params = new URLSearchParams(search)
   const isInstanceConsole = /^\/instances\/\d+$/.test(currentPath)
   if (!isInstanceConsole) return `/instances/${instanceId}`
+  if (currentPath !== `/instances/${instanceId}`) {
+    params.delete('side')
+    params.delete('sideSection')
+    const side = savedSide.filter(tab => tab !== params.get('tab'))
+    if (side.length && params.has('tab')) params.set('side', side.join(','))
+  }
   return params.toString() ? `/instances/${instanceId}?${params.toString()}` : `/instances/${instanceId}`
 }
 

@@ -144,6 +144,9 @@ describe('实例页签偏好解析', () => {
   })
 
   it('跨实例入口只从实例控制台继承 query，并保持 tab 之外的参数', () => {
+    expect(buildInstanceConsolePath(9, '/instances/1', '?tab=terminal&side=settings&sideSection=env', ['bot']))
+      .toBe('/instances/9?tab=terminal&side=bot')
+    expect(buildInstanceConsolePath(9, '/instances/1', '?tab=terminal&side=bot')).toBe('/instances/9?tab=terminal')
     expect(buildInstanceConsolePath(9, '/instances/1', '?tab=players&keep=1')).toBe('/instances/9?tab=players&keep=1')
     expect(buildInstanceConsolePath(9, '/instances/1/files', '?tab=resource&seg=env')).toBe('/instances/9')
     expect(buildInstanceConsolePath(9, '/instances', '?status=RUNNING')).toBe('/instances/9')

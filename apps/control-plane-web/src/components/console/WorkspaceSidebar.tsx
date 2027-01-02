@@ -35,6 +35,8 @@ import { useDebounced } from '@/lib/hooks/use-debounced'
 import { usePhoneScreen } from '@/lib/hooks/use-narrow-workspace'
 import { recordRecentServer, type StorableInstance } from '@/lib/console/server-selection'
 import { firstNetworkByInstance } from '@/lib/console/sidebar-sections'
+import { useAuthStore } from '@/stores/auth'
+import { layoutKey, readLayout } from '@/lib/instances/instance-layout'
 import { buildInstanceConsolePath } from '@/lib/instances/instance-tab-preferences'
 import { activeInstanceIdFromPath } from '@/lib/console/workspace-navigation'
 import { useWorkspaceNavigation } from './use-workspace-navigation'
@@ -249,7 +251,8 @@ export function WorkspaceSidebarResources({ nodes, onOpened }: { nodes?: NodeInf
     (inst: StorableInstance) => {
       // 从侧栏进入同样计入「最近打开」（与选择器/直接路由同一入口）。
       recordRecentServer(inst)
-      navigate(buildInstanceConsolePath(inst.id, pathname, locationSearch))
+      const saved = readLayout(layoutKey(useAuthStore.getState().claimsUserId, inst.id))
+      navigate(buildInstanceConsolePath(inst.id, pathname, locationSearch, saved.side))
       onOpened?.()
     },
     [navigate, pathname, locationSearch, onOpened],

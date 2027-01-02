@@ -35,3 +35,13 @@ export function hasInstanceDraft(instanceId: number): boolean {
 export function clearInstanceDrafts(instanceId: number): void {
   draftsByInstance.delete(instanceId)
 }
+
+/** 只登记脏态，不记录命令、配置内容。切服时仍可从保活工作区找回草稿。 */
+export function pendingInstanceDrafts(): number {
+  return draftsByInstance.size
+}
+
+export function leavingInstanceWorkspace(from: string, to: string): boolean {
+  const isDetail = (path: string) => /^\/instances\/[1-9]\d*\/?$/.test(path)
+  return isDetail(from) && !isDetail(to) && pendingInstanceDrafts() > 0
+}

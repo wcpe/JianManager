@@ -1,4 +1,5 @@
 import { useMemo, useState, type ReactNode } from 'react'
+import { useInstanceDraft } from '@/lib/console/use-instance-draft'
 import { useTranslation } from 'react-i18next'
 import { ChevronDown, FileCog, FileText, Folder, FolderOpen, Search } from 'lucide-react'
 import { cn } from '@jianmanager/ui'
@@ -150,6 +151,7 @@ export function GenericConfigSegment({
   // 未初始化与主动关闭必须区分，否则关闭或列表刷新会再次自动打开首项。
   const [active, setActive] = useState<string | null>()
   const [dirty, setDirty] = useState(false)
+  useInstanceDraft('structured-config', dirty)
   const [pending, setPending] = useState<string | null>()
   const [missing, setMissing] = useState<string>()
   const [pickerOpen, setPickerOpen] = useState(false)

@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
 import type { InstanceInfo } from '@/api/instances'
+import { InstanceDraftScope } from '@/lib/console/use-instance-draft'
 import { clearInstanceDrafts, hasInstanceDraft } from '@/lib/console/console-draft-registry'
 import { pickEvictionTarget, promoteHotSet } from '@/lib/console/console-hot-cache'
 import { resolveHotSetCapacity, terminalSessionManager } from '@/lib/console/terminal-session-manager'
@@ -86,7 +87,9 @@ export default function InstanceConsoleCache({ instanceId }: InstanceConsoleCach
     <>
       {hotSet.map((id) => (
         <Activity key={id} mode={id === instanceId ? 'visible' : 'hidden'}>
-          <InstanceConsolePage instanceId={id} />
+          <InstanceDraftScope.Provider value={id}>
+            <InstanceConsolePage instanceId={id} />
+          </InstanceDraftScope.Provider>
         </Activity>
       ))}
     </>
